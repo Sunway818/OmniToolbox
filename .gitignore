@@ -1,0 +1,27 @@
+# Dependencies & virtual environments
+node_modules/
+.venv/
+venv/
+*.egg-info/
+__pycache__/
+.pytest_cache/
+*.pyc
+
+# Frontend & Tauri build artifacts
+apps/desktop/dist/
+apps/desktop/tsconfig.tsbuildinfo
+apps/desktop/src-tauri/target/
+apps/desktop/src-tauri/gen/
+
+# Engine runtime workspace (user uploads, outputs, preview cache)
+services/engine/workspace/
+
+# Temporary brainstorm / preview sessions
+.superpowers/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
