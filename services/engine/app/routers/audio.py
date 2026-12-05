@@ -34,7 +34,7 @@ def extract_audio(req: ExtractAudioReq):
         stem = clean_stem(src)
         out_name = f"{stem}_audio.{fmt}"
         out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-        task = task_queue.create_task("audio_extract", f"提取音频: {stem} → {fmt.upper()}", out_path, out_name)
+        task = task_queue.create_task("audio_extract", f"提取音频: {stem} → {fmt.upper()}", out_path, out_name, src.stat().st_size)
 
         def _job(t: TaskRecord, s=src, o=out_path):
             audio_processor.extract_audio_from_video(
@@ -65,7 +65,7 @@ def transcode_audio(req: TranscodeAudioReq):
         stem = clean_stem(src)
         out_name = f"{stem}_converted.{fmt}"
         out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-        task = task_queue.create_task("audio_transcode", f"音频互转: {stem} → {fmt.upper()}", out_path, out_name)
+        task = task_queue.create_task("audio_transcode", f"音频互转: {stem} → {fmt.upper()}", out_path, out_name, src.stat().st_size)
 
         def _job(t: TaskRecord, s=src, o=out_path):
             audio_processor.transcode_audio(
@@ -99,7 +99,7 @@ def trim_audio(req: TrimAudioReq):
     fmt = (req.target_format or src.suffix.lstrip(".") or "mp3").lower()
     out_name = f"{stem}_trimmed.{fmt}"
     out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-    task = task_queue.create_task("audio_trim", f"音频裁剪: {stem}", out_path, out_name)
+    task = task_queue.create_task("audio_trim", f"音频裁剪: {stem}", out_path, out_name, src.stat().st_size)
 
     def _job(t: TaskRecord):
         audio_processor.trim_audio(
@@ -126,7 +126,8 @@ def concat_audio(req: ConcatAudioReq):
     base = req.output_name.rsplit(".", 1)[0] if "." in req.output_name else req.output_name
     out_name = f"{base}.{fmt}"
     out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-    task = task_queue.create_task("audio_concat", f"拼接 {len(srcs)} 段音频", out_path, out_name)
+    in_size = sum(s.stat().st_size for s in srcs)
+    task = task_queue.create_task("audio_concat", f"拼接 {len(srcs)} 段音频", out_path, out_name, in_size)
 
     def _job(t: TaskRecord):
         audio_processor.concat_audio(task_queue, t, srcs, out_path, target_format=fmt, bitrate=req.bitrate)
@@ -154,7 +155,7 @@ def compress_normalize_audio(req: CompressAudioReq):
         stem = clean_stem(src)
         out_name = f"{stem}_enhanced.{fmt}"
         out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-        task = task_queue.create_task("audio_enhance", f"压缩/响度统一: {stem}", out_path, out_name)
+        task = task_queue.create_task("audio_enhance", f"压缩/响度统一: {stem}", out_path, out_name, src.stat().st_size)
 
         def _job(t: TaskRecord, s=src, o=out_path):
             audio_processor.compress_and_normalize_audio(

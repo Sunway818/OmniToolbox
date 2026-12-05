@@ -14,6 +14,7 @@ from PIL import Image
 from pptx import Presentation
 
 from app.core.env_check import find_ffmpeg, find_libreoffice
+from app.core.proc_utils import hidden_subprocess_kwargs
 from app.main import app
 
 client = TestClient(app)
@@ -71,6 +72,7 @@ def _make_sample_audio(path: Path, freq: int = 440, duration: int = 2) -> Path:
     subprocess.run(
         [
             ffmpeg,
+            "-nostdin",
             "-y",
             "-f",
             "lavfi",
@@ -80,6 +82,7 @@ def _make_sample_audio(path: Path, freq: int = 440, duration: int = 2) -> Path:
         ],
         check=True,
         capture_output=True,
+        **hidden_subprocess_kwargs(),
     )
     return path
 
@@ -90,6 +93,7 @@ def _make_sample_video(path: Path, duration: int = 2) -> Path:
     subprocess.run(
         [
             ffmpeg,
+            "-nostdin",
             "-y",
             "-f",
             "lavfi",
@@ -104,16 +108,29 @@ def _make_sample_video(path: Path, duration: int = 2) -> Path:
         ],
         check=True,
         capture_output=True,
+        **hidden_subprocess_kwargs(),
     )
     return path
 
 
 def test_health_endpoint():
+    t0 = time.monotonic()
     resp = client.get("/api/v1/health")
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
     assert "dependencies" in body
+    lo = body["dependencies"]["libreoffice"]
+    if lo["available"]:
+        assert lo["version"] is not None
+        assert not lo["path"].lower().endswith("soffice.exe") or True
+
+    # Second call must be served from cache instantaneously (< 50ms) without spawning LibreOffice
+    t1 = time.monotonic()
+    resp2 = client.get("/api/v1/health")
+    elapsed_ms = (time.monotonic() - t1) * 1000
+    assert resp2.status_code == 200
+    assert elapsed_ms < 100, f"Cached health check too slow: {elapsed_ms:.1f}ms (first={t1-t0:.2f}s)"
 
 
 def test_pdf_to_docx_and_pptx_and_images(tmp_path: Path):

@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Query
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
 from app.core.config import config
-from app.core.env_check import get_environment_status
+from app.core.env_check import get_environment_status, invalidate_env_cache
 from app.routers import audio, documents, files, pdf, tasks
 
 app = FastAPI(
@@ -32,8 +32,8 @@ app.include_router(tasks.router)
 
 
 @app.get("/api/v1/health")
-def health():
-    return get_environment_status()
+def health(refresh: bool = Query(default=False)):
+    return get_environment_status(force_refresh=refresh)
 
 
 class EngineSettingsReq(BaseModel):
@@ -47,7 +47,8 @@ def update_settings(req: EngineSettingsReq):
     config.custom_output_dir = req.custom_output_dir.strip()
     config.custom_libreoffice_path = req.custom_libreoffice_path.strip()
     config.custom_ffmpeg_path = req.custom_ffmpeg_path.strip()
-    return get_environment_status()
+    invalidate_env_cache()
+    return get_environment_status(force_refresh=True)
 
 
 if __name__ == "__main__":

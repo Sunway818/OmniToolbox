@@ -1,4 +1,4 @@
-# OmniToolbox One-Click Development Launcher
+# OmniToolbox One-Click Development Launcher (Silent Background Engine)
 $ErrorActionPreference = "Stop"
 
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -6,8 +6,8 @@ $EnginePy = Join-Path $Root "services\engine\.venv\Scripts\python.exe"
 $EngineDir = Join-Path $Root "services\engine"
 $DesktopDir = Join-Path $Root "apps\desktop"
 
-Write-Host "[1/2] Starting OmniToolbox Python Engine on http://127.0.0.1:18765 ..." -ForegroundColor Cyan
-$EngineProc = Start-Process -FilePath $EnginePy -ArgumentList "-m", "app.main" -WorkingDirectory $EngineDir -PassThru
+Write-Host "[1/2] Starting OmniToolbox Python Engine silently on http://127.0.0.1:18765 ..." -ForegroundColor Cyan
+$EngineProc = Start-Process -FilePath $EnginePy -ArgumentList "-m", "app.main" -WorkingDirectory $EngineDir -WindowStyle Hidden -PassThru
 
 try {
     Start-Sleep -Seconds 2

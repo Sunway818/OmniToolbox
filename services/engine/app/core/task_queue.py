@@ -1,4 +1,4 @@
-"""Thread-safe batch task queue with real-time SSE progress streaming and cancellation."""
+"""Thread-safe batch task queue with real-time SSE progress streaming, real metrics, and cancellation."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from app.core.config import config
+from app.core.proc_utils import kill_process_tree
 
 
 class TaskCancelledError(Exception):
@@ -30,9 +31,13 @@ class TaskRecord:
     message: str = "等待处理..."
     output_path: Optional[str] = None
     output_name: Optional[str] = None
+    input_size_bytes: Optional[int] = None
+    output_size_bytes: Optional[int] = None
     error: Optional[str] = None
     meta: Dict[str, Any] = field(default_factory=dict)
     created_at: float = field(default_factory=time.time)
+    started_at: Optional[float] = None
+    finished_at: Optional[float] = None
     updated_at: float = field(default_factory=time.time)
 
     # Non-serialized runtime controls
@@ -40,6 +45,9 @@ class TaskRecord:
     active_process: Optional[subprocess.Popen] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
+        elapsed_sec: Optional[float] = None
+        if self.started_at is not None and self.finished_at is not None:
+            elapsed_sec = round(max(0.01, self.finished_at - self.started_at), 2)
         return {
             "task_id": self.task_id,
             "kind": self.kind,
@@ -50,6 +58,9 @@ class TaskRecord:
             "output_path": self.output_path,
             "output_name": self.output_name,
             "output_dir": str(Path(self.output_path).parent) if self.output_path else None,
+            "input_size_bytes": self.input_size_bytes,
+            "output_size_bytes": self.output_size_bytes,
+            "elapsed_sec": elapsed_sec,
             "error": self.error,
             "meta": self.meta,
             "created_at": self.created_at,
@@ -73,6 +84,7 @@ class TaskQueue:
         title: str,
         output_path: Optional[Path] = None,
         output_name: Optional[str] = None,
+        input_size_bytes: Optional[int] = None,
     ) -> TaskRecord:
         task_id = uuid.uuid4().hex[:12]
         rec = TaskRecord(
@@ -81,6 +93,7 @@ class TaskQueue:
             title=title,
             output_path=str(output_path) if output_path else None,
             output_name=output_name,
+            input_size_bytes=input_size_bytes,
         )
         with self._lock:
             self._tasks[task_id] = rec
@@ -126,19 +139,13 @@ class TaskQueue:
             rec.cancel_event.set()
             rec.status = "cancelled"
             rec.message = "已取消"
-            rec.updated_at = time.time()
+            rec.finished_at = time.time()
+            rec.updated_at = rec.finished_at
             proc = rec.active_process
             self._version += 1
 
         if proc and proc.poll() is None:
-            try:
-                proc.terminate()
-                proc.wait(timeout=2)
-            except Exception:  # noqa: BLE001
-                try:
-                    proc.kill()
-                except Exception:  # noqa: BLE001
-                    pass
+            kill_process_tree(proc)
         return True
 
     def clear_finished(self) -> int:
@@ -156,23 +163,42 @@ class TaskQueue:
     def submit(self, task: TaskRecord, fn: Callable[[TaskRecord], None]) -> None:
         def _runner() -> None:
             if task.cancel_event.is_set():
-                self.update(task.task_id, status="cancelled", message="已取消")
+                self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
                 return
-            self.update(task.task_id, status="running", progress=5.0, message="正在启动处理引擎...")
+            self.update(
+                task.task_id,
+                status="running",
+                progress=5.0,
+                message="正在启动处理引擎...",
+                started_at=time.time(),
+            )
             try:
                 fn(task)
                 if task.cancel_event.is_set():
-                    self.update(task.task_id, status="cancelled", message="已取消")
+                    self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
                 else:
-                    self.update(task.task_id, status="done", progress=100.0, message="处理完成")
+                    out_size: Optional[int] = None
+                    if task.output_path:
+                        p = Path(task.output_path)
+                        if p.is_file():
+                            out_size = p.stat().st_size
+                    self.update(
+                        task.task_id,
+                        status="done",
+                        progress=100.0,
+                        message="处理完成",
+                        output_size_bytes=out_size,
+                        finished_at=time.time(),
+                    )
             except TaskCancelledError:
-                self.update(task.task_id, status="cancelled", message="已取消")
+                self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
             except Exception as exc:  # noqa: BLE001
                 self.update(
                     task.task_id,
                     status="error",
                     error=str(exc),
                     message=f"处理失败: {exc}",
+                    finished_at=time.time(),
                 )
             finally:
                 self.attach_process(task, None)

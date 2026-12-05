@@ -1,14 +1,15 @@
-"""Audio & video-to-audio processing service powered by FFmpeg & FFprobe."""
+"""Audio & video-to-audio processing service powered by silent FFmpeg & FFprobe."""
 
 from __future__ import annotations
 
 import json
-import platform
 import subprocess
+import threading
 from pathlib import Path
 from typing import Dict, List, Optional
 
 from app.core.env_check import find_ffmpeg, find_ffprobe
+from app.core.proc_utils import hidden_subprocess_kwargs, kill_process_tree, run_silent
 from app.core.task_queue import TaskQueue, TaskRecord
 
 AUDIO_CODEC_MAP: Dict[str, List[str]] = {
@@ -20,6 +21,8 @@ AUDIO_CODEC_MAP: Dict[str, List[str]] = {
     "ogg": ["-c:a", "libvorbis"],
 }
 
+_FFMPEG_TIMEOUT_SECONDS = 1800.0
+
 
 def _require_ffmpeg() -> str:
     ffmpeg = find_ffmpeg()
@@ -29,11 +32,10 @@ def _require_ffmpeg() -> str:
 
 
 def probe_media(path: Path) -> Dict:
-    """Inspect audio/video metadata via ffprobe."""
+    """Inspect audio/video metadata silently via ffprobe with strict timeout."""
     ffprobe = find_ffprobe()
     if not ffprobe:
         return {}
-    creationflags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
     cmd = [
         ffprobe,
         "-v",
@@ -44,10 +46,13 @@ def probe_media(path: Path) -> Dict:
         "-show_streams",
         str(path),
     ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15, creationflags=creationflags)
-    if proc.returncode != 0 or not proc.stdout.strip():
+    try:
+        rc, stdout, _ = run_silent(cmd, timeout=15.0)
+    except Exception:  # noqa: BLE001
         return {}
-    data = json.loads(proc.stdout)
+    if rc != 0 or not stdout.strip():
+        return {}
+    data = json.loads(stdout)
     fmt = data.get("format", {})
     audio_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
     video_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
@@ -70,18 +75,39 @@ def _run_ffmpeg_with_progress(
     status_label: str,
 ) -> None:
     ffmpeg = _require_ffmpeg()
-    cmd = [ffmpeg, "-y", "-hide_banner", "-loglevel", "error", "-progress", "pipe:1", *args]
-    creationflags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
+    cmd = [
+        ffmpeg,
+        "-nostdin",
+        "-y",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-progress",
+        "pipe:1",
+        *args,
+    ]
 
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-        creationflags=creationflags,
+        encoding="utf-8",
+        errors="replace",
+        **hidden_subprocess_kwargs(),
     )
     queue.attach_process(task, proc)
     queue.update(task.task_id, progress=10.0, message=status_label)
+
+    timed_out = threading.Event()
+
+    def _on_timeout() -> None:
+        timed_out.set()
+        kill_process_tree(proc)
+
+    timer = threading.Timer(_FFMPEG_TIMEOUT_SECONDS, _on_timeout)
+    timer.daemon = True
+    timer.start()
 
     try:
         assert proc.stdout is not None
@@ -95,11 +121,17 @@ def _run_ffmpeg_with_progress(
                     pct = min(96.0, max(10.0, (current_sec / total_duration) * 95.0))
                     queue.update(task.task_id, progress=pct, message=f"{status_label} ({pct:.0f}%)")
         stderr_out = proc.stderr.read() if proc.stderr else ""
-        proc.wait()
+        proc.wait(timeout=30)
+        if timed_out.is_set():
+            raise RuntimeError("FFmpeg 处理超时，已自动终止后台进程")
         queue.check_cancelled(task)
         if proc.returncode != 0:
             raise RuntimeError(f"FFmpeg 执行失败: {stderr_out.strip() or f'exit code {proc.returncode}'}")
+    except Exception:
+        kill_process_tree(proc)
+        raise
     finally:
+        timer.cancel()
         queue.attach_process(task, None)
 
 
@@ -207,7 +239,6 @@ def concat_audio(
     total_duration = sum(float(probe_media(p).get("duration") or 0.0) for p in input_paths)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # Normalize all inputs via filter_complex concat so mixed codecs/sample rates always succeed
     args: List[str] = []
     filter_inputs = []
     for idx, p in enumerate(input_paths):

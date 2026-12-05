@@ -26,9 +26,10 @@ def pdf_merge(req: PdfMergeReq):
     if len(req.file_ids) < 2:
         raise HTTPException(status_code=400, detail="请至少选择 2 个 PDF 文件进行合并")
     srcs = [resolve_file(fid) for fid in req.file_ids]
+    in_size = sum(s.stat().st_size for s in srcs)
     out_name = req.output_name if req.output_name.lower().endswith(".pdf") else f"{req.output_name}.pdf"
     out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-    task = task_queue.create_task("pdf_merge", f"合并 {len(srcs)} 个 PDF", out_path, out_name)
+    task = task_queue.create_task("pdf_merge", f"合并 {len(srcs)} 个 PDF", out_path, out_name, in_size)
 
     def _job(t: TaskRecord):
         pdf_converter.merge_pdfs(task_queue, t, srcs, out_path)
@@ -55,7 +56,11 @@ def pdf_organize(req: PdfOrganizeReq):
         "delete": "删除指定页",
         "rotate": f"旋转页面 {req.rotate_angle}°",
     }
-    task = task_queue.create_task("pdf_organize", f"PDF {label_map.get(req.mode, req.mode)}: {stem}")
+    task = task_queue.create_task(
+        "pdf_organize",
+        f"PDF {label_map.get(req.mode, req.mode)}: {stem}",
+        input_size_bytes=src.stat().st_size,
+    )
 
     def _job(t: TaskRecord):
         actual_path, suffix = pdf_converter.split_or_organize_pdf(
@@ -86,7 +91,7 @@ def pdf_compress(req: PdfCompressReq):
         stem = clean_stem(src)
         out_name = f"{stem}_compressed.pdf"
         out_path = config.outputs_dir / f"{uuid.uuid4().hex[:6]}_{out_name}"
-        task = task_queue.create_task("pdf_compress", f"压缩 PDF: {stem}", out_path, out_name)
+        task = task_queue.create_task("pdf_compress", f"压缩 PDF: {stem}", out_path, out_name, src.stat().st_size)
 
         def _job(t: TaskRecord, s=src, o=out_path, lvl=req.level):
             pdf_converter.compress_pdf(task_queue, t, s, o, level=lvl)

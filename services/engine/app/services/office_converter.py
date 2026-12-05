@@ -3,8 +3,8 @@
 Dual-engine strategy:
 1. On Windows: prefers native WPS / Microsoft Office COM automation (100% Chinese font fidelity,
    handles complex slides & corrupted embedded font blobs gracefully).
-2. Cross-platform fallback (and Linux cloud Docker engine): LibreOffice Headless with ASCII
-   temp staging and automatic corrupted-ZIP-entry repair.
+2. Cross-platform fallback (and Linux cloud Docker engine): LibreOffice --headless with ASCII
+   temp staging, automatic corrupted-ZIP-entry repair, strict timeouts, and process-tree cleanup.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.core.env_check import find_libreoffice
+from app.core.proc_utils import hidden_subprocess_kwargs, kill_process_tree
 from app.core.task_queue import TaskQueue, TaskRecord
 
 _PS_CONVERT_SCRIPT = r"""
@@ -119,7 +120,7 @@ def _convert_via_windows_com(
     queue: Optional[TaskQueue] = None,
     task: Optional[TaskRecord] = None,
 ) -> bool:
-    """Try converting Office files via native Windows WPS/MS Office COM."""
+    """Try converting Office files silently via native Windows WPS/MS Office COM."""
     if platform.system() != "Windows":
         return False
 
@@ -132,7 +133,6 @@ def _convert_via_windows_com(
         script_path = tmp / "convert.ps1"
         script_path.write_text(_PS_CONVERT_SCRIPT, encoding="utf-8")
 
-        # Use clean ASCII paths so COM automation never trips on special characters
         staged_in = tmp / f"input{ext}"
         staged_out = tmp / "output.pdf"
         shutil.copy2(input_path, staged_in)
@@ -140,6 +140,9 @@ def _convert_via_windows_com(
         cmd = [
             "powershell",
             "-NoProfile",
+            "-NonInteractive",
+            "-WindowStyle",
+            "Hidden",
             "-ExecutionPolicy",
             "Bypass",
             "-File",
@@ -156,12 +159,20 @@ def _convert_via_windows_com(
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            creationflags=subprocess.CREATE_NO_WINDOW,
+            encoding="utf-8",
+            errors="replace",
+            **hidden_subprocess_kwargs(),
         )
         if queue and task:
             queue.attach_process(task, proc)
         try:
             proc.communicate(timeout=240)
+        except subprocess.TimeoutExpired:
+            kill_process_tree(proc)
+            return False
+        except Exception:
+            kill_process_tree(proc)
+            raise
         finally:
             if queue and task:
                 queue.attach_process(task, None)
@@ -196,7 +207,7 @@ def _repair_ooxml_zip(src: Path, dest: Path) -> bool:
 
 
 def _resolve_soffice_console(soffice: str) -> str:
-    """On Windows, prefer soffice.com over soffice.exe so console exit/stderr behave cleanly."""
+    """On Windows, always prefer soffice.com over soffice.exe so zero console windows pop up."""
     if platform.system() == "Windows" and soffice.lower().endswith("soffice.exe"):
         com_sibling = Path(soffice).with_name("soffice.com")
         if com_sibling.is_file():
@@ -236,24 +247,32 @@ def _convert_via_libreoffice(
                 "--nologo",
                 "--nodefault",
                 "--norestore",
+                "--nofirststartwizard",
                 "--convert-to",
                 "pdf",
                 "--outdir",
                 str(out_dir),
                 str(src_file),
             ]
-            creationflags = subprocess.CREATE_NO_WINDOW if platform.system() == "Windows" else 0
             proc = subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
-                creationflags=creationflags,
+                encoding="utf-8",
+                errors="replace",
+                **hidden_subprocess_kwargs(),
             )
             if queue and task:
                 queue.attach_process(task, proc)
             try:
-                stdout, stderr = proc.communicate(timeout=300)
+                stdout, stderr = proc.communicate(timeout=180)
+            except subprocess.TimeoutExpired as exc:
+                kill_process_tree(proc)
+                raise RuntimeError("LibreOffice 转换超时，已自动清理后台进程") from exc
+            except Exception:
+                kill_process_tree(proc)
+                raise
             finally:
                 if queue and task:
                     queue.attach_process(task, None)

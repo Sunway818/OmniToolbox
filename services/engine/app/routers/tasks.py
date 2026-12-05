@@ -1,15 +1,30 @@
-"""Task queue status, SSE progress stream, cancellation, and file download."""
+"""Task queue status, SSE progress stream, cancellation, download, and finished-output preview."""
 
 from __future__ import annotations
 
+import mimetypes
 from pathlib import Path
 
-from fastapi import APIRouter, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+import fitz
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import FileResponse, Response, StreamingResponse
 
 from app.core.task_queue import task_queue
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
+
+_AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
+
+def _resolve_done_output(task_id: str) -> tuple[Path, str]:
+    rec = task_queue.get_task(task_id)
+    if not rec or rec.status != "done" or not rec.output_path:
+        raise HTTPException(status_code=404, detail="输出文件尚未就绪")
+    path = Path(rec.output_path)
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="输出文件不存在")
+    return path, rec.output_name or path.name
 
 
 @router.get("")
@@ -49,10 +64,50 @@ def clear_finished_tasks():
 
 @router.get("/{task_id}/download")
 def download_output(task_id: str):
-    rec = task_queue.get_task(task_id)
-    if not rec or rec.status != "done" or not rec.output_path:
-        raise HTTPException(status_code=404, detail="输出文件尚未就绪")
-    path = Path(rec.output_path)
-    if not path.exists():
-        raise HTTPException(status_code=404, detail="输出文件不存在")
-    return FileResponse(path, filename=rec.output_name or path.name)
+    path, name = _resolve_done_output(task_id)
+    return FileResponse(path, filename=name)
+
+
+@router.get("/{task_id}/raw")
+def stream_output_raw(task_id: str):
+    """Stream finished audio or image output inline (supports HTTP Range seeking)."""
+    path, _ = _resolve_done_output(task_id)
+    media_type, _ = mimetypes.guess_type(path.name)
+    return FileResponse(path, media_type=media_type or "application/octet-stream")
+
+
+@router.get("/{task_id}/preview-info")
+def preview_output_info(task_id: str):
+    path, name = _resolve_done_output(task_id)
+    ext = path.suffix.lower()
+    if ext in _AUDIO_EXTS:
+        return {"kind": "audio", "ext": ext, "name": name}
+    if ext in _IMAGE_EXTS:
+        return {"kind": "image", "ext": ext, "name": name}
+    if ext == ".pdf":
+        with fitz.open(path) as doc:
+            return {"kind": "document", "ext": ext, "name": name, "page_count": len(doc)}
+    raise HTTPException(status_code=400, detail=f"该输出格式 ({ext}) 暂不支持在线预览")
+
+
+@router.get("/{task_id}/preview-page/{page_num}")
+def preview_output_page(
+    task_id: str,
+    page_num: int,
+    dpi: int = Query(default=160, ge=72, le=260),
+):
+    path, _ = _resolve_done_output(task_id)
+    if path.suffix.lower() != ".pdf":
+        raise HTTPException(status_code=400, detail="仅支持 PDF 成品分页预览")
+    with fitz.open(path) as doc:
+        if page_num < 1 or page_num > len(doc):
+            raise HTTPException(status_code=404, detail="页码超出范围")
+        page = doc[page_num - 1]
+        zoom = dpi / 72.0
+        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        png_bytes = pix.tobytes("png")
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "public, max-age=3600"},
+    )
