@@ -1,5 +1,14 @@
 import React, { useRef, useState } from "react";
-import { ArrowUp, Eye, Play, Plus, X } from "lucide-react";
+import {
+  AlertCircle,
+  ArrowDown,
+  ArrowUp,
+  Eye,
+  GripVertical,
+  Play,
+  Plus,
+  X,
+} from "lucide-react";
 import {
   getRawFileUrl,
   isTauriRuntime,
@@ -9,11 +18,16 @@ import {
 } from "../api/client";
 import { InlineAudioPlayer } from "./preview/InlineAudioPlayer";
 import { QuickLookModal } from "./preview/QuickLookModal";
+import { EmblemKind, ZoneEmblem } from "./ui/ZoneEmblem";
 
 interface FileDropzoneProps {
   accept: string;
   extensions?: string[];
   multiple?: boolean;
+  reorderable?: boolean;
+  maxFiles?: number;
+  maxFileSizeMB?: number;
+  emblemKind?: EmblemKind;
   label: string;
   hint: string;
   formatTags?: string[];
@@ -61,6 +75,10 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   accept,
   extensions,
   multiple = true,
+  reorderable = false,
+  maxFiles = 20,
+  maxFileSizeMB = 200,
+  emblemKind = "pdf",
   label,
   hint,
   formatTags,
@@ -68,22 +86,79 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   onFilesChange,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [dragging, setDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+  const dragRowIndexRef = useRef<number | null>(null);
+
+  const [draggingExternal, setDraggingExternal] = useState(false);
+  const [dragOverRowIdx, setDragOverRowIdx] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
   const [previewFile, setPreviewFile] = useState<UploadedFile | null>(null);
 
-  const handleBrowserFiles = async (fileList: FileList | null) => {
+  const allowedExtSet = extensions?.length
+    ? new Set(extensions.map((e) => e.toLowerCase().replace(/^\./, "")))
+    : null;
+
+  const validateAndUploadBrowserFiles = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
+    const raw = Array.from(fileList);
+    const issues: string[] = [];
+    const valid: File[] = [];
+
+    const maxBytes = maxFileSizeMB * 1024 * 1024;
+    const remainingSlots = multiple ? Math.max(0, maxFiles - files.length) : 1;
+
+    for (const f of raw) {
+      const ext = f.name.includes(".")
+        ? f.name.split(".").pop()?.toLowerCase() || ""
+        : "";
+
+      if (allowedExtSet && !allowedExtSet.has(ext)) {
+        issues.push(`「${f.name}」格式不支持（仅支持 ${extensions?.map((e) => e.toUpperCase()).join(" / ")}）`);
+        continue;
+      }
+      if (f.size === 0) {
+        issues.push(`「${f.name}」为空文件或已损坏`);
+        continue;
+      }
+      if (f.size > maxBytes) {
+        issues.push(`「${f.name}」超过单文件 ${maxFileSizeMB} MB 上限`);
+        continue;
+      }
+      if (valid.length >= remainingSlots) {
+        issues.push(
+          multiple
+            ? `单次最多支持 ${maxFiles} 个文件，已忽略超出部分`
+            : "当前模式仅支持单个文件，已自动采用首个文件",
+        );
+        break;
+      }
+      valid.push(f);
+    }
+
+    if (valid.length === 0) {
+      setNotice(issues.join("；") || "未检测到有效文件");
+      if (inputRef.current) inputRef.current.value = "";
+      return;
+    }
+
     setUploading(true);
-    setError(null);
+    setNotice(issues.length > 0 ? issues.join("；") : null);
     try {
-      const selected = Array.from(fileList);
-      const uploaded = await uploadFiles(multiple ? selected : [selected[0]]);
-      onFilesChange(multiple ? [...files, ...uploaded] : uploaded);
+      const uploaded = await uploadFiles(multiple ? valid : [valid[0]]);
+      const next = multiple ? [...files, ...uploaded] : uploaded;
+      onFilesChange(next);
+
+      const brokenPdfs = uploaded.filter(
+        (u) => u.meta.ext.toLowerCase() === ".pdf" && (!u.meta.pages || u.meta.pages <= 0),
+      );
+      if (brokenPdfs.length > 0) {
+        const names = brokenPdfs.map((b) => `「${b.name}」`).join("、");
+        setNotice(`${names} 无法读取页数，文件可能已损坏或受密码保护`);
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : "文件读取失败");
+      setNotice(err instanceof Error ? err.message : "文件上传失败，请检查本地引擎连接");
     } finally {
       setUploading(false);
       if (inputRef.current) inputRef.current.value = "";
@@ -99,13 +174,21 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
           filters: extensions?.length ? [{ name: label, extensions }] : undefined,
         });
         if (!selected) return;
-        const paths = Array.isArray(selected) ? selected : [selected];
+        const paths: string[] = Array.isArray(selected) ? selected : [selected];
+        const remaining = multiple ? Math.max(0, maxFiles - files.length) : 1;
+        const sliced: string[] = paths.slice(0, remaining);
+        if (sliced.length === 0) {
+          setNotice(`最多支持导入 ${maxFiles} 个文件`);
+          return;
+        }
         setUploading(true);
-        setError(null);
-        const registered = await registerLocalPaths(paths);
+        setNotice(
+          paths.length > remaining ? `超出数量限制，仅载入前 ${remaining} 个文件` : null,
+        );
+        const registered = await registerLocalPaths(sliced);
         onFilesChange(multiple ? [...files, ...registered] : registered);
       } catch (err) {
-        setError(err instanceof Error ? err.message : "选择本地文件失败");
+        setNotice(err instanceof Error ? err.message : "选择本地文件失败");
       } finally {
         setUploading(false);
       }
@@ -120,6 +203,14 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     onFilesChange(files.filter((f) => f.file_id !== fileId));
   };
 
+  const moveFile = (fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx || toIdx < 0 || toIdx >= files.length) return;
+    const copy = [...files];
+    const [moved] = copy.splice(fromIdx, 1);
+    copy.splice(toIdx, 0, moved);
+    onFilesChange(copy);
+  };
+
   const handleRowClick = (f: UploadedFile) => {
     const ext = f.meta.ext.toLowerCase();
     if (AUDIO_EXTS.has(ext)) {
@@ -129,109 +220,116 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     }
   };
 
-  const onDragOver = (e: React.DragEvent) => {
+  // External file drag handlers (ignored when reordering internal rows)
+  const isExternalFileDrag = (e: React.DragEvent) =>
+    dragRowIndexRef.current === null && e.dataTransfer.types.includes("Files");
+
+  const onContainerDragEnter = (e: React.DragEvent) => {
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
-    setDragging(true);
+    dragDepthRef.current += 1;
+    setDraggingExternal(true);
   };
 
-  const onDrop = (e: React.DragEvent) => {
+  const onContainerDragOver = (e: React.DragEvent) => {
+    if (!isExternalFileDrag(e)) return;
     e.preventDefault();
-    setDragging(false);
-    void handleBrowserFiles(e.dataTransfer.files);
+    e.dataTransfer.dropEffect = "copy";
   };
+
+  const onContainerDragLeave = (e: React.DragEvent) => {
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) {
+      setDraggingExternal(false);
+    }
+  };
+
+  const onContainerDrop = (e: React.DragEvent) => {
+    if (!isExternalFileDrag(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setDraggingExternal(false);
+    void validateAndUploadBrowserFiles(e.dataTransfer.files);
+  };
+
+  const limitSummary = multiple
+    ? `最多 ${maxFiles} 个文件 · 单文件上限 ${maxFileSizeMB} MB`
+    : `单文件模式 · 上限 ${maxFileSizeMB} MB`;
 
   return (
-    <div onDragOver={onDragOver} onDragLeave={() => setDragging(false)} onDrop={onDrop}>
+    <div
+      onDragEnter={onContainerDragEnter}
+      onDragOver={onContainerDragOver}
+      onDragLeave={onContainerDragLeave}
+      onDrop={onContainerDrop}
+    >
       <input
         ref={inputRef}
         type="file"
         accept={accept}
         multiple={multiple}
         className="hidden"
-        onChange={(e) => void handleBrowserFiles(e.target.files)}
+        onChange={(e) => void validateAndUploadBrowserFiles(e.target.files)}
       />
 
       {files.length === 0 ? (
         <div
+          role="button"
+          tabIndex={0}
           onClick={handlePickFiles}
-          className="group relative flex min-h-[340px] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-[24px] px-10 py-14 text-center select-none"
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              void handlePickFiles();
+            }
+          }}
+          className="group relative flex min-h-[296px] cursor-pointer flex-col items-center justify-center overflow-hidden rounded-[22px] px-6 py-12 text-center select-none sm:min-h-[320px] sm:px-10"
           style={{
-            background: dragging
+            background: draggingExternal
               ? "var(--glass-elevated)"
               : "var(--glass-subsurface)",
-            border: dragging
-              ? "1.5px dashed var(--ink-primary)"
-              : "1px dashed var(--hairline-strong)",
-            transform: dragging ? "scale(1.015)" : "scale(1)",
-            boxShadow: dragging
-              ? "0 20px 44px -16px rgba(52, 40, 26, 0.18)"
-              : "none",
+            border: draggingExternal
+              ? "1.5px dashed var(--zone-accent)"
+              : "1.5px dashed var(--drop-border)",
+            transform: draggingExternal ? "scale(1.012)" : "scale(1)",
+            boxShadow: draggingExternal
+              ? "0 20px 44px -18px var(--zone-accent-soft), inset 0 1px 0 rgba(255,255,255,0.85)"
+              : "inset 0 1px 3px rgba(62, 48, 34, 0.03)",
             transition:
-              "transform 420ms var(--spring-snappy), background 240ms ease, border-color 220ms ease, box-shadow 300ms ease",
+              "transform 380ms var(--spring-snappy), background 220ms ease, border-color 220ms ease, box-shadow 260ms ease",
           }}
         >
-          {/* Animated Medallion + Subtle Breathing Halo */}
-          <div className="relative mb-6">
-            <span
-              aria-hidden="true"
-              className={`pointer-events-none absolute -inset-3 rounded-[26px] transition-opacity duration-300 ${
-                dragging
-                  ? "animate-gentle-pulse opacity-100"
-                  : "opacity-0 group-hover:opacity-60"
-              }`}
-              style={{ border: "1px solid var(--hairline-strong)" }}
-            />
-            <div
-              className="relative flex h-16 w-16 items-center justify-center rounded-[22px] transition-all duration-420 group-hover:-translate-y-2 group-hover:scale-110 group-hover:-rotate-3 group-active:scale-95"
-              style={{
-                background: "var(--glass-elevated)",
-                border: "1px solid var(--glass-border)",
-                boxShadow:
-                  "0 14px 30px -10px rgba(52, 40, 26, 0.18), inset 0 1px 0 rgba(255,255,255,0.92)",
-                color: "var(--ink-primary)",
-                transitionTimingFunction: "var(--spring-snappy)",
-              }}
-            >
-              <ArrowUp
-                size={24}
-                strokeWidth={1.85}
-                className={
-                  dragging
-                    ? "-translate-y-1 transition-transform duration-300"
-                    : "transition-transform duration-300"
-                }
-              />
-            </div>
+          {/* Bespoke Sculptural Tactile Emblem for Each Studio Zone */}
+          <div className="mb-4">
+            <ZoneEmblem kind={emblemKind} dragging={draggingExternal} />
           </div>
 
           <div
-            className="text-[18px] font-semibold tracking-[-0.02em] transition-transform duration-300 group-hover:-translate-y-0.5"
-            style={{
-              color: "var(--ink-primary)",
-              transitionTimingFunction: "var(--spring-snappy)",
-            }}
+            className="text-[17px] font-semibold tracking-[-0.02em]"
+            style={{ color: "var(--ink-primary)" }}
           >
-            {uploading ? "正在载入文件..." : dragging ? "松开即可导入" : label}
+            {uploading ? "正在导入文件..." : draggingExternal ? "松开鼠标即可导入" : label}
           </div>
 
           <p
-            className="mt-2.5 max-w-lg text-[13.5px] leading-relaxed"
+            className="mt-2 max-w-md text-[13px] leading-relaxed"
             style={{ color: "var(--ink-secondary)" }}
           >
             {hint}
           </p>
 
           {formatTags && formatTags.length > 0 && (
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-2.5">
-              {formatTags.map((tag, i) => (
+            <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+              {formatTags.map((tag) => (
                 <span
                   key={tag}
-                  className="tabular-nums rounded-full px-3.5 py-1 text-[11.5px] font-medium tracking-wider uppercase transition-transform duration-300 group-hover:-translate-y-0.5"
+                  className="tabular-nums rounded-full px-3 py-1 text-[11px] font-medium tracking-wider uppercase transition-colors duration-200"
                   style={{
-                    background: "var(--glass-well)",
-                    color: "var(--ink-secondary)",
-                    transitionDelay: `${i * 25}ms`,
-                    transitionTimingFunction: "var(--spring-snappy)",
+                    background: "var(--zone-accent-soft)",
+                    color: "var(--zone-accent)",
+                    border: "1px solid var(--zone-accent-border)",
                   }}
                 >
                   {tag}
@@ -239,27 +337,43 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
               ))}
             </div>
           )}
+
+          <div
+            className="tabular-nums mt-4 text-[11.5px]"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            {limitSummary}
+          </div>
         </div>
       ) : (
-        <div className="animate-float-in space-y-3.5">
-          <div className="flex items-center justify-between px-1">
-            <div className="flex items-center gap-3">
+        <div
+          className="animate-float-in space-y-3 rounded-[20px] transition-all duration-200"
+          style={{
+            boxShadow: draggingExternal ? "0 0 0 2px var(--drop-border-active)" : "none",
+          }}
+        >
+          {/* File List Header */}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span
-                className="tabular-nums text-[13px] font-medium"
-                style={{ color: "var(--ink-secondary)" }}
+                className="tabular-nums text-[13px] font-semibold"
+                style={{ color: "var(--ink-primary)" }}
               >
-                已载入 {files.length} 个文件
+                已导入 {files.length} 个文件
               </span>
               <span className="text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
-                点击任意文件即可预览或播放
+                {reorderable && files.length > 1
+                  ? "拖拽左侧手柄可调整顺序 · 点击文件可预览"
+                  : "点击文件可预览或试听"}
               </span>
             </div>
+
             <div className="flex items-center gap-2">
-              {multiple && (
+              {multiple && files.length < maxFiles && (
                 <button
                   type="button"
                   onClick={handlePickFiles}
-                  className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium"
+                  className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium"
                 >
                   <Plus size={13} />
                   继续添加
@@ -270,9 +384,10 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                 onClick={() => {
                   setActiveAudioId(null);
                   setPreviewFile(null);
+                  setNotice(null);
                   onFilesChange([]);
                 }}
-                className="cursor-pointer rounded-full px-3 py-1.5 text-[12.5px] transition-opacity hover:opacity-100"
+                className="cursor-pointer rounded-full px-2.5 py-1.5 text-[12px] transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
                 style={{ color: "var(--ink-muted)" }}
               >
                 清空
@@ -280,8 +395,9 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
             </div>
           </div>
 
+          {/* File Manifest Container */}
           <div
-            className="max-h-[380px] overflow-y-auto rounded-[20px]"
+            className="max-h-[380px] overflow-y-auto rounded-[18px]"
             style={{
               background: "var(--glass-subsurface)",
               border: "1px solid var(--hairline)",
@@ -294,27 +410,79 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                 const isAudio = AUDIO_EXTS.has(ext);
                 const canPreview = isAudio || QUICKLOOK_EXTS.has(ext);
                 const audioExpanded = isAudio && activeAudioId === f.file_id;
+                const isBrokenPdf = ext === ".pdf" && (!f.meta.pages || f.meta.pages <= 0);
+                const isDropTarget = dragOverRowIdx === idx;
 
                 return (
                   <li
                     key={f.file_id}
-                    className="animate-nav-in transition-colors duration-200"
+                    draggable={reorderable && files.length > 1}
+                    onDragStart={(e) => {
+                      if (!reorderable) return;
+                      dragRowIndexRef.current = idx;
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      if (dragRowIndexRef.current === null) return;
+                      e.preventDefault();
+                      e.dataTransfer.dropEffect = "move";
+                      if (dragOverRowIdx !== idx) setDragOverRowIdx(idx);
+                    }}
+                    onDrop={(e) => {
+                      if (dragRowIndexRef.current === null) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const from = dragRowIndexRef.current;
+                      dragRowIndexRef.current = null;
+                      setDragOverRowIdx(null);
+                      moveFile(from, idx);
+                    }}
+                    onDragEnd={() => {
+                      dragRowIndexRef.current = null;
+                      setDragOverRowIdx(null);
+                    }}
+                    className="animate-nav-in relative transition-colors duration-150"
                     style={{
                       borderColor: "var(--hairline)",
-                      animationDelay: `${Math.min(idx * 40, 240)}ms`,
+                      animationDelay: `${Math.min(idx * 35, 210)}ms`,
+                      boxShadow: isDropTarget
+                        ? "inset 0 2px 0 0 var(--accent-bar)"
+                        : "none",
                     }}
                   >
                     <div
                       onClick={() => canPreview && handleRowClick(f)}
-                      className={`group flex items-center justify-between gap-4 px-5 py-3.5 transition-all duration-200 ${
+                      className={`group flex items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-150 sm:px-5 ${
                         canPreview
-                          ? "cursor-pointer hover:bg-black/[0.025] dark:hover:bg-white/[0.035]"
+                          ? "cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
                           : ""
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-4 transition-transform duration-250 group-hover:translate-x-0.5">
+                      <div className="flex min-w-0 items-center gap-3">
+                        {reorderable && files.length > 1 && (
+                          <div
+                            className="flex shrink-0 items-center gap-1.5"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <span
+                              className="cursor-grab active:cursor-grabbing"
+                              style={{ color: "var(--ink-muted)" }}
+                              title="拖拽调整顺序"
+                            >
+                              <GripVertical size={15} />
+                            </span>
+                            <span
+                              className="tabular-nums w-5 text-center text-[11px] font-semibold"
+                              style={{ color: "var(--ink-muted)" }}
+                            >
+                              {String(idx + 1).padStart(2, "0")}
+                            </span>
+                          </div>
+                        )}
+
                         <span
-                          className="tabular-nums flex h-9 w-12 shrink-0 items-center justify-center rounded-[10px] text-[11px] font-semibold tracking-wider transition-transform duration-300 group-hover:scale-105"
+                          className="tabular-nums flex h-9 w-11 shrink-0 items-center justify-center rounded-[10px] text-[10.5px] font-semibold tracking-wider transition-colors"
                           style={{
                             background: audioExpanded
                               ? "var(--ink-primary)"
@@ -322,35 +490,73 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                             color: audioExpanded
                               ? "var(--cta-text)"
                               : "var(--ink-primary)",
-                            transitionTimingFunction: "var(--spring-snappy)",
+                            border: "1px solid var(--hairline)",
                           }}
                         >
                           {extLabel}
                         </span>
+
                         <div className="min-w-0">
                           <div
-                            className="truncate text-[14px] font-medium"
+                            className="truncate text-[13.5px] font-medium sm:text-[14px]"
                             style={{ color: "var(--ink-primary)" }}
                           >
                             {f.name}
                           </div>
-                          <div
-                            className="tabular-nums mt-0.5 text-[12px]"
-                            style={{ color: "var(--ink-muted)" }}
-                          >
-                            {formatBytes(f.meta.size_bytes)}
-                            {f.meta.pages ? ` · ${f.meta.pages} 页` : ""}
-                            {f.meta.media?.duration
-                              ? ` · ${formatDuration(f.meta.media.duration)}`
-                              : ""}
-                            {f.meta.media?.sample_rate
-                              ? ` · ${(f.meta.media.sample_rate / 1000).toFixed(1)} kHz`
-                              : ""}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                            <span
+                              className="tabular-nums text-[12px]"
+                              style={{ color: "var(--ink-muted)" }}
+                            >
+                              {formatBytes(f.meta.size_bytes)}
+                              {f.meta.pages ? ` · ${f.meta.pages} 页` : ""}
+                              {f.meta.media?.duration
+                                ? ` · ${formatDuration(f.meta.media.duration)}`
+                                : ""}
+                              {f.meta.media?.sample_rate
+                                ? ` · ${(f.meta.media.sample_rate / 1000).toFixed(1)} kHz`
+                                : ""}
+                            </span>
+                            {isBrokenPdf && (
+                              <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                <AlertCircle size={11} />
+                                页数解析异常（可能损坏或加密）
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
+                        {/* Mobile-friendly quick reorder arrows */}
+                        {reorderable && files.length > 1 && (
+                          <div
+                            className="flex items-center gap-0.5 sm:opacity-0 sm:transition-opacity sm:group-hover:opacity-100"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              disabled={idx === 0}
+                              onClick={() => moveFile(idx, idx - 1)}
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:opacity-25 dark:hover:bg-white/[0.08]"
+                              style={{ color: "var(--ink-secondary)" }}
+                              title="上移一位"
+                            >
+                              <ArrowUp size={13} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={idx === files.length - 1}
+                              onClick={() => moveFile(idx, idx + 1)}
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:opacity-25 dark:hover:bg-white/[0.08]"
+                              style={{ color: "var(--ink-secondary)" }}
+                              title="下移一位"
+                            >
+                              <ArrowDown size={13} />
+                            </button>
+                          </div>
+                        )}
+
                         {canPreview && (
                           <button
                             type="button"
@@ -358,10 +564,10 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                               e.stopPropagation();
                               handleRowClick(f);
                             }}
-                            className={`btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium transition-opacity duration-200 ${
+                            className={`btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-opacity duration-150 ${
                               audioExpanded
                                 ? "opacity-100"
-                                : "opacity-0 group-hover:opacity-100"
+                                : "sm:opacity-0 sm:group-hover:opacity-100"
                             }`}
                           >
                             {isAudio ? (
@@ -384,9 +590,9 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                             e.stopPropagation();
                             removeFile(f.file_id);
                           }}
-                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full opacity-0 transition-all duration-200 group-hover:opacity-100 hover:scale-105 hover:bg-black/[0.06] active:scale-90 dark:hover:bg-white/[0.08]"
+                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-black/[0.06] active:scale-90 sm:opacity-0 sm:group-hover:opacity-100 dark:hover:bg-white/[0.08]"
                           style={{ color: "var(--ink-secondary)" }}
-                          title="移除"
+                          title="移除此文件"
                         >
                           <X size={14} />
                         </button>
@@ -405,12 +611,33 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
               })}
             </ul>
           </div>
+
+          {multiple && (
+            <div
+              className="tabular-nums flex items-center justify-between px-1 text-[11.5px]"
+              style={{ color: "var(--ink-muted)" }}
+            >
+              <span>可直接继续拖入新文件到上方列表</span>
+              <span>
+                {files.length} / {maxFiles} · 单文件上限 {maxFileSizeMB} MB
+              </span>
+            </div>
+          )}
         </div>
       )}
 
-      {error && (
-        <div className="mt-3 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300">
-          {error}
+      {notice && (
+        <div className="animate-float-in mt-3.5 flex items-start gap-2.5 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:border-amber-400/20 dark:text-amber-200">
+          <AlertCircle size={15} className="mt-0.5 shrink-0" />
+          <span className="flex-1 leading-relaxed">{notice}</span>
+          <button
+            type="button"
+            onClick={() => setNotice(null)}
+            className="shrink-0 cursor-pointer opacity-60 hover:opacity-100"
+            title="关闭提示"
+          >
+            <X size={14} />
+          </button>
         </div>
       )}
 

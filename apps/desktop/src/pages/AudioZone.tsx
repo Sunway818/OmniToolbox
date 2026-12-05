@@ -9,6 +9,7 @@ import {
   UploadedFile,
 } from "../api/client";
 import { FileDropzone } from "../components/FileDropzone";
+import { JobStatusPanel } from "../components/JobStatusPanel";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
@@ -42,9 +43,10 @@ interface AudioZoneProps {
 }
 
 export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
-  const { enqueueTasks } = useAppStore();
+  const { enqueueTasks, pendingAction, consumePendingAction } = useAppStore();
   const [editMode, setEditMode] = useState<EditSubMode>("trim");
   const [files, setFiles] = useState<UploadedFile[]>([]);
+  const [recentTaskIds, setRecentTaskIds] = useState<string[]>([]);
   const [targetFormat, setTargetFormat] = useState("mp3");
   const [bitrate, setBitrate] = useState("192k");
   const [sampleRate, setSampleRate] = useState<string>("");
@@ -57,18 +59,28 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   useEffect(() => {
+    const target = consumePendingAction();
+    if (zone === "audio-edit" && (target === "trim" || target === "concat")) {
+      setEditMode(target);
+    }
     setFiles([]);
+    setRecentTaskIds([]);
     setErrMsg(null);
-  }, [zone]);
+  }, [zone, pendingAction, consumePendingAction]);
 
   const switchEditMode = (next: EditSubMode) => {
     setEditMode(next);
     setFiles([]);
+    setRecentTaskIds([]);
     setErrMsg(null);
   };
 
   const handleStart = async () => {
     if (files.length === 0) return;
+    if (zone === "audio-edit" && editMode === "concat" && files.length < 2) {
+      setErrMsg("多段拼接需要至少导入 2 个音频文件");
+      return;
+    }
     setBusy(true);
     setErrMsg(null);
     try {
@@ -112,6 +124,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
         });
       }
       enqueueTasks(tasks);
+      setRecentTaskIds(tasks.map((t) => t.task_id));
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "提交音频任务失败");
     } finally {
@@ -124,25 +137,35 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const isConcat = zone === "audio-edit" && editMode === "concat";
 
   const label = isExtract
-    ? "拖入视频文件，快速提取纯净音轨"
+    ? "点击或拖入视频文件"
     : zone === "audio-transcode"
-      ? "拖入音频文件，自由转换无损或通用格式"
+      ? "点击或拖入音频文件"
       : isTrim
-        ? "拖入单个音频文件，按起止时间精准裁剪"
+        ? "点击或拖入单个音频文件"
         : isConcat
-          ? "拖入多段音频文件，自动对齐采样率无缝拼接"
-          : "拖入音频文件，进行体积瘦身与响度统一";
+          ? "点击或拖入多段音频文件"
+          : "点击或拖入音频文件";
 
   const hint = isExtract
-    ? "支持批量剥离 MP4 / MKV / MOV 音轨，导出 MP3、无损 FLAC 或 WAV"
+    ? "支持批量剥离视频音轨，点击视频可预览画面与进度"
     : isConcat
-      ? "不同编码与采样率的音频将自动归一化后平滑衔接"
-      : "基于本地 FFmpeg 高速音频引擎，实时追踪每一秒处理进度";
+      ? "支持拖拽调整拼接顺序，自动统一采样率与声道"
+      : "点击音频文件即可行内试听并自由拖拽进度条";
+
+  const ctaLabel = isExtract
+    ? `提取音频 (${files.length})`
+    : zone === "audio-transcode"
+      ? `开始转换 (${files.length})`
+      : isTrim
+        ? "开始裁剪"
+        : isConcat
+          ? `开始拼接 (${files.length})`
+          : `开始处理 (${files.length})`;
 
   const morphKey = zone === "audio-edit" ? `${zone}-${editMode}` : zone;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {zone === "audio-edit" && (
         <SegmentedControl
           options={EDIT_SEGMENTS}
@@ -151,7 +174,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
         />
       )}
 
-      <GlassStage className="p-7 sm:p-9">
+      <GlassStage className="p-5 sm:p-8">
         <div key={morphKey} className="animate-stage-morph">
           <FileDropzone
             accept={
@@ -165,6 +188,10 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                 : ["mp3", "wav", "flac", "aac", "m4a", "ogg"]
             }
             multiple={!isTrim}
+            reorderable={isConcat}
+            maxFiles={isTrim ? 1 : 20}
+            maxFileSizeMB={isExtract ? 1024 : 300}
+            emblemKind="audio"
             label={label}
             hint={hint}
             formatTags={
@@ -179,10 +206,10 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
 
         {files.length > 0 && (
           <div
-            className="animate-float-in mt-7 flex flex-wrap items-center justify-between gap-4 pt-6"
+            className="animate-float-in mt-6 flex flex-col gap-4 pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
             style={{ borderTop: "1px solid var(--hairline)" }}
           >
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3.5">
               <MacSelect
                 label="输出"
                 value={targetFormat}
@@ -279,11 +306,17 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
               type="button"
               disabled={(isConcat && files.length < 2) || busy}
               onClick={() => void handleStart()}
-              className="btn-espresso inline-flex cursor-pointer items-center gap-2 rounded-full px-7 py-2.5 text-[13.5px] font-medium"
+              className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
             >
-              <span>{busy ? "正在提交..." : `开始处理 (${files.length})`}</span>
+              <span>{busy ? "正在提交..." : ctaLabel}</span>
               <ArrowRight size={15} />
             </button>
+          </div>
+        )}
+
+        {isConcat && files.length === 1 && (
+          <div className="mt-3 text-[12px]" style={{ color: "var(--ink-muted)" }}>
+            再添加至少 1 段音频即可开始拼接。
           </div>
         )}
 
@@ -292,6 +325,12 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
             {errMsg}
           </div>
         )}
+
+        <JobStatusPanel
+          taskIds={recentTaskIds}
+          onReprocess={() => void handleStart()}
+          onDismiss={() => setRecentTaskIds([])}
+        />
       </GlassStage>
     </div>
   );

@@ -9,6 +9,7 @@ import {
   UploadedFile,
 } from "../api/client";
 import { FileDropzone } from "../components/FileDropzone";
+import { JobStatusPanel } from "../components/JobStatusPanel";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
@@ -53,14 +54,15 @@ interface DocZoneProps {
 }
 
 export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
-  const { enqueueTasks, health } = useAppStore();
+  const { enqueueTasks, health, pendingAction, consumePendingAction } = useAppStore();
   const segments = ZONE_ACTIONS[zone];
   const [action, setAction] = useState<ActionId>(segments[0].id);
   const [files, setFiles] = useState<UploadedFile[]>([]);
+  const [recentTaskIds, setRecentTaskIds] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
-  // Action-specific options
+  // Action-specific parameters
   const [outputName, setOutputName] = useState("merged_document.pdf");
   const [orgMode, setOrgMode] = useState<"every_page" | "ranges" | "delete" | "rotate">(
     "every_page",
@@ -73,22 +75,35 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
   const [dpi, setDpi] = useState<number>(200);
   const [longImage, setLongImage] = useState<boolean>(false);
 
+  // Sync zone changes & Spotlight direct-jump sub-actions
   useEffect(() => {
-    setAction(ZONE_ACTIONS[zone][0].id);
+    const validIds = new Set(ZONE_ACTIONS[zone].map((s) => s.id));
+    const target = consumePendingAction();
+    if (target && validIds.has(target as ActionId)) {
+      setAction(target as ActionId);
+    } else {
+      setAction(ZONE_ACTIONS[zone][0].id);
+    }
     setFiles([]);
+    setRecentTaskIds([]);
     setErrMsg(null);
     if (zone === "doc-images") setOutputName("images_combined.pdf");
     if (zone === "doc-pdf") setOutputName("merged_document.pdf");
-  }, [zone]);
+  }, [zone, pendingAction, consumePendingAction]);
 
   const switchAction = (next: ActionId) => {
     setAction(next);
     setFiles([]);
+    setRecentTaskIds([]);
     setErrMsg(null);
   };
 
   const handleStart = async () => {
     if (files.length === 0) return;
+    if (action === "pdf-merge" && files.length < 2) {
+      setErrMsg("合并 PDF 需要至少导入 2 个文件");
+      return;
+    }
     setBusy(true);
     setErrMsg(null);
     try {
@@ -127,8 +142,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
         tasks = await imagesToPdf({ file_ids: fileIds, output_name: outputName });
       }
       enqueueTasks(tasks);
+      setRecentTaskIds(tasks.map((t) => t.task_id));
     } catch (err) {
-      setErrMsg(err instanceof Error ? err.message : "提交任务失败");
+      setErrMsg(err instanceof Error ? err.message : "提交任务失败，请检查文件或本地引擎状态");
     } finally {
       setBusy(false);
     }
@@ -139,73 +155,109 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       accept: ".pdf",
       extensions: ["pdf"],
       multiple: true,
-      label: "拖入多个 PDF 文档，按顺序合二为一",
-      hint: "至少选择 2 份 PDF，支持批量载入与无损合并",
-      tags: ["PDF", "多文件合并"],
+      reorderable: true,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label: "点击或拖入多个 PDF 文件",
+      hint: "至少选择 2 个 PDF，支持拖拽调整合并顺序与点击预览",
+      tags: ["PDF"],
+      cta: files.length > 0 ? `开始合并 (${files.length})` : "开始合并",
     },
     "pdf-split": {
       accept: ".pdf",
       extensions: ["pdf"],
       multiple: false,
-      label: "拖入单个 PDF 文档，进行页面整理",
-      hint: "支持逐页拆分打包、按页码范围提取、剔除多余页或旋转方向",
-      tags: ["逐页拆分", "提取页码", "删除/旋转"],
+      reorderable: false,
+      maxFiles: 1,
+      maxFileSizeMB: 200,
+      label: "点击或拖入单个 PDF 文件",
+      hint: "支持逐页拆分打包、提取指定页码、删除多余页或旋转页面",
+      tags: ["PDF"],
+      cta: "开始处理",
     },
     "pdf-compress": {
       accept: ".pdf",
       extensions: ["pdf"],
       multiple: true,
-      label: "拖入 PDF 文档，智能瘦身压缩体积",
-      hint: "重采样内嵌图片并清理冗余对象，显著降低文件大小",
-      tags: ["PDF", "三档压缩强度"],
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label: "点击或拖入需要压缩的 PDF 文件",
+      hint: "智能重采样内嵌图片并优化结构，支持多文件批量压缩",
+      tags: ["PDF"],
+      cta: `开始压缩 (${files.length})`,
     },
     "word-to-pdf": {
       accept: ".doc,.docx",
       extensions: ["doc", "docx"],
       multiple: true,
-      label: "拖入 Word 文档，转换为高保真 PDF",
-      hint: "基于 LibreOffice 渲染管线，完整保留字体、段落、页眉页脚与表格样式",
-      tags: ["DOCX", "DOC", "批量并发"],
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 150,
+      label: "点击或拖入 Word 文档",
+      hint: "高保真转换为 PDF，保留原有字体、表格与段落排版",
+      tags: ["DOCX", "DOC"],
+      cta: `转为 PDF (${files.length})`,
     },
     "pdf-to-word": {
       accept: ".pdf",
       extensions: ["pdf"],
       multiple: true,
-      label: "拖入 PDF 文档，还原为可编辑 Word",
-      hint: "智能识别版面结构、表格边框与内嵌插图，输出标准 .docx 文档",
-      tags: ["PDF → DOCX", "保留图文排版"],
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label: "点击或拖入 PDF 文档",
+      hint: "智能还原段落、表格与图片，输出可编辑 Word (.docx)",
+      tags: ["PDF"],
+      cta: `转为 Word (${files.length})`,
     },
     "ppt-to-pdf": {
       accept: ".ppt,.pptx",
       extensions: ["ppt", "pptx"],
       multiple: true,
-      label: "拖入 PPT 演示文稿，导出高保真 PDF",
-      hint: "精准还原幻灯片画幅比例、矢量图形与中文字体，支持批量转换",
-      tags: ["PPTX", "PPT", "原版画幅"],
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label: "点击或拖入 PPT 演示文稿",
+      hint: "完整还原幻灯片画幅比例与中文字体，支持批量转换",
+      tags: ["PPTX", "PPT"],
+      cta: `转为 PDF (${files.length})`,
     },
     "pdf-to-ppt": {
       accept: ".pdf",
       extensions: ["pdf"],
       multiple: true,
-      label: "拖入 PDF 文档，转换为 PowerPoint 幻灯片",
-      hint: "可选 100% 不跑版高清视图模式，或可编辑图文重建模式",
-      tags: ["PDF → PPTX", "200/300 DPI"],
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label: "点击或拖入 PDF 文档",
+      hint: "支持高清视图不跑版模式与可编辑图文重建模式",
+      tags: ["PDF"],
+      cta: `转为 PPT (${files.length})`,
     },
     "images-to-pdf": {
       accept: ".png,.jpg,.jpeg,.webp,.bmp",
       extensions: ["png", "jpg", "jpeg", "webp", "bmp"],
       multiple: true,
-      label: "拖入多张图片，按顺序合成为 PDF",
-      hint: "自动适配画幅并保持高清画质，适合扫描件与作品集归档",
+      reorderable: true,
+      maxFiles: 50,
+      maxFileSizeMB: 50,
+      label: "点击或拖入多张图片",
+      hint: "支持拖拽调整图片顺序，一键合成为高清 PDF",
       tags: ["PNG", "JPG", "WEBP", "BMP"],
+      cta: `合成 PDF (${files.length})`,
     },
     "pdf-to-images": {
       accept: ".pdf",
       extensions: ["pdf"],
       multiple: true,
-      label: "拖入 PDF 文档，导出高清逐页图或长图",
-      hint: "支持无损 PNG / 轻量 JPG，可一键纵向拼接为整页长图",
-      tags: ["PNG", "JPG", "长图拼接"],
+      reorderable: false,
+      maxFiles: 10,
+      maxFileSizeMB: 200,
+      label: "点击或拖入 PDF 文档",
+      hint: "支持逐页导出高清 PNG / JPG，或纵向拼接为单张长图",
+      tags: ["PDF"],
+      cta: `导出图片 (${files.length})`,
     },
   }[action];
 
@@ -215,23 +267,35 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     !health.dependencies.libreoffice.available;
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex items-center justify-between gap-4">
         <SegmentedControl options={segments} value={action} onChange={switchAction} />
       </div>
 
       {needsLibreOffice && (
-        <div className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-5 py-3.5 text-[13px] text-amber-900 dark:text-amber-200">
-          未检测到 LibreOffice：Word / PPT 转 PDF 需要 LibreOffice 渲染引擎，请在右上角「引擎与偏好」中检查路径。
+        <div className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200">
+          未检测到 LibreOffice：若本机未安装 Office / WPS，请前往右上角「偏好与引擎设置」配置 LibreOffice 路径。
         </div>
       )}
 
-      <GlassStage className="p-7 sm:p-9">
+      <GlassStage className="p-5 sm:p-8">
         <div key={action} className="animate-stage-morph">
           <FileDropzone
             accept={dropCfg.accept}
             extensions={dropCfg.extensions}
             multiple={dropCfg.multiple}
+            reorderable={dropCfg.reorderable}
+            maxFiles={dropCfg.maxFiles}
+            maxFileSizeMB={dropCfg.maxFileSizeMB}
+            emblemKind={
+              zone === "doc-word"
+                ? "word"
+                : zone === "doc-ppt"
+                  ? "ppt"
+                  : zone === "doc-images"
+                    ? "images"
+                    : "pdf"
+            }
             label={dropCfg.label}
             hint={dropCfg.hint}
             formatTags={dropCfg.tags}
@@ -240,21 +304,21 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
           />
         </div>
 
-        {/* Progressive Disclosure Control Bar */}
+        {/* Progressive Disclosure Action Bar */}
         {files.length > 0 && (
           <div
-            className="animate-float-in mt-7 flex flex-wrap items-center justify-between gap-4 pt-6"
+            className="animate-float-in mt-6 flex flex-col gap-4 pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
             style={{ borderTop: "1px solid var(--hairline)" }}
           >
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-3.5">
               {(action === "pdf-merge" || action === "images-to-pdf") && (
-                <label className="inline-flex items-center gap-2.5 text-[13px]">
-                  <span style={{ color: "var(--ink-secondary)" }}>输出文件名</span>
+                <label className="inline-flex items-center gap-2 text-[13px]">
+                  <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
                   <input
                     type="text"
                     value={outputName}
                     onChange={(e) => setOutputName(e.target.value)}
-                    className="mac-input w-56 rounded-full px-4 py-1.5 text-[12.5px]"
+                    className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
                   />
                 </label>
               )}
@@ -321,8 +385,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                     value={pptxMode}
                     onChange={(v) => setPptxMode(v as "visual" | "editable")}
                     options={[
-                      { value: "visual", label: "高保真视图（不跑版）" },
-                      { value: "editable", label: "可编辑图文重建" },
+                      { value: "visual", label: "高保真视图" },
+                      { value: "editable", label: "可编辑图文" },
                     ]}
                   />
                   <MacSelect
@@ -360,8 +424,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
               {(action === "word-to-pdf" ||
                 action === "ppt-to-pdf" ||
                 action === "pdf-to-word") && (
-                <span className="text-[13px]" style={{ color: "var(--ink-secondary)" }}>
-                  本地并发引擎就绪 · 保持原始版式输出
+                <span className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
+                  本地并发引擎处理 · 保留原始排版
                 </span>
               )}
             </div>
@@ -370,11 +434,17 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
               type="button"
               disabled={(action === "pdf-merge" && files.length < 2) || busy}
               onClick={() => void handleStart()}
-              className="btn-espresso inline-flex cursor-pointer items-center gap-2 rounded-full px-7 py-2.5 text-[13.5px] font-medium"
+              className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
             >
-              <span>{busy ? "正在提交..." : `开始处理 (${files.length})`}</span>
+              <span>{busy ? "正在提交..." : dropCfg.cta}</span>
               <ArrowRight size={15} />
             </button>
+          </div>
+        )}
+
+        {action === "pdf-merge" && files.length === 1 && (
+          <div className="mt-3 text-[12px]" style={{ color: "var(--ink-muted)" }}>
+            再添加至少 1 个 PDF 文件即可开始合并。
           </div>
         )}
 
@@ -383,6 +453,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
             {errMsg}
           </div>
         )}
+
+        <JobStatusPanel
+          taskIds={recentTaskIds}
+          onReprocess={() => void handleStart()}
+          onDismiss={() => setRecentTaskIds([])}
+        />
       </GlassStage>
     </div>
   );

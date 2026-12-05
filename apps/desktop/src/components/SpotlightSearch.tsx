@@ -1,0 +1,397 @@
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  ArrowLeftRight,
+  CornerDownLeft,
+  FileImage,
+  FileType2,
+  Film,
+  Layers,
+  Presentation,
+  Scissors,
+  Search,
+  SlidersHorizontal,
+  Volume2,
+  X,
+} from "lucide-react";
+import { useAppStore, ZoneId } from "../stores/useAppStore";
+
+interface SearchEntry {
+  id: string;
+  title: string;
+  subtitle: string;
+  category: "文档工具" | "音频工具" | "系统";
+  zone: ZoneId;
+  subAction?: string;
+  keywords: string[];
+  icon: React.ReactNode;
+}
+
+/** Real implemented tools only — every entry navigates directly to its working zone & tab. */
+const TOOL_CATALOG: SearchEntry[] = [
+  {
+    id: "pdf-merge",
+    title: "合并 PDF",
+    subtitle: "PDF 专区 · 将多份 PDF 按顺序合并为一个文件",
+    category: "文档工具",
+    zone: "doc-pdf",
+    subAction: "pdf-merge",
+    keywords: ["pdf", "merge", "合并", "文档", "拼接"],
+    icon: <Layers size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "pdf-split",
+    title: "拆分 / 删除 / 旋转 PDF",
+    subtitle: "PDF 专区 · 逐页拆分、提取页码范围、删除或旋转页面",
+    category: "文档工具",
+    zone: "doc-pdf",
+    subAction: "pdf-split",
+    keywords: ["pdf", "split", "拆分", "删除", "旋转", "页码", "提取"],
+    icon: <Layers size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "pdf-compress",
+    title: "PDF 体积压缩",
+    subtitle: "PDF 专区 · 重采样内嵌图片并优化文档结构",
+    category: "文档工具",
+    zone: "doc-pdf",
+    subAction: "pdf-compress",
+    keywords: ["pdf", "compress", "压缩", "瘦身", "体积"],
+    icon: <Layers size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "word-to-pdf",
+    title: "Word 转 PDF",
+    subtitle: "Word 专区 · DOCX / DOC 高保真转换为 PDF",
+    category: "文档工具",
+    zone: "doc-word",
+    subAction: "word-to-pdf",
+    keywords: ["word", "docx", "doc", "pdf", "转pdf", "文档转换"],
+    icon: <FileType2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "pdf-to-word",
+    title: "PDF 转 Word",
+    subtitle: "Word 专区 · 将 PDF 还原为可编辑 Word (.docx)",
+    category: "文档工具",
+    zone: "doc-word",
+    subAction: "pdf-to-word",
+    keywords: ["pdf", "word", "docx", "转word", "文档转换"],
+    icon: <FileType2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "ppt-to-pdf",
+    title: "PPT 转 PDF",
+    subtitle: "PPT 专区 · PPTX / PPT 演示文稿高保真导出 PDF",
+    category: "文档工具",
+    zone: "doc-ppt",
+    subAction: "ppt-to-pdf",
+    keywords: ["ppt", "pptx", "pdf", "幻灯片", "演示", "转pdf"],
+    icon: <Presentation size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "pdf-to-ppt",
+    title: "PDF 转 PPT",
+    subtitle: "PPT 专区 · 高清视图模式或可编辑图文重建",
+    category: "文档工具",
+    zone: "doc-ppt",
+    subAction: "pdf-to-ppt",
+    keywords: ["pdf", "ppt", "pptx", "转ppt", "幻灯片"],
+    icon: <Presentation size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "images-to-pdf",
+    title: "图片合成 PDF",
+    subtitle: "图片与 PDF · 多张 PNG / JPG / WebP 合并为 PDF",
+    category: "文档工具",
+    zone: "doc-images",
+    subAction: "images-to-pdf",
+    keywords: ["image", "png", "jpg", "webp", "pdf", "图片", "合成"],
+    icon: <FileImage size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "pdf-to-images",
+    title: "PDF 导出高清图片 / 长图",
+    subtitle: "图片与 PDF · 逐页导出 PNG / JPG 或纵向拼接长图",
+    category: "文档工具",
+    zone: "doc-images",
+    subAction: "pdf-to-images",
+    keywords: ["pdf", "image", "png", "jpg", "图片", "长图", "导出"],
+    icon: <FileImage size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "audio-extract",
+    title: "视频提取音频",
+    subtitle: "音频工作室 · 从 MP4 / MKV / MOV 剥离纯净音轨",
+    category: "音频工具",
+    zone: "audio-extract",
+    keywords: ["video", "mp4", "mkv", "mov", "audio", "提取", "视频提音", "音轨"],
+    icon: <Film size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "audio-transcode",
+    title: "音频格式互转",
+    subtitle: "音频工作室 · MP3 / WAV / FLAC / AAC / M4A / OGG 互转",
+    category: "音频工具",
+    zone: "audio-transcode",
+    keywords: ["audio", "mp3", "wav", "flac", "aac", "m4a", "ogg", "转码", "格式互转"],
+    icon: <ArrowLeftRight size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "audio-trim",
+    title: "音频裁剪",
+    subtitle: "裁剪与拼接 · 按起止时间精准截取音频片段",
+    category: "音频工具",
+    zone: "audio-edit",
+    subAction: "trim",
+    keywords: ["audio", "trim", "cut", "裁剪", "截取", "片段"],
+    icon: <Scissors size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "audio-concat",
+    title: "多段音频拼接",
+    subtitle: "裁剪与拼接 · 自动统一采样率并无缝合并多段音频",
+    category: "音频工具",
+    zone: "audio-edit",
+    subAction: "concat",
+    keywords: ["audio", "concat", "merge", "拼接", "合并"],
+    icon: <Scissors size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "audio-enhance",
+    title: "音频压缩与响度标准化",
+    subtitle: "音频工作室 · 体积瘦身与 EBU R128 LUFS 响度统一",
+    category: "音频工具",
+    zone: "audio-enhance",
+    keywords: ["audio", "compress", "loudnorm", "lufs", "压缩", "响度", "标准化"],
+    icon: <Volume2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "settings",
+    title: "引擎与偏好设置",
+    subtitle: "系统 · 依赖自检、输出目录与 API 服务配置",
+    category: "系统",
+    zone: "settings",
+    keywords: ["settings", "config", "设置", "偏好", "引擎", "目录", "libreoffice", "ffmpeg"],
+    icon: <SlidersHorizontal size={16} strokeWidth={1.8} />,
+  },
+];
+
+export const SpotlightSearch: React.FC = () => {
+  const { spotlightOpen, setSpotlightOpen, jumpToTool } = useAppStore();
+  const [query, setQuery] = useState("");
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Global Ctrl+K / Cmd+K shortcut
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setSpotlightOpen(!spotlightOpen);
+      } else if (e.key === "Escape" && spotlightOpen) {
+        e.preventDefault();
+        setSpotlightOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [spotlightOpen, setSpotlightOpen]);
+
+  useEffect(() => {
+    if (spotlightOpen) {
+      setQuery("");
+      setSelectedIdx(0);
+      requestAnimationFrame(() => inputRef.current?.focus());
+    }
+  }, [spotlightOpen]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return TOOL_CATALOG;
+    return TOOL_CATALOG.filter((item) => {
+      const hay = `${item.title} ${item.subtitle} ${item.category} ${item.keywords.join(" ")}`.toLowerCase();
+      return q.split(/\s+/).every((part) => hay.includes(part));
+    });
+  }, [query]);
+
+  useEffect(() => {
+    setSelectedIdx(0);
+  }, [query]);
+
+  if (!spotlightOpen) return null;
+
+  const handleSelect = (item: SearchEntry) => {
+    jumpToTool(item.zone, item.subAction);
+  };
+
+  const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setSelectedIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setSelectedIdx((i) =>
+        filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
+      );
+    } else if (e.key === "Enter" && filtered[selectedIdx]) {
+      e.preventDefault();
+      handleSelect(filtered[selectedIdx]);
+    }
+  };
+
+  return createPortal(
+    <div
+      className="fixed inset-0 z-[110] flex items-start justify-center px-4 pt-[12vh]"
+      style={{
+        background: "rgba(22, 19, 16, 0.32)",
+        backdropFilter: "blur(10px)",
+        WebkitBackdropFilter: "blur(10px)",
+      }}
+      onClick={() => setSpotlightOpen(false)}
+    >
+      <div
+        role="dialog"
+        aria-label="全局工具搜索"
+        className="glass-floating animate-spring-pop w-full max-w-[580px] overflow-hidden rounded-[24px]"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Spotlight Input Row */}
+        <div
+          className="flex items-center gap-3 px-5 py-4"
+          style={{ borderBottom: "1px solid var(--hairline)" }}
+        >
+          <Search size={18} strokeWidth={1.9} style={{ color: "var(--ink-secondary)" }} />
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={handleInputKeyDown}
+            placeholder="搜索已有工具，例如：合并 PDF、PPT 转 PDF、视频提音..."
+            className="w-full bg-transparent text-[15px] placeholder:opacity-55"
+            style={{ color: "var(--ink-primary)" }}
+          />
+          {query ? (
+            <button
+              type="button"
+              onClick={() => setQuery("")}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+              style={{ color: "var(--ink-muted)" }}
+              title="清空搜索"
+            >
+              <X size={13} />
+            </button>
+          ) : (
+            <kbd
+              className="hidden shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium sm:inline-block"
+              style={{
+                background: "var(--glass-well)",
+                color: "var(--ink-muted)",
+              }}
+            >
+              ESC
+            </kbd>
+          )}
+        </div>
+
+        {/* Results List */}
+        <div className="max-h-[380px] overflow-y-auto p-2">
+          {filtered.length === 0 ? (
+            <div className="py-12 text-center">
+              <div className="text-[13.5px] font-medium" style={{ color: "var(--ink-secondary)" }}>
+                未找到匹配的现有工具
+              </div>
+              <div className="mt-1 text-[12px]" style={{ color: "var(--ink-muted)" }}>
+                试试输入「PDF」「Word」「PPT」「音频」或「压缩」
+              </div>
+            </div>
+          ) : (
+            <ul className="space-y-0.5">
+              {filtered.map((item, idx) => {
+                const active = idx === selectedIdx;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onMouseEnter={() => setSelectedIdx(idx)}
+                      onClick={() => handleSelect(item)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[14px] px-3.5 py-2.5 text-left transition-colors duration-150"
+                      style={{
+                        background: active ? "var(--glass-well)" : "transparent",
+                      }}
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span
+                          className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
+                          style={{
+                            background: active
+                              ? "var(--glass-elevated)"
+                              : "var(--glass-well)",
+                            color: "var(--ink-primary)",
+                            border: "1px solid var(--hairline)",
+                          }}
+                        >
+                          {item.icon}
+                        </span>
+                        <div className="min-w-0">
+                          <div
+                            className="truncate text-[13.5px] font-medium"
+                            style={{ color: "var(--ink-primary)" }}
+                          >
+                            {item.title}
+                          </div>
+                          <div
+                            className="truncate text-[11.5px]"
+                            style={{ color: "var(--ink-muted)" }}
+                          >
+                            {item.subtitle}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span
+                          className="hidden rounded-full px-2 py-0.5 text-[10.5px] sm:inline-block"
+                          style={{
+                            background: "var(--glass-well)",
+                            color: "var(--ink-secondary)",
+                          }}
+                        >
+                          {item.category}
+                        </span>
+                        {active && (
+                          <CornerDownLeft
+                            size={13}
+                            style={{ color: "var(--ink-secondary)" }}
+                          />
+                        )}
+                      </div>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </div>
+
+        {/* Footer Hints */}
+        <div
+          className="flex items-center justify-between px-5 py-2.5 text-[11px]"
+          style={{
+            borderTop: "1px solid var(--hairline)",
+            color: "var(--ink-muted)",
+          }}
+        >
+          <span>共检索 {filtered.length} 项现有工具</span>
+          <span className="hidden items-center gap-3 sm:inline-flex">
+            <span>↑↓ 选择</span>
+            <span>↵ 直达工具</span>
+            <span>ESC 关闭</span>
+          </span>
+        </div>
+      </div>
+    </div>,
+    document.body,
+  );
+};

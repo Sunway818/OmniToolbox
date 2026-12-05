@@ -22,16 +22,35 @@ export type ZoneId =
   | "audio-enhance"
   | "settings";
 
+function getInitialDarkMode(): boolean {
+  if (typeof window === "undefined") return false;
+  const saved = localStorage.getItem("omni_theme");
+  if (saved === "dark") {
+    document.documentElement.classList.add("dark");
+    return true;
+  }
+  document.documentElement.classList.remove("dark");
+  return false;
+}
+
 interface AppState {
   domain: StudioDomain;
   activeZone: ZoneId;
+  pendingAction: string | null;
   lastZoneByDomain: Record<StudioDomain, ZoneId>;
   darkMode: boolean;
+  spotlightOpen: boolean;
+  mobileNavOpen: boolean;
   health: HealthStatus | null;
+  healthLoading: boolean;
   healthError: string | null;
   tasks: TaskRecord[];
   setDomain: (domain: StudioDomain) => void;
   setActiveZone: (zone: ZoneId) => void;
+  jumpToTool: (zone: ZoneId, subAction?: string) => void;
+  consumePendingAction: () => string | null;
+  setSpotlightOpen: (open: boolean) => void;
+  setMobileNavOpen: (open: boolean) => void;
   toggleDarkMode: () => void;
   refreshHealth: () => Promise<void>;
   loadTasks: () => Promise<void>;
@@ -42,15 +61,19 @@ interface AppState {
 
 const activeSubscriptions = new Map<string, () => void>();
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   domain: "docs",
   activeZone: "doc-pdf",
+  pendingAction: null,
   lastZoneByDomain: {
     docs: "doc-pdf",
     audio: "audio-extract",
   },
-  darkMode: false,
+  darkMode: getInitialDarkMode(),
+  spotlightOpen: false,
+  mobileNavOpen: false,
   health: null,
+  healthLoading: false,
   healthError: null,
   tasks: [],
 
@@ -58,17 +81,20 @@ export const useAppStore = create<AppState>((set) => ({
     set((state) => ({
       domain,
       activeZone: state.lastZoneByDomain[domain],
+      pendingAction: null,
     })),
 
   setActiveZone: (zone) =>
     set((state) => {
       if (zone === "settings") {
-        return { activeZone: "settings" };
+        return { activeZone: "settings", pendingAction: null, mobileNavOpen: false };
       }
       const nextDomain: StudioDomain = zone.startsWith("audio-") ? "audio" : "docs";
       return {
         domain: nextDomain,
         activeZone: zone,
+        pendingAction: null,
+        mobileNavOpen: false,
         lastZoneByDomain: {
           ...state.lastZoneByDomain,
           [nextDomain]: zone,
@@ -76,21 +102,57 @@ export const useAppStore = create<AppState>((set) => ({
       };
     }),
 
+  jumpToTool: (zone, subAction) =>
+    set((state) => {
+      if (zone === "settings") {
+        return {
+          activeZone: "settings",
+          pendingAction: null,
+          spotlightOpen: false,
+          mobileNavOpen: false,
+        };
+      }
+      const nextDomain: StudioDomain = zone.startsWith("audio-") ? "audio" : "docs";
+      return {
+        domain: nextDomain,
+        activeZone: zone,
+        pendingAction: subAction ?? null,
+        spotlightOpen: false,
+        mobileNavOpen: false,
+        lastZoneByDomain: {
+          ...state.lastZoneByDomain,
+          [nextDomain]: zone,
+        },
+      };
+    }),
+
+  consumePendingAction: () => {
+    const val = get().pendingAction;
+    if (val !== null) set({ pendingAction: null });
+    return val;
+  },
+
+  setSpotlightOpen: (spotlightOpen) => set({ spotlightOpen }),
+  setMobileNavOpen: (mobileNavOpen) => set({ mobileNavOpen }),
+
   toggleDarkMode: () =>
     set((state) => {
       const next = !state.darkMode;
       document.documentElement.classList.toggle("dark", next);
+      localStorage.setItem("omni_theme", next ? "dark" : "light");
       return { darkMode: next };
     }),
 
   refreshHealth: async () => {
+    set({ healthLoading: true });
     try {
       const health = await fetchHealth();
-      set({ health, healthError: null });
+      set({ health, healthError: null, healthLoading: false });
     } catch (err) {
       set({
         health: null,
         healthError: err instanceof Error ? err.message : "无法连接到本地引擎",
+        healthLoading: false,
       });
     }
   },

@@ -48,6 +48,9 @@ export interface TaskRecord {
   output_path?: string | null;
   output_name?: string | null;
   output_dir?: string | null;
+  input_size_bytes?: number | null;
+  output_size_bytes?: number | null;
+  elapsed_sec?: number | null;
   error?: string | null;
   meta?: Record<string, unknown>;
   created_at: number;
@@ -82,8 +85,10 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export async function fetchHealth(): Promise<HealthStatus> {
-  return requestJson<HealthStatus>("/api/v1/health");
+export async function fetchHealth(refresh = false): Promise<HealthStatus> {
+  return requestJson<HealthStatus>(
+    refresh ? "/api/v1/health?refresh=true" : "/api/v1/health",
+  );
 }
 
 export async function updateEngineSettings(payload: {
@@ -266,6 +271,22 @@ export async function clearFinishedTasks(): Promise<void> {
 
 export function getDownloadUrl(taskId: string): string {
   return `${getApiBase()}/api/v1/tasks/${taskId}/download`;
+}
+
+export function getTaskRawUrl(taskId: string): string {
+  return `${getApiBase()}/api/v1/tasks/${taskId}/raw`;
+}
+
+export async function fetchTaskPreviewInfo(taskId: string): Promise<PreviewInfo> {
+  return requestJson<PreviewInfo>(`/api/v1/tasks/${taskId}/preview-info`);
+}
+
+export function getTaskPreviewPageUrl(
+  taskId: string,
+  page: number,
+  dpi = 160,
+): string {
+  return `${getApiBase()}/api/v1/tasks/${taskId}/preview-page/${page}?dpi=${dpi}`;
 }
 
 export interface PreviewInfo {

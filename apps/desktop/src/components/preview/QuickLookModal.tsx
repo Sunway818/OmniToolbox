@@ -14,14 +14,19 @@ import {
 } from "lucide-react";
 import {
   fetchPreviewInfo,
+  fetchTaskPreviewInfo,
   getPreviewPageUrl,
   getRawFileUrl,
+  getTaskPreviewPageUrl,
+  getTaskRawUrl,
   PreviewInfo,
+  TaskRecord,
   UploadedFile,
 } from "../../api/client";
 
 interface QuickLookModalProps {
-  file: UploadedFile | null;
+  file?: UploadedFile | null;
+  task?: TaskRecord | null;
   onClose: () => void;
 }
 
@@ -34,7 +39,11 @@ function fmtTime(sec: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose }) => {
+export const QuickLookModal: React.FC<QuickLookModalProps> = ({
+  file = null,
+  task = null,
+  onClose,
+}) => {
   const [info, setInfo] = useState<PreviewInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -54,8 +63,11 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
   const [rateIdx, setRateIdx] = useState(0);
   const [dragging, setDragging] = useState(false);
 
+  const isTaskMode = !file && Boolean(task);
+  const targetKey = file ? `f-${file.file_id}` : task ? `t-${task.task_id}` : "";
+
   useEffect(() => {
-    if (!file) return;
+    if (!file && !task) return;
     let active = true;
     setLoading(true);
     setError(null);
@@ -64,9 +76,13 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
     setZoom(100);
     setPlaying(false);
     setCurrentTime(0);
-    setDuration(file.meta.media?.duration || 0);
+    setDuration(file?.meta.media?.duration || 0);
 
-    fetchPreviewInfo(file.file_id)
+    const req = file
+      ? fetchPreviewInfo(file.file_id)
+      : fetchTaskPreviewInfo(task!.task_id);
+
+    req
       .then((res) => {
         if (!active) return;
         setInfo(res);
@@ -83,11 +99,11 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
     return () => {
       active = false;
     };
-  }, [file]);
+  }, [targetKey, file, task]);
 
   // Keyboard navigation (Esc, Left, Right)
   useEffect(() => {
-    if (!file) return;
+    if (!file && !task) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
@@ -103,12 +119,26 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [file, info, page, onClose]);
+  }, [file, task, info, page, onClose]);
 
-  if (!file) return null;
+  if (!file && !task) return null;
 
+  const displayName = file ? file.name : task?.output_name || task?.title || "成品预览";
+  const rawExt = file
+    ? file.meta.ext
+    : displayName.includes(".")
+      ? `.${displayName.split(".").pop()}`
+      : "";
+  const extBadge = rawExt.replace(".", "").toUpperCase() || "FILE";
   const totalPages = info?.page_count || 1;
-  const extBadge = file.meta.ext.replace(".", "").toUpperCase() || "FILE";
+
+  const pageUrl = (p: number) =>
+    isTaskMode && task
+      ? getTaskPreviewPageUrl(task.task_id, p, 160)
+      : getPreviewPageUrl(file!.file_id, p, 160);
+
+  const rawUrl =
+    isTaskMode && task ? getTaskRawUrl(task.task_id) : getRawFileUrl(file!.file_id);
 
   const goPage = (next: number) => {
     const clamped = Math.min(totalPages, Math.max(1, next));
@@ -160,7 +190,10 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
           <div className="flex min-w-0 items-center gap-3">
             <span
               className="tabular-nums rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
-              style={{ background: "var(--glass-well)", color: "var(--ink-primary)" }}
+              style={{
+                background: "var(--zone-accent-soft)",
+                color: "var(--zone-accent)",
+              }}
             >
               {extBadge}
             </span>
@@ -168,7 +201,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
               className="truncate text-[14.5px] font-semibold"
               style={{ color: "var(--ink-primary)" }}
             >
-              {file.name}
+              {displayName}
             </h3>
           </div>
 
@@ -272,9 +305,9 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
                   </div>
                 )}
                 <img
-                  key={`${file.file_id}-${page}`}
-                  src={getPreviewPageUrl(file.file_id, page, 160)}
-                  alt={`${file.name} 第 ${page} 页`}
+                  key={`${targetKey}-${page}`}
+                  src={pageUrl(page)}
+                  alt={`${displayName} 第 ${page} 页`}
                   onLoad={() => setPageLoading(false)}
                   onError={() => setPageLoading(false)}
                   className="max-w-none rounded-[14px] bg-white transition-all duration-260"
@@ -306,8 +339,8 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
           {/* Image Preview */}
           {!loading && !error && info?.kind === "image" && (
             <img
-              src={getRawFileUrl(file.file_id)}
-              alt={file.name}
+              src={rawUrl}
+              alt={displayName}
               className="max-h-full rounded-[16px] object-contain transition-transform duration-240"
               style={{
                 transform: `scale(${zoom / 100})`,
@@ -326,7 +359,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
               >
                 <video
                   ref={videoRef}
-                  src={getRawFileUrl(file.file_id)}
+                  src={rawUrl}
                   className="max-h-[58vh] w-full cursor-pointer object-contain"
                   onLoadedMetadata={(e) => {
                     const d = e.currentTarget.duration;
@@ -341,7 +374,6 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({ file, onClose })
                 />
               </div>
 
-              {/* Custom Video Control Pill */}
               <div className="glass-floating flex w-full items-center gap-4 rounded-full px-4 py-2.5">
                 <button
                   type="button"

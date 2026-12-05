@@ -30,7 +30,7 @@ export function SegmentedControl<T extends string>({
     ready: false,
   });
 
-  const pad = size === "lg" ? 5 : 4;
+  const pad = size === "lg" ? 4 : 4;
 
   const measure = useCallback(() => {
     const track = trackRef.current;
@@ -59,32 +59,28 @@ export function SegmentedControl<T extends string>({
     <div
       ref={trackRef}
       role="tablist"
-      className={`relative inline-flex max-w-full items-center overflow-x-auto rounded-full ${
-        size === "lg" ? "p-[5px]" : "p-1"
-      } ${className}`}
+      className={`no-scrollbar relative inline-flex max-w-full items-center overflow-x-auto rounded-full p-1 ${className}`}
       style={{
         background: "var(--glass-well)",
         backdropFilter: "blur(20px)",
         WebkitBackdropFilter: "blur(20px)",
         border: "1px solid var(--hairline)",
-        boxShadow: "inset 0 1px 2px rgba(52, 40, 26, 0.06)",
+        boxShadow: "inset 0 1px 2px rgba(62, 48, 34, 0.055)",
       }}
     >
       {thumb.ready && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute rounded-full"
+          className="pointer-events-none absolute top-1 bottom-1 left-1 rounded-full"
           style={{
-            top: `${pad}px`,
-            bottom: `${pad}px`,
-            left: `${pad}px`,
             transform: `translateX(${thumb.left - pad}px)`,
             width: `${thumb.width}px`,
             background: "var(--glass-elevated)",
+            border: "1px solid var(--hairline)",
             boxShadow:
-              "0 4px 14px -2px rgba(42, 32, 22, 0.11), 0 1px 2px rgba(42, 32, 22, 0.05), inset 0 1px 0 rgba(255,255,255,0.88)",
+              "0 3px 12px -2px rgba(52, 40, 26, 0.11), 0 1px 2px rgba(52, 40, 26, 0.04)",
             transition:
-              "transform 460ms var(--spring-snappy), width 460ms var(--spring-snappy)",
+              "transform 420ms var(--spring-snappy), width 420ms var(--spring-snappy)",
           }}
         />
       )}
@@ -101,10 +97,10 @@ export function SegmentedControl<T extends string>({
             role="tab"
             aria-selected={active}
             onClick={() => onChange(opt.id)}
-            className={`relative z-10 inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full transition-all duration-200 select-none active:scale-[0.96] ${
+            className={`relative z-10 inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full transition-colors duration-200 select-none active:scale-[0.97] ${
               size === "lg"
-                ? "px-5 py-2 text-[13.5px]"
-                : "px-4 py-1.5 text-[13px]"
+                ? "px-4 py-1.5 text-[13px] sm:px-5 sm:py-2 sm:text-[13.5px]"
+                : "px-3.5 py-1.5 text-[12.5px] sm:px-4 sm:text-[13px]"
             }`}
             style={{
               color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
@@ -115,8 +111,8 @@ export function SegmentedControl<T extends string>({
               <span
                 className="transition-transform duration-300"
                 style={{
-                  transform: active ? "scale(1.06)" : "scale(1)",
-                  opacity: active ? 1 : 0.72,
+                  transform: active ? "scale(1.05)" : "scale(1)",
+                  opacity: active ? 1 : 0.68,
                   transitionTimingFunction: "var(--spring-snappy)",
                 }}
               >
