@@ -9,17 +9,27 @@ import {
   TaskRecord,
 } from "../api/client";
 
-export type StudioDomain = "docs" | "audio";
+export type StudioDomain = "docs" | "image" | "audio" | "workflow";
 
 export type ZoneId =
   | "doc-pdf"
   | "doc-word"
   | "doc-ppt"
   | "doc-images"
+  | "img-compress"
+  | "img-convert"
+  | "img-resize"
+  | "img-watermark"
+  | "img-pdf"
   | "audio-extract"
   | "audio-transcode"
   | "audio-edit"
   | "audio-enhance"
+  | "video-compress"
+  | "video-trim"
+  | "video-convert"
+  | "video-gif"
+  | "workflow-studio"
   | "settings";
 
 function getInitialDarkMode(): boolean {
@@ -67,7 +77,9 @@ export const useAppStore = create<AppState>((set, get) => ({
   pendingAction: null,
   lastZoneByDomain: {
     docs: "doc-pdf",
+    image: "img-compress",
     audio: "audio-extract",
+    workflow: "workflow-studio",
   },
   darkMode: getInitialDarkMode(),
   spotlightOpen: false,
@@ -89,7 +101,14 @@ export const useAppStore = create<AppState>((set, get) => ({
       if (zone === "settings") {
         return { activeZone: "settings", pendingAction: null, mobileNavOpen: false };
       }
-      const nextDomain: StudioDomain = zone.startsWith("audio-") ? "audio" : "docs";
+      const nextDomain: StudioDomain =
+        zone.startsWith("audio-") || zone.startsWith("video-")
+          ? "audio"
+          : zone.startsWith("img-")
+            ? "image"
+            : zone === "workflow-studio"
+              ? "workflow"
+              : "docs";
       return {
         domain: nextDomain,
         activeZone: zone,
@@ -112,7 +131,14 @@ export const useAppStore = create<AppState>((set, get) => ({
           mobileNavOpen: false,
         };
       }
-      const nextDomain: StudioDomain = zone.startsWith("audio-") ? "audio" : "docs";
+      const nextDomain: StudioDomain =
+        zone.startsWith("audio-") || zone.startsWith("video-")
+          ? "audio"
+          : zone.startsWith("img-")
+            ? "image"
+            : zone === "workflow-studio"
+              ? "workflow"
+              : "docs";
       return {
         domain: nextDomain,
         activeZone: zone,

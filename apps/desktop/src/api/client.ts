@@ -27,6 +27,9 @@ export interface UploadedFile {
     size_bytes: number;
     ext: string;
     pages?: number;
+    encrypted?: boolean;
+    width?: number;
+    height?: number;
     media?: {
       duration?: number;
       bitrate?: number;
@@ -34,6 +37,9 @@ export interface UploadedFile {
       sample_rate?: number;
       channels?: number;
       has_video?: boolean;
+      width?: number;
+      height?: number;
+      fps?: number;
     };
   };
 }
@@ -186,6 +192,167 @@ export async function compressPdfs(payload: {
   return data.tasks;
 }
 
+export async function watermarkPdf(payload: {
+  file_ids: string[];
+  mode: "text" | "image";
+  text?: string;
+  watermark_file_id?: string | null;
+  position: "tile" | "center" | "top_left" | "top_right" | "bottom_left" | "bottom_right";
+  opacity?: number;
+  font_size?: number;
+  angle?: number;
+  color?: string;
+  scale_ratio?: number;
+  pages_scope?: "all" | "first";
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/pdf/watermark", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function encryptPdf(payload: {
+  file_ids: string[];
+  user_password: string;
+  owner_password?: string;
+  allow_print?: boolean;
+  allow_copy?: boolean;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/pdf/encrypt", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function decryptPdf(payload: {
+  file_ids: string[];
+  password: string;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/pdf/decrypt", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+// Image toolkit endpoints
+export async function compressImages(payload: {
+  file_ids: string[];
+  preset: "light" | "balanced" | "extreme" | "custom";
+  quality?: number;
+  strip_exif?: boolean;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/image/compress", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function convertImages(payload: {
+  file_ids: string[];
+  target_format: "jpg" | "png" | "webp" | "bmp" | "ico";
+  quality?: number;
+  bg_color?: string;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/image/convert", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function resizeRotateImages(payload: {
+  file_ids: string[];
+  mode: "percent" | "exact";
+  percent?: number;
+  width?: number | null;
+  height?: number | null;
+  keep_aspect?: boolean;
+  rotate_angle?: number;
+  quality?: number;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/image/resize-rotate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function watermarkImages(payload: {
+  file_ids: string[];
+  mode: "text" | "image";
+  text?: string;
+  watermark_file_id?: string | null;
+  position: "tile" | "center" | "top_left" | "top_right" | "bottom_left" | "bottom_right";
+  opacity?: number;
+  font_size?: number;
+  angle?: number;
+  color?: string;
+  scale_ratio?: number;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/image/watermark", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+// Video toolkit endpoints
+export async function compressVideos(payload: {
+  file_ids: string[];
+  preset: "wechat" | "light" | "balanced" | "high" | "custom";
+  crf?: number | null;
+  resolution: "original" | "1080p" | "720p" | "480p";
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/video/compress", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function trimVideo(payload: {
+  file_id: string;
+  start_time: string;
+  end_time: string;
+  lossless?: boolean;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/video/trim", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function convertVideos(payload: {
+  file_ids: string[];
+  target_format: "mp4" | "mov" | "mkv" | "webm";
+  mute?: boolean;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/video/convert", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+export async function videoToGif(payload: {
+  file_id: string;
+  start_time: string;
+  end_time: string;
+  fps?: number;
+  width?: number;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/video/to-gif", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
 // Audio endpoints
 export async function extractAudio(payload: {
   file_ids: string[];
@@ -310,6 +477,10 @@ export function getPreviewPageUrl(
   dpi = 150,
 ): string {
   return `${getApiBase()}/api/v1/files/${fileId}/preview-page/${page}?dpi=${dpi}`;
+}
+
+export function getThumbnailUrl(fileId: string, width = 220): string {
+  return `${getApiBase()}/api/v1/files/${fileId}/thumbnail?width=${width}`;
 }
 
 export function subscribeTaskEvents(

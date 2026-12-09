@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Loader2,
   Pause,
   Play,
+  Rows3,
   Volume2,
   VolumeX,
   X,
@@ -30,7 +32,10 @@ interface QuickLookModalProps {
   onClose: () => void;
 }
 
+type DocViewMode = "scroll" | "paged";
+
 const RATES = [1, 1.25, 1.5, 2, 0.75];
+const PPT_EXTS = new Set([".ppt", ".pptx"]);
 
 function fmtTime(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "00:00";
@@ -49,9 +54,13 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   // Document & image state
+  const [viewMode, setViewMode] = useState<DocViewMode>("scroll");
   const [page, setPage] = useState(1);
   const [pageLoading, setPageLoading] = useState(false);
   const [zoom, setZoom] = useState(100);
+
+  const scrollViewportRef = useRef<HTMLDivElement>(null);
+  const pageNodeRefs = useRef<Record<number, HTMLDivElement | null>>({});
 
   // Custom video player state
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -77,6 +86,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
     setPlaying(false);
     setCurrentTime(0);
     setDuration(file?.meta.media?.duration || 0);
+    pageNodeRefs.current = {};
 
     const req = file
       ? fetchPreviewInfo(file.file_id)
@@ -86,7 +96,14 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       .then((res) => {
         if (!active) return;
         setInfo(res);
-        if (res.kind === "document") setPageLoading(true);
+        // PPT defaults to slide-by-slide paged mode; PDF & Word default to continuous vertical scroll
+        const defaultMode: DocViewMode = PPT_EXTS.has(res.ext.toLowerCase())
+          ? "paged"
+          : "scroll";
+        setViewMode(defaultMode);
+        if (res.kind === "document" && defaultMode === "paged") {
+          setPageLoading(true);
+        }
       })
       .catch((err) => {
         if (!active) return;
@@ -101,13 +118,46 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
     };
   }, [targetKey, file, task]);
 
-  // Keyboard navigation (Esc, Left, Right)
+  // Track visible page in continuous vertical scroll mode
+  useEffect(() => {
+    if (!info || info.kind !== "document" || viewMode !== "scroll") return;
+    const root = scrollViewportRef.current;
+    if (!root || typeof IntersectionObserver === "undefined") return;
+
+    const ratios = new Map<number, number>();
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          const p = Number(entry.target.getAttribute("data-page"));
+          if (p) ratios.set(p, entry.intersectionRatio);
+        });
+        let bestPage = 1;
+        let bestRatio = -1;
+        ratios.forEach((r, p) => {
+          if (r > bestRatio) {
+            bestRatio = r;
+            bestPage = p;
+          }
+        });
+        if (bestRatio > 0) setPage(bestPage);
+      },
+      { root, threshold: [0.15, 0.4, 0.7] },
+    );
+
+    Object.values(pageNodeRefs.current).forEach((node) => {
+      if (node) observer.observe(node);
+    });
+
+    return () => observer.disconnect();
+  }, [info, viewMode, zoom]);
+
+  // Keyboard navigation (Esc, plus Left/Right in paged mode)
   useEffect(() => {
     if (!file && !task) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
-      } else if (info?.kind === "document" && info.page_count) {
+      } else if (info?.kind === "document" && viewMode === "paged" && info.page_count) {
         if (e.key === "ArrowLeft" && page > 1) {
           setPageLoading(true);
           setPage((p) => p - 1);
@@ -119,7 +169,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [file, task, info, page, onClose]);
+  }, [file, task, info, viewMode, page, onClose]);
 
   if (!file && !task) return null;
 
@@ -131,6 +181,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       : "";
   const extBadge = rawExt.replace(".", "").toUpperCase() || "FILE";
   const totalPages = info?.page_count || 1;
+  const pageNumbers = Array.from({ length: totalPages }, (_, i) => i + 1);
 
   const pageUrl = (p: number) =>
     isTaskMode && task
@@ -142,9 +193,29 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
   const goPage = (next: number) => {
     const clamped = Math.min(totalPages, Math.max(1, next));
+    if (viewMode === "scroll") {
+      setPage(clamped);
+      const node = pageNodeRefs.current[clamped];
+      if (node) {
+        node.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+      return;
+    }
     if (clamped !== page) {
       setPageLoading(true);
       setPage(clamped);
+    }
+  };
+
+  const switchViewMode = (nextMode: DocViewMode) => {
+    if (nextMode === viewMode) return;
+    setViewMode(nextMode);
+    if (nextMode === "scroll") {
+      requestAnimationFrame(() => {
+        pageNodeRefs.current[page]?.scrollIntoView({ behavior: "auto", block: "start" });
+      });
+    } else {
+      setPageLoading(true);
     }
   };
 
@@ -170,7 +241,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-5 sm:p-8"
+      className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-8"
       style={{
         background: "rgba(24, 20, 16, 0.36)",
         backdropFilter: "blur(14px)",
@@ -179,17 +250,17 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="glass-floating animate-spring-pop flex h-[86vh] w-[94vw] max-w-[1000px] flex-col overflow-hidden rounded-[30px]"
+        className="glass-floating animate-spring-pop flex h-[88vh] w-[95vw] max-w-[1020px] flex-col overflow-hidden rounded-[28px]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Minimalist Quick Look Header */}
         <div
-          className="flex items-center justify-between gap-4 px-6 py-4"
+          className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-6"
           style={{ borderBottom: "1px solid var(--hairline)" }}
         >
           <div className="flex min-w-0 items-center gap-3">
             <span
-              className="tabular-nums rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
+              className="tabular-nums shrink-0 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
               style={{
                 background: "var(--zone-accent-soft)",
                 color: "var(--zone-accent)",
@@ -198,7 +269,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               {extBadge}
             </span>
             <h3
-              className="truncate text-[14.5px] font-semibold"
+              className="truncate text-[14px] font-semibold sm:text-[14.5px]"
               style={{ color: "var(--ink-primary)" }}
             >
               {displayName}
@@ -206,9 +277,55 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {/* Scroll vs Paged Mode Toggle for Multi-page Documents */}
+            {info?.kind === "document" && totalPages > 1 && (
+              <div
+                className="flex items-center rounded-full p-0.5 text-[11.5px]"
+                style={{
+                  background: "var(--glass-well)",
+                  border: "1px solid var(--hairline)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => switchViewMode("scroll")}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all"
+                  style={{
+                    background:
+                      viewMode === "scroll" ? "var(--glass-elevated)" : "transparent",
+                    color:
+                      viewMode === "scroll"
+                        ? "var(--ink-primary)"
+                        : "var(--ink-secondary)",
+                  }}
+                  title="连续向下滚动浏览"
+                >
+                  <Rows3 size={12} />
+                  <span className="hidden sm:inline">连续滚动</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchViewMode("paged")}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all"
+                  style={{
+                    background:
+                      viewMode === "paged" ? "var(--glass-elevated)" : "transparent",
+                    color:
+                      viewMode === "paged"
+                        ? "var(--ink-primary)"
+                        : "var(--ink-secondary)",
+                  }}
+                  title="逐页翻页浏览"
+                >
+                  <BookOpen size={12} />
+                  <span className="hidden sm:inline">逐页翻页</span>
+                </button>
+              </div>
+            )}
+
             {(info?.kind === "document" || info?.kind === "image") && (
               <div
-                className="flex items-center gap-1 rounded-full px-2 py-1"
+                className="flex items-center gap-0.5 rounded-full px-1.5 py-1"
                 style={{ background: "var(--glass-well)" }}
               >
                 <button
@@ -221,14 +338,14 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   <ZoomOut size={14} />
                 </button>
                 <span
-                  className="tabular-nums w-11 text-center text-[11.5px] font-medium"
+                  className="tabular-nums w-10 text-center text-[11.5px] font-medium"
                   style={{ color: "var(--ink-primary)" }}
                 >
                   {zoom}%
                 </span>
                 <button
                   type="button"
-                  onClick={() => setZoom((z) => Math.min(190, z + 15))}
+                  onClick={() => setZoom((z) => Math.min(180, z + 15))}
                   className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
                   title="放大"
@@ -251,11 +368,16 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
         {/* Preview Stage Viewport */}
         <div
-          className="relative flex flex-1 items-center justify-center overflow-auto p-6"
+          ref={scrollViewportRef}
+          className={`relative flex-1 overflow-auto ${
+            info?.kind === "document" && viewMode === "scroll"
+              ? "px-4 py-6 sm:px-8"
+              : "flex items-center justify-center p-6"
+          }`}
           style={{ background: "var(--glass-subsurface)" }}
         >
           {loading && (
-            <div className="flex flex-col items-center gap-3 text-center">
+            <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
               <Loader2
                 size={26}
                 className="animate-spin"
@@ -265,25 +387,61 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 正在生成高清文档预览...
               </div>
               <div className="text-[12px]" style={{ color: "var(--ink-muted)" }}>
-                大型 Word / PPT 首次预览需数秒渲染排版，后续翻页即时加载
+                大型 Word / PPT 首次预览需数秒渲染排版，后续浏览即时加载
               </div>
             </div>
           )}
 
           {error && (
-            <div className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-5 py-4 text-center text-[13px] text-red-700 dark:text-red-300">
-              {error}
+            <div className="flex h-full items-center justify-center">
+              <div className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-5 py-4 text-center text-[13px] text-red-700 dark:text-red-300">
+                {error}
+              </div>
             </div>
           )}
 
-          {/* Document High-Res Page Canvas */}
-          {!loading && !error && info?.kind === "document" && (
+          {/* Continuous Vertical Scroll Document Mode (PDF & Word default) */}
+          {!loading && !error && info?.kind === "document" && viewMode === "scroll" && (
+            <div className="mx-auto flex flex-col items-center gap-7 pb-8">
+              {pageNumbers.map((pNum) => (
+                <div
+                  key={`${targetKey}-scroll-${pNum}`}
+                  ref={(el) => {
+                    pageNodeRefs.current[pNum] = el;
+                  }}
+                  data-page={pNum}
+                  className="flex flex-col items-center gap-2.5"
+                >
+                  <img
+                    src={pageUrl(pNum)}
+                    alt={`${displayName} 第 ${pNum} 页`}
+                    loading="lazy"
+                    className="max-w-full rounded-[12px] bg-white transition-all duration-200"
+                    style={{
+                      width: `${zoom * 7.4}px`,
+                      boxShadow:
+                        "0 18px 46px -16px rgba(38, 29, 20, 0.22), 0 2px 6px rgba(0, 0, 0, 0.05)",
+                    }}
+                  />
+                  <span
+                    className="tabular-nums text-[11px] font-medium"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    {pNum} / {totalPages}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Single-Page Slide Flip Mode (PPT default) */}
+          {!loading && !error && info?.kind === "document" && viewMode === "paged" && (
             <>
               {page > 1 && (
                 <button
                   type="button"
                   onClick={() => goPage(page - 1)}
-                  className="glass-floating fixed left-10 z-20 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-108 active:scale-95"
+                  className="glass-floating fixed left-8 z-20 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-108 active:scale-95 sm:left-10"
                   style={{
                     color: "var(--ink-primary)",
                     transitionTimingFunction: "var(--spring-snappy)",
@@ -305,14 +463,14 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   </div>
                 )}
                 <img
-                  key={`${targetKey}-${page}`}
+                  key={`${targetKey}-paged-${page}`}
                   src={pageUrl(page)}
                   alt={`${displayName} 第 ${page} 页`}
                   onLoad={() => setPageLoading(false)}
                   onError={() => setPageLoading(false)}
-                  className="max-w-none rounded-[14px] bg-white transition-all duration-260"
+                  className="max-w-none rounded-[14px] bg-white transition-all duration-240"
                   style={{
-                    width: `${zoom * 7.2}px`,
+                    width: `${zoom * 7.4}px`,
                     boxShadow:
                       "0 24px 60px -18px rgba(38, 29, 20, 0.24), 0 2px 8px rgba(0, 0, 0, 0.06)",
                   }}
@@ -323,7 +481,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 <button
                   type="button"
                   onClick={() => goPage(page + 1)}
-                  className="glass-floating fixed right-10 z-20 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-108 active:scale-95"
+                  className="glass-floating fixed right-8 z-20 flex h-11 w-11 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-108 active:scale-95 sm:right-10"
                   style={{
                     color: "var(--ink-primary)",
                     transitionTimingFunction: "var(--spring-snappy)",
@@ -467,10 +625,10 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
           )}
         </div>
 
-        {/* Document Footer Pagination Bar */}
+        {/* Document Footer Bar (Live Scroll Page Indicator + Smooth Jump) */}
         {!loading && !error && info?.kind === "document" && (
           <div
-            className="flex items-center justify-center gap-4 px-6 py-3.5"
+            className="flex items-center justify-center gap-4 px-6 py-3"
             style={{ borderTop: "1px solid var(--hairline)" }}
           >
             <button

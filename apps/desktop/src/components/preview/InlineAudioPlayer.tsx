@@ -1,15 +1,53 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Pause, Play, Volume2, VolumeX } from "lucide-react";
+import { Flag, Pause, Play, Scissors, Volume2, VolumeX } from "lucide-react";
+
+export interface AudioTrimControl {
+  startTime: string;
+  endTime: string;
+  onSetStart: (hms: string) => void;
+  onSetEnd: (hms: string) => void;
+}
 
 interface InlineAudioPlayerProps {
   src: string;
   initialDuration?: number;
   autoPlay?: boolean;
+  trimControl?: AudioTrimControl;
+  compact?: boolean;
 }
 
 const RATES = [1, 1.25, 1.5, 2, 0.75];
 
-function fmtTime(sec: number): string {
+export function formatSecToHms(sec: number, precise = false): string {
+  if (!Number.isFinite(sec) || sec < 0) return "00:00:00";
+  const milliseconds = precise ? Math.round(sec * 1000) : Math.floor(sec) * 1000;
+  const rounded = Math.floor(milliseconds / 1000);
+  const h = Math.floor(rounded / 3600);
+  const m = Math.floor((rounded % 3600) / 60);
+  const s = rounded % 60;
+  const fraction = milliseconds % 1000;
+  const suffix = fraction ? `.${String(fraction).padStart(3, "0")}` : "";
+  return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}${suffix}`;
+}
+
+export function parseTimeToSec(str: string): number | null {
+  const trimmed = str.trim();
+  if (!trimmed) return null;
+  const fields = trimmed.split(":");
+  if (
+    fields.length > 3 ||
+    !/^[0-9]{1,9}(?:\.[0-9]{1,6})?$/.test(fields[fields.length - 1]) ||
+    fields.slice(0, -1).some((field) => !/^[0-9]{1,9}$/.test(field))
+  ) return null;
+  const parts = fields.map(Number);
+  if (parts.slice(1).some((n) => n >= 60)) return null;
+  if (parts.length === 1) return parts[0];
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return null;
+}
+
+function fmtShort(sec: number): string {
   if (!Number.isFinite(sec) || sec < 0) return "00:00";
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
@@ -20,11 +58,14 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
   src,
   initialDuration = 0,
   autoPlay = true,
+  trimControl,
+  compact = false,
 }) => {
   const audioRef = useRef<HTMLAudioElement>(null);
   const trackRef = useRef<HTMLDivElement>(null);
 
   const [playing, setPlaying] = useState(false);
+  const [auditioningSlice, setAuditioningSlice] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(initialDuration);
   const [muted, setMuted] = useState(false);
@@ -38,7 +79,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
     if (!audio) return;
     if (autoPlay) {
       audio.play().catch(() => {
-        // Autoplay policy fallback — user can click play
+        // Ignore browser autoplay block
       });
     }
     return () => {
@@ -46,14 +87,67 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
     };
   }, [src, autoPlay]);
 
+  const trimStartSec = trimControl
+    ? Math.max(0, parseTimeToSec(trimControl.startTime) ?? 0)
+    : 0;
+  const rawTrimEnd = trimControl ? parseTimeToSec(trimControl.endTime) : null;
+  const trimEndSec =
+    rawTrimEnd !== null && duration > 0
+      ? Math.min(duration, rawTrimEnd)
+      : rawTrimEnd ?? duration;
+  const hasValidTrimRange =
+    Boolean(trimControl) && duration > 0 && trimEndSec > trimStartSec;
+
+  const trimLeftPct = hasValidTrimRange ? (trimStartSec / duration) * 100 : 0;
+  const trimWidthPct = hasValidTrimRange
+    ? Math.max(0.5, ((trimEndSec - trimStartSec) / duration) * 100)
+    : 0;
+  const trimSpanSec = hasValidTrimRange ? Math.round((trimEndSec - trimStartSec) * 1000) / 1000 : 0;
+
   const togglePlay = () => {
     const audio = audioRef.current;
     if (!audio) return;
+    setAuditioningSlice(false);
     if (audio.paused) {
       void audio.play();
     } else {
       audio.pause();
     }
+  };
+
+  const handleSetStart = () => {
+    if (!trimControl) return;
+    const t = audioRef.current?.currentTime ?? currentTime;
+    if (duration > 0 && t >= duration) return;
+    trimControl.onSetStart(formatSecToHms(t, true));
+    if (rawTrimEnd !== null && t >= rawTrimEnd) {
+      const fallbackEnd = duration > 0 ? Math.min(duration, t + 5) : t + 5;
+      trimControl.onSetEnd(formatSecToHms(fallbackEnd, true));
+    }
+  };
+
+  const handleSetEnd = () => {
+    if (!trimControl) return;
+    const t = audioRef.current?.currentTime ?? currentTime;
+    if (t <= 0) return;
+    trimControl.onSetEnd(formatSecToHms(t, true));
+    if (t <= trimStartSec) {
+      trimControl.onSetStart(formatSecToHms(Math.max(0, t - 5), true));
+    }
+  };
+
+  const handleAuditionSlice = () => {
+    const audio = audioRef.current;
+    if (!audio || !trimControl) return;
+    if (auditioningSlice && !audio.paused) {
+      audio.pause();
+      setAuditioningSlice(false);
+      return;
+    }
+    audio.currentTime = trimStartSec;
+    setCurrentTime(trimStartSec);
+    setAuditioningSlice(true);
+    void audio.play();
   };
 
   const toggleMute = () => {
@@ -85,6 +179,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
   const handlePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     setDragging(true);
+    setAuditioningSlice(false);
     seekByClientX(e.clientX);
   };
 
@@ -112,12 +207,23 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
 
   return (
     <div
-      className="animate-float-in mx-4 mb-3.5 flex items-center gap-4 rounded-[16px] px-4 py-3"
-      style={{
-        background: "var(--glass-elevated)",
-        border: "1px solid var(--hairline)",
-        boxShadow: "0 8px 22px -10px rgba(42, 32, 22, 0.12)",
-      }}
+      className={
+        compact
+          ? "space-y-2 rounded-[8px] px-2.5 py-2"
+          : "animate-float-in mx-3 mb-3.5 space-y-3 rounded-[16px] px-4 py-3 sm:mx-4"
+      }
+      style={
+        compact
+          ? {
+              background: "var(--mac-surface)",
+              border: "1px solid var(--mac-border)",
+            }
+          : {
+              background: "var(--glass-elevated)",
+              border: "1px solid var(--hairline)",
+              boxShadow: "0 8px 22px -10px rgba(42, 32, 22, 0.12)",
+            }
+      }
       onClick={(e) => e.stopPropagation()}
     >
       <audio
@@ -129,116 +235,247 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onTimeUpdate={(e) => {
-          if (!dragging) setCurrentTime(e.currentTarget.currentTime);
+          const now = e.currentTarget.currentTime;
+          if (!dragging) setCurrentTime(now);
+          if (auditioningSlice && hasValidTrimRange && now >= trimEndSec) {
+            e.currentTarget.pause();
+            e.currentTarget.currentTime = trimEndSec;
+            setCurrentTime(trimEndSec);
+            setAuditioningSlice(false);
+          }
         }}
         onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => setPlaying(false)}
+        onPause={() => {
+          setPlaying(false);
+          setAuditioningSlice(false);
+        }}
+        onEnded={() => {
+          setPlaying(false);
+          setAuditioningSlice(false);
+        }}
       />
 
-      {/* Tactile Circular Espresso Play/Pause Button */}
-      <button
-        type="button"
-        onClick={togglePlay}
-        className="btn-espresso flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full"
-        title={playing ? "暂停" : "播放"}
-      >
-        {playing ? (
-          <Pause size={14} fill="currentColor" strokeWidth={0} />
-        ) : (
-          <Play size={14} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
-        )}
-      </button>
-
-      {/* Elapsed Time */}
-      <span
-        className="tabular-nums w-11 shrink-0 text-[11.5px] font-medium"
-        style={{ color: "var(--ink-primary)" }}
-      >
-        {fmtTime(currentTime)}
-      </span>
-
-      {/* Custom Scrubbable Track with Hover Time Bubble */}
-      <div
-        ref={trackRef}
-        onPointerDown={handlePointerDown}
-        onPointerMove={handlePointerMove}
-        onPointerUp={handlePointerUp}
-        onPointerLeave={() => {
-          if (!dragging) setHoverTime(null);
-        }}
-        className="group/track relative flex h-7 flex-1 cursor-pointer items-center select-none touch-none"
-      >
-        {hoverTime !== null && (
-          <div
-            className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums shadow-sm"
-            style={{
-              left: `${hoverPct}%`,
-              background: "var(--ink-primary)",
-              color: "var(--cta-text)",
-            }}
-          >
-            {fmtTime(hoverTime)}
-          </div>
-        )}
-
-        <div
-          className="relative h-[5px] w-full overflow-hidden rounded-full transition-all duration-150 group-hover/track:h-[6px]"
-          style={{ background: "var(--glass-well)" }}
+      {/* Row 1: Main Playback & Scrubbable Track */}
+      <div className={`flex items-center ${compact ? "gap-2" : "gap-3.5"}`}>
+        <button
+          type="button"
+          onClick={togglePlay}
+          className={
+            compact
+              ? "mac-primary-btn flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center !rounded-full"
+              : "btn-espresso flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full"
+          }
+          title={playing ? "暂停" : "播放"}
         >
+          {playing ? (
+            <Pause size={compact ? 11 : 14} fill="currentColor" strokeWidth={0} />
+          ) : (
+            <Play
+              size={compact ? 11 : 14}
+              fill="currentColor"
+              strokeWidth={0}
+              className="translate-x-[1px]"
+            />
+          )}
+        </button>
+
+        <span
+          className={`tabular-nums shrink-0 font-medium ${
+            compact ? "w-8 text-[10.5px]" : "w-11 text-[11.5px]"
+          }`}
+          style={{ color: compact ? "var(--mac-ink-1)" : "var(--ink-primary)" }}
+        >
+          {fmtShort(currentTime)}
+        </span>
+
+        {/* Custom Scrubbable Track + Optional Highlighted Trim Region */}
+        <div
+          ref={trackRef}
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerLeave={() => {
+            if (!dragging) setHoverTime(null);
+          }}
+          className="group/track relative flex h-7 flex-1 cursor-pointer items-center select-none touch-none"
+        >
+          {hoverTime !== null && (
+            <div
+              className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums shadow-sm"
+              style={{
+                left: `${hoverPct}%`,
+                background: "var(--ink-primary)",
+                color: "var(--cta-text)",
+              }}
+            >
+              {fmtShort(hoverTime)}
+            </div>
+          )}
+
+          {/* Base Rail */}
           <div
-            className="h-full rounded-full"
+            className="relative h-[6px] w-full overflow-hidden rounded-full transition-all duration-150 group-hover/track:h-[7px]"
+            style={{ background: "var(--glass-well)" }}
+          >
+            {/* Pine-Sage Highlighted Trim Slice */}
+            {hasValidTrimRange && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 bottom-0"
+                style={{
+                  left: `${trimLeftPct}%`,
+                  width: `${trimWidthPct}%`,
+                  background: "var(--zone-accent)",
+                  opacity: 0.32,
+                }}
+              />
+            )}
+
+            {/* Played Progress */}
+            <div
+              className="relative z-10 h-full rounded-full"
+              style={{
+                width: `${progressPct}%`,
+                background: trimControl ? "var(--zone-accent)" : "var(--ink-primary)",
+                opacity: trimControl ? 0.85 : 1,
+              }}
+            />
+          </div>
+
+          {/* Trim Start / End Vertical Marker Ticks */}
+          {hasValidTrimRange && (
+            <>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 h-3.5 w-[2.5px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+                style={{ left: `${trimLeftPct}%`, background: "var(--zone-accent)" }}
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-1/2 h-3.5 w-[2.5px] -translate-x-1/2 -translate-y-1/2 rounded-full"
+                style={{
+                  left: `${Math.min(100, trimLeftPct + trimWidthPct)}%`,
+                  background: "var(--zone-accent)",
+                }}
+              />
+            </>
+          )}
+
+          {/* Playhead Thumb */}
+          <div
+            className={`pointer-events-none absolute top-1/2 z-20 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform duration-150 ${
+              dragging
+                ? "scale-115 opacity-100"
+                : "scale-85 opacity-90 group-hover/track:scale-105 group-hover/track:opacity-100"
+            }`}
             style={{
-              width: `${progressPct}%`,
+              left: `${progressPct}%`,
               background: "var(--ink-primary)",
+              boxShadow: "0 2px 8px rgba(0, 0, 0, 0.25)",
             }}
           />
         </div>
 
-        <div
-          className={`pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform duration-150 ${
-            dragging
-              ? "scale-115 opacity-100"
-              : "scale-75 opacity-0 group-hover/track:scale-100 group-hover/track:opacity-100"
+        <span
+          className={`tabular-nums shrink-0 text-right ${
+            compact ? "w-8 text-[10.5px]" : "w-11 text-[11.5px]"
           }`}
-          style={{
-            left: `${progressPct}%`,
-            background: "var(--ink-primary)",
-            boxShadow: "0 2px 8px rgba(0, 0, 0, 0.25)",
-          }}
-        />
+          style={{ color: compact ? "var(--mac-ink-3)" : "var(--ink-muted)" }}
+        >
+          {fmtShort(duration)}
+        </span>
+
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            onClick={cycleRate}
+            className={`tabular-nums cursor-pointer rounded-full font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ${
+              compact ? "px-1 py-0.5 text-[10px]" : "px-2 py-1 text-[11px]"
+            }`}
+            style={{ color: compact ? "var(--mac-ink-2)" : "var(--ink-secondary)" }}
+            title="切换播放倍速"
+          >
+            {RATES[rateIdx]}×
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleMute}
+            className={`flex cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ${
+              compact ? "h-6 w-6" : "h-7 w-7"
+            }`}
+            style={{ color: compact ? "var(--mac-ink-2)" : "var(--ink-secondary)" }}
+            title={muted ? "取消静音" : "静音"}
+          >
+            {muted ? <VolumeX size={compact ? 12.5 : 14} /> : <Volume2 size={compact ? 12.5 : 14} />}
+          </button>
+        </div>
       </div>
 
-      {/* Total Duration */}
-      <span
-        className="tabular-nums w-11 shrink-0 text-right text-[11.5px]"
-        style={{ color: "var(--ink-muted)" }}
-      >
-        {fmtTime(duration)}
-      </span>
-
-      {/* Speed & Mute Controls */}
-      <div className="flex shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          onClick={cycleRate}
-          className="tabular-nums cursor-pointer rounded-full px-2 py-1 text-[11px] font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-          style={{ color: "var(--ink-secondary)" }}
-          title="切换播放倍速"
+      {/* Row 2: Trim Start / End Markers & Clip Audition (Only in Audio Trim Mode) */}
+      {trimControl && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2.5 pt-2.5"
+          style={{ borderTop: "1px solid var(--hairline)" }}
         >
-          {RATES[rateIdx]}×
-        </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleSetStart}
+              className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
+              title="将当前播放位置设为裁剪起点"
+            >
+              <Flag size={11.5} style={{ color: "var(--zone-accent)" }} />
+              设为起点
+            </button>
 
-        <button
-          type="button"
-          onClick={toggleMute}
-          className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
-          style={{ color: "var(--ink-secondary)" }}
-          title={muted ? "取消静音" : "静音"}
-        >
-          {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
-        </button>
-      </div>
+            <button
+              type="button"
+              onClick={handleSetEnd}
+              className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
+              title="将当前播放位置设为裁剪终点"
+            >
+              <Scissors size={11.5} style={{ color: "var(--zone-accent)" }} />
+              设为终点
+            </button>
+
+            {hasValidTrimRange && (
+              <span
+                className="tabular-nums rounded-full px-2.5 py-1 text-[11px] font-medium"
+                style={{
+                  background: "var(--zone-accent-soft)",
+                  color: "var(--zone-accent)",
+                }}
+              >
+                {fmtShort(trimStartSec)} — {fmtShort(trimEndSec)} · {trimSpanSec}s
+              </span>
+            )}
+          </div>
+
+          <button
+            type="button"
+            disabled={!hasValidTrimRange}
+            onClick={handleAuditionSlice}
+            className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium disabled:opacity-40"
+            style={{
+              color: auditioningSlice ? "var(--zone-accent)" : "var(--ink-primary)",
+              borderColor: auditioningSlice ? "var(--zone-accent-border)" : undefined,
+            }}
+          >
+            {auditioningSlice ? (
+              <>
+                <Pause size={11} fill="currentColor" strokeWidth={0} />
+                停止试听
+              </>
+            ) : (
+              <>
+                <Play size={11} fill="currentColor" strokeWidth={0} />
+                试听裁剪段
+              </>
+            )}
+          </button>
+        </div>
+      )}
     </div>
   );
 };

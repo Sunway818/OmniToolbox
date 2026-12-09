@@ -75,6 +75,11 @@
   --zone-accent-soft: rgba(45, 102, 82, 0.12);
   --zone-accent-border: rgba(45, 102, 82, 0.30);
 }
+[data-zone-theme="workflow"] {
+  --zone-accent: #2d6652;
+  --zone-accent-soft: rgba(45, 102, 82, 0.12);
+  --zone-accent-border: rgba(45, 102, 82, 0.30);
+}
 [data-zone-theme="settings"] {
   --zone-accent: #6b5845;
   --zone-accent-soft: rgba(107, 88, 69, 0.11);
@@ -146,6 +151,11 @@
   --zone-accent-border: rgba(192, 153, 168, 0.36);
 }
 .dark [data-zone-theme="audio"] {
+  --zone-accent: #6db39a;
+  --zone-accent-soft: rgba(109, 179, 154, 0.16);
+  --zone-accent-border: rgba(109, 179, 154, 0.36);
+}
+.dark [data-zone-theme="workflow"] {
   --zone-accent: #6db39a;
   --zone-accent-soft: rgba(109, 179, 154, 0.16);
   --zone-accent-border: rgba(109, 179, 154, 0.36);
@@ -553,4 +563,498 @@ body::before {
 }
 ::-webkit-scrollbar-track {
   background: transparent;
+}
+
+/* ==========================================================================
+   Workflow Studio · Native macOS Desktop Application System (.wf-mac)
+   V4 Visual Hierarchy & Interaction Affordance Refinement:
+   5 clearly distinct functional regions + 3-level button system + accessible states.
+   Scoped cleanly so Document Studio & Audio Studio remain completely untouched.
+   ========================================================================== */
+
+.wf-mac {
+  /* Five Distinct Regional Surfaces (Light Mode) */
+  --mac-window-bg: #eef0f4;
+  --mac-toolbar-bg: #f5f5f7;
+  --mac-subbar-bg: #eff1f5;
+  --mac-sidebar-bg: #f1f2f5;
+  --mac-sidebar-header: #e8ebf0;
+  --mac-inspector-bg: #f4f5f7;
+  --mac-inspector-header: #eceef2;
+  --mac-canvas-bg: #fafbfc;
+  --mac-console-header: #e9ecf1;
+  --mac-console-body: #f6f7f9;
+  --mac-statusbar-bg: #eceef2;
+  --mac-surface: #ffffff;
+  --mac-surface-subtle: #f8f9fb;
+
+  /* Interactive Controls & Segmented Wells */
+  --mac-well-bg: #e4e7ee;
+  --mac-control-bg: rgba(15, 23, 42, 0.055);
+  --mac-hover: rgba(15, 23, 42, 0.07);
+  --mac-active: rgba(15, 23, 42, 0.12);
+
+  /* Crisp Structural Separators & Borders */
+  --mac-divider: #d9dde4;
+  --mac-border: #cfd5df;
+  --mac-border-strong: #b6bfcd;
+
+  /* Typography */
+  --mac-ink-1: #1d1d1f;
+  --mac-ink-2: #5c5e66;
+  --mac-ink-3: #7c808a;
+
+  /* Semantic Accents */
+  --mac-blue: #007aff;
+  --mac-blue-hover: #0066d6;
+  --mac-blue-active: #0056b8;
+  --mac-blue-soft: rgba(0, 122, 255, 0.12);
+  --mac-green: #30a46c;
+  --mac-green-soft: rgba(48, 164, 108, 0.12);
+  --mac-orange: #d98200;
+  --mac-orange-soft: rgba(229, 160, 0, 0.14);
+  --mac-red: #e5484d;
+  --mac-red-soft: rgba(229, 72, 77, 0.13);
+
+  /* Canvas Wires & Elevation */
+  --mac-wire: #adb4c0;
+  --mac-wire-active: #007aff;
+  --mac-grid-dot: rgba(15, 23, 42, 0.11);
+  --mac-node-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+  --mac-node-selected: 0 0 0 3px rgba(0, 122, 255, 0.2), 0 6px 16px -4px rgba(0, 122, 255, 0.14);
+  --mac-popover-shadow: 0 12px 30px -6px rgba(15, 23, 42, 0.16), 0 2px 6px rgba(15, 23, 42, 0.08);
+
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  background: var(--mac-window-bg);
+  color: var(--mac-ink-1);
+  -webkit-font-smoothing: antialiased;
+}
+
+.dark .wf-mac {
+  /* Five Distinct Regional Surfaces (Dark Mode) */
+  --mac-window-bg: #1c1d21;
+  --mac-toolbar-bg: #26282e;
+  --mac-subbar-bg: #212329;
+  --mac-sidebar-bg: #1f2025;
+  --mac-sidebar-header: #26282f;
+  --mac-inspector-bg: #222329;
+  --mac-inspector-header: #282a31;
+  --mac-canvas-bg: #16171b;
+  --mac-console-header: #292b33;
+  --mac-console-body: #1d1e24;
+  --mac-statusbar-bg: #24262c;
+  --mac-surface: #2b2d35;
+  --mac-surface-subtle: #25272e;
+
+  /* Interactive Controls & Segmented Wells */
+  --mac-well-bg: #18191e;
+  --mac-control-bg: rgba(255, 255, 255, 0.08);
+  --mac-hover: rgba(255, 255, 255, 0.09);
+  --mac-active: rgba(255, 255, 255, 0.15);
+
+  /* Crisp Structural Separators & Borders */
+  --mac-divider: #343741;
+  --mac-border: #3d414d;
+  --mac-border-strong: #525768;
+
+  /* Typography */
+  --mac-ink-1: #f4f5f7;
+  --mac-ink-2: #b0b3be;
+  --mac-ink-3: #848896;
+
+  /* Semantic Accents */
+  --mac-blue: #0a84ff;
+  --mac-blue-hover: #2994ff;
+  --mac-blue-active: #0070e0;
+  --mac-blue-soft: rgba(10, 132, 255, 0.2);
+  --mac-green: #3dd68c;
+  --mac-green-soft: rgba(61, 214, 140, 0.16);
+  --mac-orange: #ffb224;
+  --mac-orange-soft: rgba(255, 178, 36, 0.16);
+  --mac-red: #ff5c61;
+  --mac-red-soft: rgba(255, 92, 97, 0.18);
+
+  /* Canvas Wires & Elevation */
+  --mac-wire: #646978;
+  --mac-wire-active: #0a84ff;
+  --mac-grid-dot: rgba(255, 255, 255, 0.09);
+  --mac-node-shadow: 0 1px 3px rgba(0, 0, 0, 0.42), 0 5px 14px -4px rgba(0, 0, 0, 0.4);
+  --mac-node-selected: 0 0 0 3px rgba(10, 132, 255, 0.32), 0 6px 18px -4px rgba(0, 0, 0, 0.52);
+  --mac-popover-shadow: 0 14px 34px -6px rgba(0, 0, 0, 0.65);
+}
+
+.wf-mac .wf-canvas-shell {
+  background: var(--mac-canvas-bg);
+}
+
+.wf-mac .react-flow__pane {
+  cursor: grab;
+}
+
+.wf-mac .react-flow__pane.dragging {
+  cursor: grabbing;
+}
+
+/* ==========================================================================
+   Three-Level Standardized Button System
+   ========================================================================== */
+
+/* Level 3: Tertiary / Icon Button — clear clickable target, hover, pressed & focus ring */
+.wf-mac .mac-tb-btn {
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--mac-ink-2);
+  border-radius: 6px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+}
+
+.wf-mac .mac-tb-btn:hover:not(:disabled) {
+  background: var(--mac-hover);
+  border-color: var(--mac-divider);
+  color: var(--mac-ink-1);
+}
+
+.wf-mac .mac-tb-btn:active:not(:disabled) {
+  background: var(--mac-active);
+  transform: scale(0.97);
+}
+
+.wf-mac .mac-tb-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--mac-blue);
+}
+
+.wf-mac .mac-tb-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.wf-mac .mac-tb-btn.is-active {
+  background: var(--mac-surface);
+  border-color: var(--mac-border);
+  color: var(--mac-ink-1);
+  box-shadow: 0 0.5px 1.5px rgba(15, 23, 42, 0.06);
+}
+
+/* Subtle resting icon button variant for toolbar icon clusters */
+.wf-mac .mac-icon-btn {
+  background: var(--mac-control-bg);
+  border: 1px solid transparent;
+  color: var(--mac-ink-1);
+  border-radius: 6px;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, transform 80ms ease;
+}
+
+.wf-mac .mac-icon-btn:hover:not(:disabled) {
+  background: var(--mac-surface);
+  border-color: var(--mac-border);
+  box-shadow: 0 0.5px 1.5px rgba(15, 23, 42, 0.06);
+}
+
+.wf-mac .mac-icon-btn:active:not(:disabled) {
+  background: var(--mac-active);
+  transform: scale(0.97);
+}
+
+.wf-mac .mac-icon-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--mac-blue);
+}
+
+.wf-mac .mac-icon-btn:disabled {
+  opacity: 0.36;
+  cursor: not-allowed;
+}
+
+.wf-mac .mac-icon-btn.is-active {
+  background: var(--mac-surface);
+  border-color: var(--mac-border);
+  color: var(--mac-blue);
+  box-shadow: 0 0.5px 1.5px rgba(15, 23, 42, 0.07);
+}
+
+/* Level 2: Secondary Push Button — unmistakably clickable outlined elevated surface */
+.wf-mac .mac-push-btn {
+  background: var(--mac-surface);
+  border: 1px solid var(--mac-border);
+  color: var(--mac-ink-1);
+  border-radius: 6px;
+  box-shadow: 0 1px 1.5px rgba(15, 23, 42, 0.045);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+}
+
+.wf-mac .mac-push-btn:hover:not(:disabled) {
+  background: var(--mac-surface-subtle);
+  border-color: var(--mac-border-strong);
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+
+.wf-mac .mac-push-btn:active:not(:disabled) {
+  background: var(--mac-hover);
+  transform: scale(0.98);
+}
+
+.wf-mac .mac-push-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--mac-blue);
+}
+
+.wf-mac .mac-push-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Level 1: Primary Action Button — high-contrast macOS system blue */
+.wf-mac .mac-primary-btn {
+  background: var(--mac-blue);
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  color: #ffffff;
+  border-radius: 6px;
+  box-shadow: 0 1px 2px rgba(0, 122, 255, 0.24), inset 0 0.5px 0 rgba(255, 255, 255, 0.24);
+  transition: background-color 120ms ease, box-shadow 120ms ease, transform 80ms ease;
+}
+
+.wf-mac .mac-primary-btn:hover:not(:disabled) {
+  background: var(--mac-blue-hover);
+  box-shadow: 0 2px 6px rgba(0, 122, 255, 0.32), inset 0 0.5px 0 rgba(255, 255, 255, 0.28);
+}
+
+.wf-mac .mac-primary-btn:active:not(:disabled) {
+  background: var(--mac-blue-active);
+  transform: scale(0.98);
+}
+
+.wf-mac .mac-primary-btn:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.35);
+}
+
+.wf-mac .mac-primary-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  box-shadow: none;
+}
+
+/* Recessed Segmented Control Track */
+.wf-mac .mac-segmented {
+  background: var(--mac-well-bg);
+  border: 1px solid var(--mac-divider);
+  border-radius: 7px;
+  padding: 2px;
+}
+
+.wf-mac .mac-segmented-item {
+  border-radius: 5px;
+  color: var(--mac-ink-2);
+  border: 1px solid transparent;
+  transition: background-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.wf-mac .mac-segmented-item:hover:not(.is-active) {
+  color: var(--mac-ink-1);
+  background: rgba(255, 255, 255, 0.45);
+}
+
+.dark .wf-mac .mac-segmented-item:hover:not(.is-active) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wf-mac .mac-segmented-item.is-active {
+  background: var(--mac-surface);
+  color: var(--mac-ink-1);
+  border-color: var(--mac-divider);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+/* Native macOS Inspector Field (visibly editable surface) */
+.wf-mac .mac-field {
+  background: var(--mac-surface);
+  border: 1px solid var(--mac-border);
+  color: var(--mac-ink-1);
+  border-radius: 6px;
+  box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.035);
+  transition: border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.wf-mac .mac-field:hover {
+  border-color: var(--mac-border-strong);
+}
+
+.wf-mac .mac-field:focus {
+  outline: none;
+  border-color: var(--mac-blue);
+  box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.2);
+}
+
+/* Finder-style Clearly Bounded Search Field */
+.wf-mac .mac-search {
+  background: var(--mac-surface);
+  border: 1px solid var(--mac-border);
+  color: var(--mac-ink-1);
+  border-radius: 6px;
+  box-shadow: inset 0 1px 1.5px rgba(15, 23, 42, 0.03);
+  transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease;
+}
+
+.wf-mac .mac-search:hover {
+  border-color: var(--mac-border-strong);
+}
+
+.wf-mac .mac-search:focus {
+  outline: none;
+  background: var(--mac-surface);
+  border-color: var(--mac-blue);
+  box-shadow: 0 0 0 2.5px rgba(0, 122, 255, 0.2);
+}
+
+/* Console Tab Navigation Button */
+.wf-mac .mac-console-tab {
+  border-radius: 6px;
+  border: 1px solid transparent;
+  color: var(--mac-ink-2);
+  background: transparent;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease, box-shadow 120ms ease;
+}
+
+.wf-mac .mac-console-tab:hover:not(.is-active) {
+  background: rgba(255, 255, 255, 0.55);
+  border-color: var(--mac-divider);
+  color: var(--mac-ink-1);
+}
+
+.dark .wf-mac .mac-console-tab:hover:not(.is-active) {
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.wf-mac .mac-console-tab.is-active {
+  background: var(--mac-surface);
+  border-color: var(--mac-border);
+  color: var(--mac-ink-1);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.07);
+}
+
+.wf-mac .mac-console-tab:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--mac-blue);
+}
+
+/* Console Top Resize Handle */
+.wf-mac .mac-resize-handle {
+  position: relative;
+  height: 5px;
+  cursor: ns-resize;
+  background: var(--mac-console-header);
+  border-top: 1px solid var(--mac-divider);
+  transition: background-color 120ms ease;
+}
+
+.wf-mac .mac-resize-handle:hover,
+.wf-mac .mac-resize-handle.is-dragging {
+  background: var(--mac-blue-soft);
+  border-top-color: var(--mac-blue);
+}
+
+/* Native macOS Toggle Switch */
+.wf-mac .mac-switch {
+  position: relative;
+  width: 30px;
+  height: 17px;
+  border-radius: 9999px;
+  background: var(--mac-border-strong);
+  transition: background-color 150ms ease;
+  flex-shrink: 0;
+}
+
+.wf-mac .mac-switch[aria-checked="true"] {
+  background: var(--mac-blue);
+}
+
+.wf-mac .mac-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.wf-mac .mac-switch[aria-checked="true"] .mac-switch-thumb {
+  transform: translateX(13px);
+}
+
+/* Distinct Input (hollow ring) vs Output (solid dot) Node Ports */
+.wf-mac .mac-handle-in {
+  width: 9px !important;
+  height: 9px !important;
+  background: var(--mac-surface) !important;
+  border: 1.75px solid var(--mac-wire) !important;
+  transition: border-color 120ms ease, background-color 120ms ease, transform 120ms ease !important;
+}
+
+.wf-mac .mac-handle-out {
+  width: 9px !important;
+  height: 9px !important;
+  background: var(--mac-wire) !important;
+  border: 1.75px solid var(--mac-surface) !important;
+  box-shadow: 0 0 0 1px var(--mac-wire);
+  transition: background-color 120ms ease, box-shadow 120ms ease, transform 120ms ease !important;
+}
+
+.wf-mac .mac-handle-in:hover,
+.wf-mac .mac-handle-in.is-compatible {
+  border-color: var(--mac-blue) !important;
+  background: var(--mac-blue-soft) !important;
+  transform: scale(1.3) !important;
+  box-shadow: 0 0 0 3px var(--mac-blue-soft);
+}
+
+.wf-mac .mac-handle-out:hover {
+  background: var(--mac-blue) !important;
+  box-shadow: 0 0 0 2px var(--mac-blue);
+  transform: scale(1.3) !important;
+}
+
+.wf-mac .react-flow__edge-path {
+  transition: stroke 120ms ease, stroke-width 120ms ease;
+}
+
+.wf-mac .react-flow__edge:hover .react-flow__edge-path,
+.wf-mac .react-flow__edge.selected .react-flow__edge-path {
+  stroke: var(--mac-wire-active) !important;
+  stroke-width: 2px !important;
+}
+
+.wf-mac .react-flow__connection-path {
+  stroke: var(--mac-blue) !important;
+  stroke-width: 2px !important;
+  stroke-dasharray: 5 3;
+}
+
+.wf-mac .react-flow__selection {
+  background: rgba(0, 122, 255, 0.08) !important;
+  border: 1px solid rgba(0, 122, 255, 0.55) !important;
+  border-radius: 4px;
+}
+
+.wf-mac .mac-minimap {
+  background: var(--mac-surface) !important;
+  border: none !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.wf-mac .mac-minimap .react-flow__minimap-mask {
+  stroke: var(--mac-blue) !important;
+  stroke-width: 2.5px !important;
+  cursor: grab;
+}
+
+.wf-mac .mac-minimap .react-flow__minimap-mask:active {
+  cursor: grabbing;
 }
