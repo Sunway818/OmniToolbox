@@ -2,9 +2,47 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
+import re
+import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+
+
+def is_loopback_host(host: str) -> bool:
+    if host.lower() == "localhost":
+        return True
+    try:
+        address = ipaddress.ip_address(host)
+        return address.is_loopback or bool(getattr(address, "ipv4_mapped", None) and address.ipv4_mapped.is_loopback)
+    except ValueError:
+        return False
+
+
+_UNSAFE_FILENAME = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_RESERVED_FILENAME_STEMS = {
+    "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+    *(f"{prefix}{digit}" for prefix in ("COM", "LPT") for digit in "123456789¹²³"),
+}
+
+
+class InvalidFilenameError(ValueError):
+    pass
+
+
+def validate_filename(name: str) -> str:
+    """Accept a portable basename, including ordinary Unicode and spaces."""
+    if (
+        not name
+        or name in {".", ".."}
+        or name.endswith((" ", "."))
+        or _UNSAFE_FILENAME.search(name)
+        or len(name.encode("utf-8")) > 220
+        or name.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_FILENAME_STEMS
+    ):
+        raise InvalidFilenameError("文件名过长或含有不支持的字符，请输入普通文件名（不要包含目录）")
+    return name
 
 
 def _default_workspace() -> Path:
@@ -39,6 +77,9 @@ class EngineConfig:
         p = self.workspace_dir / "outputs"
         p.mkdir(parents=True, exist_ok=True)
         return p
+
+    def output_file(self, name: str) -> Path:
+        return self.outputs_dir.resolve() / f"{uuid.uuid4().hex[:12]}_{validate_filename(name)}"
 
     @property
     def temp_dir(self) -> Path:

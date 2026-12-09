@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -78,8 +79,8 @@ class TaskQueue:
         )
         self._version = 0
 
-    def create_task(
-        self,
+    @staticmethod
+    def prepare_task(
         kind: str,
         title: str,
         output_path: Optional[Path] = None,
@@ -87,7 +88,7 @@ class TaskQueue:
         input_size_bytes: Optional[int] = None,
     ) -> TaskRecord:
         task_id = uuid.uuid4().hex[:12]
-        rec = TaskRecord(
+        return TaskRecord(
             task_id=task_id,
             kind=kind,
             title=title,
@@ -95,10 +96,6 @@ class TaskQueue:
             output_name=output_name,
             input_size_bytes=input_size_bytes,
         )
-        with self._lock:
-            self._tasks[task_id] = rec
-            self._version += 1
-        return rec
 
     def get_task(self, task_id: str) -> Optional[TaskRecord]:
         with self._lock:
@@ -114,6 +111,8 @@ class TaskQueue:
             rec = self._tasks.get(task_id)
             if not rec:
                 return None
+            if rec.cancel_event.is_set() and "status" not in kwargs:
+                return rec
             for k, v in kwargs.items():
                 if hasattr(rec, k):
                     setattr(rec, k, v)
@@ -128,19 +127,23 @@ class TaskQueue:
     def attach_process(self, task: TaskRecord, proc: Optional[subprocess.Popen]) -> None:
         with self._lock:
             task.active_process = proc
+            cancelled = task.cancel_event.is_set()
+        if proc is not None and cancelled:
+            kill_process_tree(proc)
 
     def cancel_task(self, task_id: str) -> bool:
         with self._lock:
             rec = self._tasks.get(task_id)
             if not rec:
                 return False
-            if rec.status in {"done", "error", "cancelled"}:
+            if rec.status in {"done", "error", "cancelled"} or rec.cancel_event.is_set():
                 return True
             rec.cancel_event.set()
-            rec.status = "cancelled"
-            rec.message = "已取消"
-            rec.finished_at = time.time()
-            rec.updated_at = rec.finished_at
+            if rec.status == "queued":
+                self.update(task_id, status="cancelled", message="已取消", finished_at=time.time())
+                return True
+            rec.message = "正在取消并清理临时文件..."
+            rec.updated_at = time.time()
             proc = rec.active_process
             self._version += 1
 
@@ -160,63 +163,102 @@ class TaskQueue:
             self._version += 1
             return len(to_delete)
 
-    def submit(self, task: TaskRecord, fn: Callable[[TaskRecord], None]) -> None:
+    def submit(self, task: TaskRecord, fn: Callable[[TaskRecord, Path], None]) -> None:
+        if task.output_path is None:
+            raise ValueError("任务缺少输出路径")
+        output = Path(task.output_path)
+
         def _runner() -> None:
-            if task.cancel_event.is_set():
-                self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
-                return
-            self.update(
-                task.task_id,
-                status="running",
-                progress=5.0,
-                message="正在启动处理引擎...",
-                started_at=time.time(),
-            )
-            try:
-                fn(task)
+            with self._lock:
                 if task.cancel_event.is_set():
-                    self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
-                else:
-                    out_size: Optional[int] = None
-                    if task.output_path:
-                        p = Path(task.output_path)
-                        if p.is_file():
-                            out_size = p.stat().st_size
+                    return
+                self.update(
+                    task.task_id,
+                    status="running",
+                    progress=5.0,
+                    message="正在启动处理引擎...",
+                    started_at=time.time(),
+                )
+            temporary = None
+            try:
+                self.check_cancelled(task)
+                with tempfile.NamedTemporaryFile(
+                    dir=output.parent, prefix=".omni-", suffix=output.suffix, delete=False
+                ) as staged:
+                    temporary = Path(staged.name)
+                fn(task, temporary)
+                output_size = temporary.stat().st_size
+                if not output_size:
+                    raise ValueError("处理未生成有效文件")
+                with self._lock:
+                    self.check_cancelled(task)
+                    temporary.replace(output)
                     self.update(
                         task.task_id,
                         status="done",
                         progress=100.0,
                         message="处理完成",
-                        output_size_bytes=out_size,
+                        output_size_bytes=output_size,
                         finished_at=time.time(),
                     )
-            except TaskCancelledError:
-                self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
+                return
             except Exception as exc:  # noqa: BLE001
-                self.update(
-                    task.task_id,
-                    status="error",
-                    error=str(exc),
-                    message=f"处理失败: {exc}",
-                    finished_at=time.time(),
-                )
-            finally:
-                self.attach_process(task, None)
+                cancelled = isinstance(exc, TaskCancelledError)
+                error = str(exc)
 
-        self._executor.submit(_runner)
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    with self._lock:
+                        self.update(
+                            task.task_id, status="error", error="临时文件清理失败",
+                            message="临时文件清理失败，请检查输出目录权限或占用情况", finished_at=time.time(),
+                        )
+                    return
+
+            with self._lock:
+                if task.cancel_event.is_set() or cancelled:
+                    self.update(task.task_id, status="cancelled", message="已取消", finished_at=time.time())
+                else:
+                    self.update(
+                        task.task_id, status="error", error=error,
+                        message=f"处理失败: {error}", finished_at=time.time(),
+                    )
+
+        with self._lock:
+            self._executor.submit(_runner)
+            self._tasks[task.task_id] = task
+            self._version += 1
+
+    def submit_batch(self, jobs: list[tuple[TaskRecord, Callable[[TaskRecord, Path], None]]]) -> list[dict]:
+        with self._lock:
+            # Workers acquire this lock before starting, so a scheduling failure
+            # can discard the whole batch before any worker touches a file.
+            try:
+                for task, job in jobs:
+                    self.submit(task, job)
+            except Exception:
+                for task, _ in jobs:
+                    task.cancel_event.set()
+                    self._tasks.pop(task.task_id, None)
+                raise
+            return [task.to_dict() for task, _ in jobs]
 
     async def stream_task(self, task_id: str) -> AsyncGenerator[str, None]:
         last_payload = ""
         while True:
-            rec = self.get_task(task_id)
-            if not rec:
+            with self._lock:
+                rec = self._tasks.get(task_id)
+                snapshot = rec.to_dict() if rec is not None else None
+            if snapshot is None:
                 yield f"data: {json.dumps({'error': 'not_found'}, ensure_ascii=False)}\n\n"
                 return
-            payload = json.dumps(rec.to_dict(), ensure_ascii=False)
+            payload = json.dumps(snapshot, ensure_ascii=False)
             if payload != last_payload:
                 yield f"data: {payload}\n\n"
                 last_payload = payload
-            if rec.status in {"done", "error", "cancelled"}:
+            if snapshot["status"] in {"done", "error", "cancelled"}:
                 return
             await asyncio.sleep(0.25)
 

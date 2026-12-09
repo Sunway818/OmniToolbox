@@ -2,18 +2,26 @@
 
 from __future__ import annotations
 
+import io
 import mimetypes
+import re
+import tempfile
 import threading
 import uuid
 from pathlib import Path
 from typing import Dict, List
 
-import fitz
+import pymupdf
 from fastapi import APIRouter, File, HTTPException, Query, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, Response
+from PIL import Image, ImageOps
 from pydantic import BaseModel
 
-from app.core.config import config
+from app.core.config import config, validate_filename
+from app.core.env_check import find_ffmpeg
+from app.core.pdf_input import DocumentInputError, open_pdf, render_pdf_page
+from app.core.proc_utils import run_silent
 from app.services.audio_processor import probe_media
 from app.services.office_converter import convert_office_to_pdf_sync
 
@@ -22,37 +30,37 @@ router = APIRouter(prefix="/api/v1/files", tags=["files"])
 _FILE_REGISTRY: Dict[str, Path] = {}
 _PREVIEW_LOCKS: Dict[str, threading.Lock] = {}
 _LOCK_GUARD = threading.Lock()
+_OFFICE_THUMB_SEM = threading.Semaphore(2)
+_FILE_ID = re.compile(r"[0-9a-f]{10}")
+_MAX_FILE_BYTES = 1024**3
+MAX_UPLOAD_BYTES = 2 * _MAX_FILE_BYTES
 
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"}
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"}
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".ico"}
 OFFICE_EXTS = {".ppt", ".pptx", ".doc", ".docx", ".xls", ".xlsx"}
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
 
 
 def resolve_file(file_id: str) -> Path:
-    """Resolve either an uploaded file_id or an existing absolute local path (desktop mode)."""
-    if file_id in _FILE_REGISTRY and _FILE_REGISTRY[file_id].exists():
-        return _FILE_REGISTRY[file_id]
-
-    matches = list(config.uploads_dir.glob(f"{file_id}_*"))
-    if matches:
-        _FILE_REGISTRY[file_id] = matches[0]
-        return matches[0]
-
-    candidate = Path(file_id)
-    if candidate.is_file():
-        return candidate
-
-    raise HTTPException(status_code=404, detail=f"找不到指定文件: {file_id}")
+    """Resolve an opaque ID issued for an upload or a desktop file selection."""
+    if _FILE_ID.fullmatch(file_id):
+        registered = _FILE_REGISTRY.get(file_id)
+        candidates = [registered] if registered is not None else config.uploads_dir.resolve().glob(f"{file_id}_*")
+        for path in candidates:
+            try:
+                if path.is_file() and path.resolve(strict=True) == path:
+                    return path
+            except OSError:
+                continue
+    raise HTTPException(status_code=404, detail="找不到指定文件，请重新选择文件")
 
 
-def clean_stem(path: Path) -> str:
-    stem = path.stem
-    parts = stem.split("_", 1)
-    if len(parts) == 2 and len(parts[0]) == 10:
-        return parts[1]
-    return stem
+def clean_stem(path: Path, file_id: str) -> str:
+    prefix = f"{file_id}_"
+    if path.name.startswith(prefix) and path.parent == config.uploads_dir.resolve():
+        return Path(path.name[len(prefix):]).stem
+    return path.stem
 
 
 def _inspect_file(path: Path) -> dict:
@@ -60,8 +68,21 @@ def _inspect_file(path: Path) -> dict:
     meta: dict = {"size_bytes": path.stat().st_size, "ext": ext}
     if ext == ".pdf":
         try:
-            with fitz.open(path) as pdf:
+            with open_pdf(path) as pdf:
                 meta["pages"] = len(pdf)
+        except Exception:  # noqa: BLE001
+            try:
+                doc = pymupdf.open(str(path))
+                if doc.needs_pass:
+                    meta["encrypted"] = True
+                doc.close()
+            except Exception:  # noqa: BLE001
+                pass
+    elif ext in IMAGE_EXTS:
+        try:
+            with Image.open(path) as im:
+                im = ImageOps.exif_transpose(im)
+                meta["width"], meta["height"] = im.size
         except Exception:  # noqa: BLE001
             pass
     elif ext in MEDIA_EXTS:
@@ -79,6 +100,22 @@ def _preview_lock(file_id: str) -> threading.Lock:
         return _PREVIEW_LOCKS[file_id]
 
 
+def _source_version(src: Path) -> str:
+    info = src.stat()
+    return f"{info.st_mtime_ns:x}-{info.st_size:x}"
+
+
+def _cache_bytes(target: Path, data: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=target.parent, prefix=".cache-", delete=False) as out:
+        temporary = Path(out.name)
+        try:
+            out.write(data)
+            out.close()
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def _ensure_preview_pdf(file_id: str, src: Path) -> Path:
     ext = src.suffix.lower()
     if ext == ".pdf":
@@ -88,30 +125,61 @@ def _ensure_preview_pdf(file_id: str, src: Path) -> Path:
 
     cache_dir = config.temp_dir / "preview_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    cached_pdf = cache_dir / f"{file_id}.pdf"
+    cached_pdf = cache_dir / f"{file_id}_{_source_version(src)}.pdf"
 
     with _preview_lock(file_id):
         if cached_pdf.exists() and cached_pdf.stat().st_size > 0:
             return cached_pdf
         try:
-            convert_office_to_pdf_sync(src, cached_pdf)
-        except Exception as exc:  # noqa: BLE001
-            raise HTTPException(status_code=500, detail=f"生成文档预览失败: {exc}") from exc
+            with tempfile.TemporaryDirectory(dir=cache_dir) as folder:
+                staged = Path(folder) / "preview.pdf"
+                convert_office_to_pdf_sync(src, staged)
+                with open_pdf(staged):
+                    pass
+                staged.replace(cached_pdf)
+        except RuntimeError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
     return cached_pdf
 
 
 @router.post("/upload")
 async def upload_files(files: List[UploadFile] = File(...)):
     results = []
-    for uf in files:
-        file_id = uuid.uuid4().hex[:10]
-        safe_name = Path(uf.filename or "file").name
-        dest = config.uploads_dir / f"{file_id}_{safe_name}"
-        with open(dest, "wb") as out:
-            while chunk := await uf.read(1024 * 1024):
-                out.write(chunk)
-        _FILE_REGISTRY[file_id] = dest
-        results.append({"file_id": file_id, "name": safe_name, "meta": _inspect_file(dest)})
+    staged: list[tuple[str, Path, Path]] = []
+    committed: list[Path] = []
+    uploads_dir = config.uploads_dir.resolve()
+    total = 0
+    complete = False
+    try:
+        for uf in files:
+            file_id = uuid.uuid4().hex[:10]
+            safe_name = validate_filename((uf.filename or "file").replace("\\", "/").rsplit("/", 1)[-1])
+            dest = uploads_dir / f"{file_id}_{safe_name}"
+            size = 0
+            with tempfile.NamedTemporaryFile(dir=uploads_dir, prefix=".upload-", suffix=dest.suffix, delete=False) as out:
+                temporary = Path(out.name)
+                staged.append((file_id, temporary, dest))
+                while chunk := await uf.read(1024 * 1024):
+                    size += len(chunk)
+                    total += len(chunk)
+                    if size > _MAX_FILE_BYTES or total > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail="单文件不得超过 1 GB，一批上传不得超过 2 GB")
+                    out.write(chunk)
+            if size == 0:
+                raise HTTPException(status_code=422, detail="不能上传空文件")
+            meta = await run_in_threadpool(_inspect_file, temporary)
+            results.append({"file_id": file_id, "name": safe_name, "meta": meta})
+        for _, temporary, dest in staged:
+            temporary.replace(dest)
+            committed.append(dest)
+        _FILE_REGISTRY.update((file_id, dest) for file_id, _, dest in staged)
+        complete = True
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="上传未完成，请检查磁盘空间或文件权限") from exc
+    finally:
+        if not complete:
+            for path in [*(temporary for _, temporary, _ in staged), *committed]:
+                path.unlink(missing_ok=True)
     return {"files": results}
 
 
@@ -123,13 +191,26 @@ class LocalRegisterReq(BaseModel):
 def register_local_files(req: LocalRegisterReq):
     """Desktop fast-path: register local file paths directly without copying gigabytes over HTTP."""
     results = []
+    registered = {}
     for p_str in req.paths:
         path = Path(p_str)
-        if not path.is_file():
-            raise HTTPException(status_code=404, detail=f"本地文件不存在: {p_str}")
+        if not path.is_absolute():
+            raise HTTPException(status_code=400, detail="请选择一个本机文件")
+        try:
+            path = path.resolve(strict=True)
+            if not path.is_file():
+                raise HTTPException(status_code=404, detail="所选路径不是文件")
+            with path.open("rb") as source:
+                source.read(1)
+            meta = _inspect_file(path)
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail="本地文件不存在") from exc
+        except OSError as exc:
+            raise HTTPException(status_code=403, detail="无法读取所选文件，请检查文件权限或关闭占用该文件的程序") from exc
         file_id = uuid.uuid4().hex[:10]
-        _FILE_REGISTRY[file_id] = path
-        results.append({"file_id": file_id, "name": path.name, "path": str(path), "meta": _inspect_file(path)})
+        registered[file_id] = path
+        results.append({"file_id": file_id, "name": path.name, "path": str(path), "meta": meta})
+    _FILE_REGISTRY.update(registered)
     return {"files": results}
 
 
@@ -137,8 +218,10 @@ def register_local_files(req: LocalRegisterReq):
 def stream_raw_file(file_id: str):
     """Stream raw audio/video/image file with HTTP Range support for smooth seeking."""
     src = resolve_file(file_id)
-    media_type, _ = mimetypes.guess_type(src.name)
-    return FileResponse(src, media_type=media_type or "application/octet-stream")
+    if src.suffix.lower() in MEDIA_EXTS | IMAGE_EXTS | {".pdf"}:
+        media_type, _ = mimetypes.guess_type(src.name)
+        return FileResponse(src, media_type=media_type or "application/octet-stream")
+    return FileResponse(src, media_type="application/octet-stream", filename=src.name)
 
 
 @router.get("/{file_id}/preview-info")
@@ -148,19 +231,19 @@ def get_preview_info(file_id: str):
     ext = src.suffix.lower()
 
     if ext in AUDIO_EXTS:
-        return {"kind": "audio", "ext": ext, "name": clean_stem(src) + ext}
+        return {"kind": "audio", "ext": ext, "name": clean_stem(src, file_id) + ext}
     if ext in VIDEO_EXTS:
-        return {"kind": "video", "ext": ext, "name": clean_stem(src) + ext}
+        return {"kind": "video", "ext": ext, "name": clean_stem(src, file_id) + ext}
     if ext in IMAGE_EXTS:
-        return {"kind": "image", "ext": ext, "name": clean_stem(src) + ext}
+        return {"kind": "image", "ext": ext, "name": clean_stem(src, file_id) + ext}
     if ext == ".pdf" or ext in OFFICE_EXTS:
         pdf_path = _ensure_preview_pdf(file_id, src)
-        with fitz.open(pdf_path) as doc:
+        with open_pdf(pdf_path) as doc:
             pages = len(doc)
         return {
             "kind": "document",
             "ext": ext,
-            "name": clean_stem(src) + ext,
+            "name": clean_stem(src, file_id) + ext,
             "page_count": pages,
         }
     raise HTTPException(status_code=400, detail=f"暂不支持预览 {ext} 文件")
@@ -176,12 +259,12 @@ def render_preview_page(
     src = resolve_file(file_id)
     pdf_path = _ensure_preview_pdf(file_id, src)
 
-    with fitz.open(pdf_path) as doc:
+    with open_pdf(pdf_path) as doc:
         if page_num < 1 or page_num > len(doc):
             raise HTTPException(status_code=404, detail="页码超出范围")
         page = doc[page_num - 1]
         zoom = dpi / 72.0
-        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        pix = render_pdf_page(page, pymupdf.Matrix(zoom, zoom))
         png_bytes = pix.tobytes("png")
 
     return Response(
@@ -189,3 +272,96 @@ def render_preview_page(
         media_type="image/png",
         headers={"Cache-Control": "public, max-age=3600"},
     )
+
+
+@router.get("/{file_id}/thumbnail")
+def render_cover_thumbnail(
+    file_id: str,
+    width: int = Query(default=220, ge=80, le=480),
+):
+    """Render & cache a crisp first-page cover thumbnail for PDF, Word, PPT, Excel, or Image files."""
+    src = resolve_file(file_id)
+    ext = src.suffix.lower()
+
+    thumb_dir = config.temp_dir / "thumb_cache"
+    thumb_dir.mkdir(parents=True, exist_ok=True)
+    cached_thumb = thumb_dir / f"{file_id}_{_source_version(src)}_{width}.png"
+
+    if cached_thumb.is_file() and cached_thumb.stat().st_size > 0:
+        return Response(
+            content=cached_thumb.read_bytes(),
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    if ext in IMAGE_EXTS:
+        try:
+            with Image.open(src) as im:
+                im = ImageOps.exif_transpose(im).convert("RGB")
+                im.thumbnail((width, width * 2), Image.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.save(buf, format="PNG", optimize=True)
+                data = buf.getvalue()
+            _cache_bytes(cached_thumb, data)
+            return Response(
+                content=data,
+                media_type="image/png",
+                headers={"Cache-Control": "public, max-age=86400"},
+            )
+        except (OSError, Image.DecompressionBombError) as exc:
+            raise DocumentInputError("无法预览图片，文件可能已损坏或尺寸过大") from exc
+
+    if ext == ".pdf" or ext in OFFICE_EXTS:
+        if ext in OFFICE_EXTS:
+            with _OFFICE_THUMB_SEM:
+                pdf_path = _ensure_preview_pdf(file_id, src)
+        else:
+            pdf_path = src
+
+        with open_pdf(pdf_path) as doc:
+            page = doc[0]
+            scale = min(2.0, width / max(page.rect.width, 1.0), width * 2 / max(page.rect.height, 1.0))
+            pix = render_pdf_page(page, pymupdf.Matrix(scale, scale))
+            data = pix.tobytes("png")
+        _cache_bytes(cached_thumb, data)
+        return Response(
+            content=data,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    if ext in VIDEO_EXTS:
+        ffmpeg = find_ffmpeg()
+        if not ffmpeg:
+            raise HTTPException(status_code=503, detail="未检测到 FFmpeg，无法生成视频缩略图")
+        with tempfile.TemporaryDirectory(dir=thumb_dir) as folder:
+            frame_path = Path(folder) / "thumb.png"
+            cmd = [
+                ffmpeg,
+                "-nostdin",
+                "-y",
+                "-ss",
+                "0.3",
+                "-i",
+                str(src),
+                "-frames:v",
+                "1",
+                "-vf",
+                f"scale={width}:-2",
+                str(frame_path),
+            ]
+            rc, _, _ = run_silent(cmd, timeout=15.0)
+            if rc != 0 or not frame_path.is_file():
+                cmd[4] = "0"
+                rc, _, _ = run_silent(cmd, timeout=15.0)
+            if rc != 0 or not frame_path.is_file():
+                raise HTTPException(status_code=500, detail="视频缩略图提取失败")
+            data = frame_path.read_bytes()
+        _cache_bytes(cached_thumb, data)
+        return Response(
+            content=data,
+            media_type="image/png",
+            headers={"Cache-Control": "public, max-age=86400"},
+        )
+
+    raise HTTPException(status_code=400, detail=f"文件类型 {ext} 不支持封面缩略图")

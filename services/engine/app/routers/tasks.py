@@ -5,10 +5,11 @@ from __future__ import annotations
 import mimetypes
 from pathlib import Path
 
-import fitz
+import pymupdf
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
+from app.core.pdf_input import open_pdf, render_pdf_page
 from app.core.task_queue import task_queue
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
@@ -85,7 +86,7 @@ def preview_output_info(task_id: str):
     if ext in _IMAGE_EXTS:
         return {"kind": "image", "ext": ext, "name": name}
     if ext == ".pdf":
-        with fitz.open(path) as doc:
+        with open_pdf(path) as doc:
             return {"kind": "document", "ext": ext, "name": name, "page_count": len(doc)}
     raise HTTPException(status_code=400, detail=f"该输出格式 ({ext}) 暂不支持在线预览")
 
@@ -99,12 +100,12 @@ def preview_output_page(
     path, _ = _resolve_done_output(task_id)
     if path.suffix.lower() != ".pdf":
         raise HTTPException(status_code=400, detail="仅支持 PDF 成品分页预览")
-    with fitz.open(path) as doc:
+    with open_pdf(path) as doc:
         if page_num < 1 or page_num > len(doc):
             raise HTTPException(status_code=404, detail="页码超出范围")
         page = doc[page_num - 1]
         zoom = dpi / 72.0
-        pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+        pix = render_pdf_page(page, pymupdf.Matrix(zoom, zoom))
         png_bytes = pix.tobytes("png")
     return Response(
         content=png_bytes,

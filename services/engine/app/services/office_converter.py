@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from app.core.env_check import find_libreoffice
+from app.core.pdf_input import DocumentInputError
 from app.core.proc_utils import hidden_subprocess_kwargs, kill_process_tree
 from app.core.task_queue import TaskQueue, TaskRecord
 
@@ -127,6 +128,8 @@ def _convert_via_windows_com(
     ext = input_path.suffix.lower()
     if ext not in {".ppt", ".pptx", ".doc", ".docx", ".xls", ".xlsx"}:
         return False
+    if queue and task:
+        queue.check_cancelled(task)
 
     with tempfile.TemporaryDirectory(prefix="omni_com_") as tmp_dir:
         tmp = Path(tmp_dir)
@@ -141,6 +144,7 @@ def _convert_via_windows_com(
             "powershell",
             "-NoProfile",
             "-NonInteractive",
+            "-STA",
             "-WindowStyle",
             "Hidden",
             "-ExecutionPolicy",
@@ -154,7 +158,9 @@ def _convert_via_windows_com(
             "-Ext",
             ext,
         ]
-        proc = subprocess.Popen(
+        if queue and task:
+            queue.check_cancelled(task)
+        with subprocess.Popen(
             cmd,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -162,20 +168,20 @@ def _convert_via_windows_com(
             encoding="utf-8",
             errors="replace",
             **hidden_subprocess_kwargs(),
-        )
-        if queue and task:
-            queue.attach_process(task, proc)
-        try:
-            proc.communicate(timeout=240)
-        except subprocess.TimeoutExpired:
-            kill_process_tree(proc)
-            return False
-        except Exception:
-            kill_process_tree(proc)
-            raise
-        finally:
+        ) as proc:
             if queue and task:
-                queue.attach_process(task, None)
+                queue.attach_process(task, proc)
+            try:
+                proc.communicate(timeout=240)
+            except subprocess.TimeoutExpired:
+                kill_process_tree(proc)
+                return False
+            except Exception:
+                kill_process_tree(proc)
+                raise
+            finally:
+                if queue and task:
+                    queue.attach_process(task, None)
 
         if queue and task:
             queue.check_cancelled(task)
@@ -227,6 +233,8 @@ def _convert_via_libreoffice(
             "未检测到 LibreOffice 或本地 Office/WPS，无法执行 Office 转 PDF。请安装 LibreOffice 或在设置中指定路径。"
         )
     soffice = _resolve_soffice_console(soffice_raw)
+    if queue and task:
+        queue.check_cancelled(task)
 
     with tempfile.TemporaryDirectory(prefix="omni_lo_") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -238,6 +246,8 @@ def _convert_via_libreoffice(
         out_dir.mkdir(parents=True, exist_ok=True)
 
         def _run_once(src_file: Path) -> Optional[Path]:
+            if queue and task:
+                queue.check_cancelled(task)
             profile_dir = tmp_path / f"profile_{uuid.uuid4().hex[:8]}"
             profile_uri = profile_dir.resolve().as_uri()
             cmd = [
@@ -254,7 +264,7 @@ def _convert_via_libreoffice(
                 str(out_dir),
                 str(src_file),
             ]
-            proc = subprocess.Popen(
+            with subprocess.Popen(
                 cmd,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -262,30 +272,27 @@ def _convert_via_libreoffice(
                 encoding="utf-8",
                 errors="replace",
                 **hidden_subprocess_kwargs(),
-            )
-            if queue and task:
-                queue.attach_process(task, proc)
-            try:
-                stdout, stderr = proc.communicate(timeout=180)
-            except subprocess.TimeoutExpired as exc:
-                kill_process_tree(proc)
-                raise RuntimeError("LibreOffice 转换超时，已自动清理后台进程") from exc
-            except Exception:
-                kill_process_tree(proc)
-                raise
-            finally:
+            ) as proc:
                 if queue and task:
-                    queue.attach_process(task, None)
+                    queue.attach_process(task, proc)
+                try:
+                    proc.communicate(timeout=180)
+                except subprocess.TimeoutExpired as exc:
+                    kill_process_tree(proc)
+                    raise RuntimeError("LibreOffice 转换超时，请重试或换用较小的文件") from exc
+                except Exception:
+                    kill_process_tree(proc)
+                    raise
+                finally:
+                    if queue and task:
+                        queue.attach_process(task, None)
 
             if queue and task:
                 queue.check_cancelled(task)
 
-            pdfs = list(out_dir.glob("*.pdf"))
-            if proc.returncode == 0 and pdfs and pdfs[0].stat().st_size > 0:
-                return pdfs[0]
-            if proc.returncode != 0:
-                err_msg = (stderr or stdout or "未知错误").strip()
-                raise RuntimeError(f"LibreOffice 转换失败 (code={proc.returncode}): {err_msg}")
+            result = out_dir / f"{src_file.stem}.pdf"
+            if proc.returncode == 0 and result.is_file() and result.stat().st_size > 0:
+                return result
             return None
 
         generated = _run_once(staged_in)
@@ -295,7 +302,7 @@ def _convert_via_libreoffice(
                 generated = _run_once(repaired)
 
         if not generated:
-            raise RuntimeError("文档渲染失败：文件可能已加密或包含损坏的内部结构")
+            raise DocumentInputError("无法转换 Office 文档，文件可能已加密或损坏，请检查原文件后重试")
 
         output_path.parent.mkdir(parents=True, exist_ok=True)
         shutil.move(str(generated), str(output_path))

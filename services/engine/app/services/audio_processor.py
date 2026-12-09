@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -22,6 +24,31 @@ AUDIO_CODEC_MAP: Dict[str, List[str]] = {
 }
 
 _FFMPEG_TIMEOUT_SECONDS = 1800.0
+
+
+class InvalidTrimRange(ValueError):
+    pass
+
+
+def parse_trim_range(start_time: str, end_time: str) -> tuple[float, Optional[float]]:
+    def seconds(value: str) -> float:
+        parts = value.strip().split(":")
+        if (
+            len(parts) > 3
+            or not re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,6})?", parts[-1])
+            or any(not re.fullmatch(r"[0-9]{1,9}", part) for part in parts[:-1])
+        ):
+            raise InvalidTrimRange("时间格式无效，请输入 HH:MM:SS（可带小数秒）")
+        numbers = [float(part) for part in parts]
+        if len(parts) > 1 and any(number >= 60 for number in numbers[1:]):
+            raise InvalidTrimRange("分钟和秒必须小于 60")
+        return sum(number * 60**index for index, number in enumerate(reversed(numbers)))
+
+    start = seconds(start_time)
+    end = seconds(end_time) if end_time.strip() else None
+    if end is not None and start >= end:
+        raise InvalidTrimRange("裁剪结束时间必须晚于开始时间")
+    return start, end
 
 
 def _require_ffmpeg() -> str:
@@ -56,7 +83,18 @@ def probe_media(path: Path) -> Dict:
     fmt = data.get("format", {})
     audio_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
     video_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), None)
-    return {
+    fps = None
+    if video_stream:
+        rate_str = str(video_stream.get("avg_frame_rate") or video_stream.get("r_frame_rate") or "")
+        if "/" in rate_str:
+            try:
+                num_s, den_s = rate_str.split("/", 1)
+                num, den = float(num_s), float(den_s)
+                if den > 0 and num > 0:
+                    fps = round(num / den, 2)
+            except ValueError:
+                fps = None
+    res = {
         "duration": float(fmt.get("duration") or 0.0),
         "bitrate": int(fmt.get("bit_rate") or 0),
         "format": fmt.get("format_name", ""),
@@ -65,6 +103,14 @@ def probe_media(path: Path) -> Dict:
         "channels": int(audio_stream.get("channels") or 0),
         "has_video": video_stream is not None,
     }
+    if video_stream:
+        if video_stream.get("width"):
+            res["width"] = int(video_stream["width"])
+        if video_stream.get("height"):
+            res["height"] = int(video_stream["height"])
+        if fps is not None:
+            res["fps"] = fps
+    return res
 
 
 def _run_ffmpeg_with_progress(
@@ -87,52 +133,45 @@ def _run_ffmpeg_with_progress(
         *args,
     ]
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        **hidden_subprocess_kwargs(),
-    )
-    queue.attach_process(task, proc)
-    queue.update(task.task_id, progress=10.0, message=status_label)
+    queue.check_cancelled(task)
+    with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=diagnostic, text=True, encoding="utf-8",
+        errors="replace", **hidden_subprocess_kwargs(),
+    ) as proc:
+        queue.attach_process(task, proc)
+        queue.update(task.task_id, progress=10.0, message=status_label)
+        timed_out = threading.Event()
 
-    timed_out = threading.Event()
+        def _on_timeout() -> None:
+            timed_out.set()
+            kill_process_tree(proc)
 
-    def _on_timeout() -> None:
-        timed_out.set()
-        kill_process_tree(proc)
-
-    timer = threading.Timer(_FFMPEG_TIMEOUT_SECONDS, _on_timeout)
-    timer.daemon = True
-    timer.start()
-
-    try:
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            queue.check_cancelled(task)
-            line = line.strip()
-            if line.startswith("out_time_us=") and total_duration > 0:
-                val = line.split("=", 1)[1]
-                if val.isdigit():
-                    current_sec = int(val) / 1_000_000.0
+        timer = threading.Timer(_FFMPEG_TIMEOUT_SECONDS, _on_timeout)
+        timer.daemon = True
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                queue.check_cancelled(task)
+                key, _, value = line.strip().partition("=")
+                if key == "out_time_us" and total_duration > 0 and value.isdigit():
+                    current_sec = int(value) / 1_000_000.0
                     pct = min(96.0, max(10.0, (current_sec / total_duration) * 95.0))
                     queue.update(task.task_id, progress=pct, message=f"{status_label} ({pct:.0f}%)")
-        stderr_out = proc.stderr.read() if proc.stderr else ""
-        proc.wait(timeout=30)
-        if timed_out.is_set():
-            raise RuntimeError("FFmpeg 处理超时，已自动终止后台进程")
-        queue.check_cancelled(task)
-        if proc.returncode != 0:
-            raise RuntimeError(f"FFmpeg 执行失败: {stderr_out.strip() or f'exit code {proc.returncode}'}")
-    except Exception:
-        kill_process_tree(proc)
-        raise
-    finally:
-        timer.cancel()
-        queue.attach_process(task, None)
+            proc.wait(timeout=30)
+            if timed_out.is_set():
+                raise RuntimeError("FFmpeg 处理超时，已自动终止后台进程")
+            queue.check_cancelled(task)
+            if proc.returncode != 0:
+                diagnostic.seek(max(0, diagnostic.seek(0, 2) - 4096))
+                details = diagnostic.read().decode("utf-8", errors="replace").strip()
+                raise RuntimeError(f"FFmpeg 执行失败: {details or f'exit code {proc.returncode}'}")
+        except Exception:
+            kill_process_tree(proc)
+            raise
+        finally:
+            timer.cancel()
+            queue.attach_process(task, None)
 
 
 def _codec_args(target_format: str, bitrate: str, sample_rate: Optional[int], channels: Optional[int]) -> List[str]:
@@ -206,13 +245,18 @@ def trim_audio(
     target_format: Optional[str] = None,
     lossless: bool = False,
 ) -> Path:
+    start, end = parse_trim_range(start_time, end_time)
     meta = probe_media(input_path)
     duration = float(meta.get("duration") or 0.0)
+    if duration > 0 and start >= duration:
+        raise InvalidTrimRange("裁剪开始时间必须早于音频结束时间")
+    stop = min(end, duration) if end is not None and duration > 0 else end
+    clip_duration = (stop if stop is not None else duration) - start
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    args = ["-ss", start_time, "-i", str(input_path)]
-    if end_time.strip():
-        args.extend(["-to", end_time.strip()])
+    args = ["-ss", f"{start:.6f}", "-i", str(input_path), "-map", "0:a:0"]
+    if stop is not None:
+        args.extend(["-t", f"{clip_duration:.6f}"])
 
     fmt = (target_format or input_path.suffix.lstrip(".") or "mp3").lower()
     if lossless and fmt == input_path.suffix.lower().lstrip("."):
@@ -221,7 +265,7 @@ def trim_audio(
         args.extend(["-vn", *_codec_args(fmt, "192k", None, None)])
 
     args.append(str(output_path))
-    _run_ffmpeg_with_progress(queue, task, args, duration, "正在裁剪音频片段")
+    _run_ffmpeg_with_progress(queue, task, args, clip_duration, "正在裁剪音频片段")
     return output_path
 
 

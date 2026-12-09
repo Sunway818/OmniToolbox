@@ -3,18 +3,35 @@
 from __future__ import annotations
 
 import io
+import warnings
 import zipfile
+from contextlib import closing
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Tuple
 
-import fitz  # PyMuPDF
+import pymupdf
 from docx import Document as DocxDocument
 from PIL import Image
 from pptx import Presentation
 from pptx.util import Emu, Pt
 from pypdf import PdfReader, PdfWriter
+from pypdf.errors import PdfReadError
 
-from app.core.task_queue import TaskQueue, TaskRecord
+from app.core.pdf_input import DocumentInputError, open_pdf, raster_size, render_pdf_page
+from app.core.task_queue import TaskCancelledError, TaskQueue, TaskRecord
+from app.services.image_processor import build_watermark_overlay
+
+
+def _read_pdf(path: Path) -> PdfReader:
+    try:
+        reader = PdfReader(path)
+        if reader.is_encrypted and not reader.decrypt(""):
+            raise DocumentInputError("PDF 受密码保护，请解密后重试")
+        if not reader.pages:
+            raise DocumentInputError("PDF 不包含任何页面")
+    except PdfReadError as exc:
+        raise DocumentInputError("无法读取 PDF，文件可能已损坏或格式不正确") from exc
+    return reader
 
 
 # ---------------------------------------------------------------------------
@@ -33,8 +50,13 @@ def convert_pdf_to_docx(
     queue.update(task.task_id, progress=15.0, message="正在解析 PDF 排版结构...")
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
+    with open_pdf(input_path):
+        pass
     try:
-        from pdf2docx import Converter
+        # pdf2docx internally imports legacy `fitz`; scope warning suppression tightly to that import.
+        with warnings.catch_warnings():
+            warnings.filterwarnings("ignore", category=FutureWarning, module=r"^fitz(\.|$)")
+            from pdf2docx import Converter
 
         cv = Converter(str(input_path))
         try:
@@ -46,6 +68,8 @@ def convert_pdf_to_docx(
         if output_path.exists() and output_path.stat().st_size > 0:
             queue.update(task.task_id, progress=92.0, message="Word 文档已生成")
             return output_path
+    except TaskCancelledError:
+        raise
     except Exception as primary_err:  # noqa: BLE001
         queue.update(
             task.task_id,
@@ -55,7 +79,7 @@ def convert_pdf_to_docx(
 
     # Fallback: PyMuPDF text extraction -> python-docx
     doc = DocxDocument()
-    with fitz.open(input_path) as pdf:
+    with open_pdf(input_path) as pdf:
         total = max(len(pdf), 1)
         for idx, page in enumerate(pdf):
             queue.check_cancelled(task)
@@ -90,10 +114,8 @@ def convert_pdf_to_pptx(
     prs = Presentation()
     blank_layout = prs.slide_layouts[6]
 
-    with fitz.open(input_path) as pdf:
+    with open_pdf(input_path) as pdf:
         total = len(pdf)
-        if total == 0:
-            raise ValueError("PDF 文件不包含任何页面")
 
         first_rect = pdf[0].rect
         # 1 PDF point = 12700 EMU
@@ -136,14 +158,16 @@ def convert_pdf_to_pptx(
             else:
                 # High-fidelity visual rendering mode
                 zoom = dpi / 72.0
-                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+                pix = render_pdf_page(page, pymupdf.Matrix(zoom, zoom))
                 img_stream = io.BytesIO(pix.tobytes("png"))
+                scale = min(prs.slide_width / pix.width, prs.slide_height / pix.height)
+                width, height = round(pix.width * scale), round(pix.height * scale)
                 slide.shapes.add_picture(
                     img_stream,
-                    Emu(0),
-                    Emu(0),
-                    width=prs.slide_width,
-                    height=prs.slide_height,
+                    (prs.slide_width - width) // 2,
+                    (prs.slide_height - height) // 2,
+                    width=width,
+                    height=height,
                 )
 
             pct = 15.0 + 75.0 * (idx + 1) / total
@@ -176,43 +200,45 @@ def convert_pdf_to_images(
     queue.check_cancelled(task)
     fmt = "jpeg" if image_format.lower() in {"jpg", "jpeg"} else "png"
     ext = "jpg" if fmt == "jpeg" else "png"
-    zoom = dpi / 72.0
+    matrix = pymupdf.Matrix(dpi / 72.0, dpi / 72.0)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    with fitz.open(input_path) as pdf:
+    with open_pdf(input_path) as pdf:
         total = len(pdf)
-        if total == 0:
-            raise ValueError("PDF 文件不包含任何页面")
 
         if long_image:
-            images: List[Image.Image] = []
-            for idx, page in enumerate(pdf):
+            max_w = total_h = 0
+            for page in pdf:
                 queue.check_cancelled(task)
-                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
-                img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
-                images.append(img)
-                queue.update(
-                    task.task_id,
-                    progress=10.0 + 70.0 * (idx + 1) / total,
-                    message=f"正在渲染第 {idx + 1}/{total} 页...",
-                )
+                width, height = raster_size(page, matrix)
+                max_w = max(max_w, width)
+                total_h += height
+                if max_w * total_h > 40_000_000 or (fmt == "jpeg" and max(max_w, total_h) > 65_500):
+                    raise DocumentInputError("长图尺寸过大，请降低分辨率，或关闭长图并按页导出")
 
-            queue.update(task.task_id, progress=85.0, message="正在拼接为长图...")
-            max_w = max(im.width for im in images)
-            total_h = sum(im.height for im in images)
-            canvas = Image.new("RGB", (max_w, total_h), (255, 255, 255))
-            y_offset = 0
-            for im in images:
-                canvas.paste(im, ((max_w - im.width) // 2, y_offset))
-                y_offset += im.height
-            canvas.save(str(output_path), format="JPEG" if fmt == "jpeg" else "PNG", quality=92)
+            with closing(Image.new("RGB", (max_w, total_h), "white")) as canvas:
+                y_offset = 0
+                for idx, page in enumerate(pdf):
+                    queue.check_cancelled(task)
+                    pix = render_pdf_page(page, matrix)
+                    with closing(Image.frombytes("RGB", (pix.width, pix.height), pix.samples)) as image:
+                        canvas.paste(image, ((max_w - image.width) // 2, y_offset))
+                        y_offset += image.height
+                    del pix
+                    queue.update(
+                        task.task_id, progress=10.0 + 78.0 * (idx + 1) / total,
+                        message=f"正在拼接第 {idx + 1}/{total} 页...",
+                    )
+                queue.check_cancelled(task)
+                queue.update(task.task_id, progress=92.0, message="正在保存长图...")
+                canvas.save(str(output_path), format="JPEG" if fmt == "jpeg" else "PNG", quality=92)
             return output_path
 
         with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for idx, page in enumerate(pdf):
                 queue.check_cancelled(task)
-                pix = page.get_pixmap(matrix=fitz.Matrix(zoom, zoom), alpha=False)
+                pix = render_pdf_page(page, matrix)
                 if fmt == "jpeg":
                     img = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGB")
                     buf = io.BytesIO()
@@ -240,24 +266,23 @@ def convert_images_to_pdf(
         raise ValueError("请至少选择 1 张图片")
 
     queue.check_cancelled(task)
-    pil_images: List[Image.Image] = []
     total = len(image_paths)
-
-    for idx, img_path in enumerate(image_paths):
-        queue.check_cancelled(task)
-        with Image.open(img_path) as im:
-            rgb = im.convert("RGB")
-            pil_images.append(rgb.copy())
-        queue.update(
-            task.task_id,
-            progress=15.0 + 65.0 * (idx + 1) / total,
-            message=f"正在读取图片 {idx + 1}/{total}...",
-        )
-
-    queue.update(task.task_id, progress=85.0, message="正在合并生成 PDF...")
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    first, rest = pil_images[0], pil_images[1:]
-    first.save(str(output_path), "PDF", resolution=150.0, save_all=True, append_images=rest)
+    with pymupdf.open() as combined:
+        for idx, img_path in enumerate(image_paths):
+            queue.check_cancelled(task)
+            with io.BytesIO() as encoded:
+                with Image.open(img_path) as image, image.convert("RGB") as rgb:
+                    rgb.save(encoded, "PDF", resolution=150.0)
+                with pymupdf.open(stream=encoded, filetype="pdf") as page:
+                    combined.insert_pdf(page)
+            queue.update(
+                task.task_id,
+                progress=15.0 + 65.0 * (idx + 1) / total,
+                message=f"正在合并图片 {idx + 1}/{total}...",
+            )
+        queue.check_cancelled(task)
+        combined.save(str(output_path))
     return output_path
 
 
@@ -276,8 +301,9 @@ def merge_pdfs(
     total = len(input_paths)
     for idx, path in enumerate(input_paths):
         queue.check_cancelled(task)
-        reader = PdfReader(str(path))
+        reader = _read_pdf(path)
         for page in reader.pages:
+            queue.check_cancelled(task)
             writer.add_page(page)
         queue.update(
             task.task_id,
@@ -320,10 +346,8 @@ def split_or_organize_pdf(
     rotate_angle: int = 90,
 ) -> Tuple[Path, str]:
     """Split PDF or delete/rotate specific pages. Returns (actual_path, suffix)."""
-    reader = PdfReader(str(input_path))
+    reader = _read_pdf(input_path)
     total = len(reader.pages)
-    if total == 0:
-        raise ValueError("PDF 文件不包含任何页面")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -392,7 +416,7 @@ def compress_pdf(
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=15.0, message="正在分析 PDF 内嵌图片...")
 
-    with fitz.open(input_path) as doc:
+    with open_pdf(input_path) as doc:
         total = max(len(doc), 1)
         processed_xrefs: set[int] = set()
 
@@ -431,4 +455,161 @@ def compress_pdf(
         output_path.parent.mkdir(parents=True, exist_ok=True)
         doc.save(str(output_path), garbage=4, deflate=True, clean=True)
 
+    return output_path
+
+
+# ---------------------------------------------------------------------------
+# PDF Watermark (Chinese Text & Logo Image via Crisp Transparent PNG Overlay)
+# ---------------------------------------------------------------------------
+
+
+def watermark_pdf(
+    queue: TaskQueue,
+    task: TaskRecord,
+    input_path: Path,
+    output_path: Path,
+    mode: str = "text",
+    text: str = "机密文档 · 仅供内部使用",
+    watermark_image_path: Path | None = None,
+    position: str = "tile",
+    opacity: float = 0.22,
+    font_size: int = 28,
+    angle: float = -35.0,
+    color: str = "#1D1D1F",
+    scale_ratio: float = 0.2,
+    pages_scope: str = "all",  # all | first
+) -> Path:
+    """Stamp a Chinese-safe text or image watermark onto PDF pages while preserving selectable text."""
+    queue.check_cancelled(task)
+    queue.update(task.task_id, progress=12.0, message="正在读取 PDF 页面尺寸...")
+
+    with open_pdf(input_path) as doc:
+        total = max(len(doc), 1)
+        overlay_cache: dict[tuple[int, int], bytes] = {}
+        dpi_scale = 2.0  # 144 DPI crisp overlay
+
+        for idx, page in enumerate(doc):
+            queue.check_cancelled(task)
+            if pages_scope == "first" and idx > 0:
+                continue
+            rect = page.rect
+            px_w = max(120, min(3200, int(round(rect.width * dpi_scale))))
+            px_h = max(120, min(3200, int(round(rect.height * dpi_scale))))
+            cache_key = (px_w, px_h)
+            if cache_key not in overlay_cache:
+                overlay = build_watermark_overlay(
+                    (px_w, px_h),
+                    mode=mode,
+                    text=text,
+                    watermark_image_path=watermark_image_path,
+                    position=position,
+                    opacity=opacity,
+                    font_size=int(round(font_size * dpi_scale)),
+                    angle=angle,
+                    color=color,
+                    scale_ratio=scale_ratio,
+                )
+                buf = io.BytesIO()
+                overlay.save(buf, format="PNG", optimize=True)
+                overlay_cache[cache_key] = buf.getvalue()
+
+            page.insert_image(rect, stream=overlay_cache[cache_key], overlay=True)
+            queue.update(
+                task.task_id,
+                progress=15.0 + 75.0 * (idx + 1) / total,
+                message=f"正在为第 {idx + 1}/{total} 页添加水印...",
+            )
+
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        doc.save(str(output_path), garbage=3, deflate=True)
+
+    queue.update(task.task_id, progress=96.0, message="PDF 水印添加完成")
+    return output_path
+
+
+# ---------------------------------------------------------------------------
+# PDF Encrypt (AES-256 + Permissions) & Decrypt (Known Password Only)
+# ---------------------------------------------------------------------------
+
+
+def encrypt_pdf(
+    queue: TaskQueue,
+    task: TaskRecord,
+    input_path: Path,
+    output_path: Path,
+    user_password: str = "",
+    owner_password: str = "",
+    allow_print: bool = True,
+    allow_copy: bool = True,
+) -> Path:
+    """Encrypt PDF using AES-256 with optional print/copy permission restrictions."""
+    u_pwd = user_password.strip()
+    o_pwd = owner_password.strip() or u_pwd
+    if not u_pwd and not o_pwd:
+        raise DocumentInputError("请至少设置打开密码或权限管理密码")
+
+    queue.check_cancelled(task)
+    queue.update(task.task_id, progress=25.0, message="正在验证并准备 AES-256 加密...")
+
+    perms = int(pymupdf.PDF_PERM_ACCESSIBILITY)
+    if allow_print:
+        perms |= int(pymupdf.PDF_PERM_PRINT)
+    if allow_copy:
+        perms |= int(pymupdf.PDF_PERM_COPY)
+
+    with open_pdf(input_path) as doc:
+        queue.check_cancelled(task)
+        queue.update(task.task_id, progress=70.0, message="正在写入 AES-256 加密文档...")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        doc.save(
+            str(output_path),
+            encryption=pymupdf.PDF_ENCRYPT_AES_256,
+            user_pw=u_pwd,
+            owner_pw=o_pwd,
+            permissions=perms,
+            garbage=3,
+            deflate=True,
+        )
+
+    queue.update(task.task_id, progress=96.0, message="PDF 加密完成")
+    return output_path
+
+
+def decrypt_pdf(
+    queue: TaskQueue,
+    task: TaskRecord,
+    input_path: Path,
+    output_path: Path,
+    password: str = "",
+) -> Path:
+    """Remove password protection from a PDF given the user's known password."""
+    queue.check_cancelled(task)
+    queue.update(task.task_id, progress=25.0, message="正在验证 PDF 密码...")
+
+    try:
+        doc = pymupdf.open(str(input_path))
+    except Exception as exc:  # noqa: BLE001
+        raise DocumentInputError("无法打开 PDF 文件，文件可能已损坏") from exc
+
+    try:
+        if doc.needs_pass:
+            ok = doc.authenticate(password)
+            if not ok:
+                raise DocumentInputError("密码不正确，无法解密该 PDF")
+        if len(doc) == 0:
+            raise DocumentInputError("PDF 不包含任何页面")
+
+        queue.check_cancelled(task)
+        queue.update(task.task_id, progress=75.0, message="正在导出无密码 PDF...")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        doc.save(
+            str(output_path),
+            encryption=pymupdf.PDF_ENCRYPT_NONE,
+            garbage=3,
+            deflate=True,
+        )
+    finally:
+        doc.close()
+
+    queue.update(task.task_id, progress=96.0, message="PDF 解密完成")
     return output_path
