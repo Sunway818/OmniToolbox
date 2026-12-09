@@ -1,4 +1,4 @@
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowDown,
@@ -11,12 +11,16 @@ import {
 } from "lucide-react";
 import {
   getRawFileUrl,
+  getThumbnailUrl,
   isTauriRuntime,
   registerLocalPaths,
   UploadedFile,
   uploadFiles,
 } from "../api/client";
-import { InlineAudioPlayer } from "./preview/InlineAudioPlayer";
+import {
+  AudioTrimControl,
+  InlineAudioPlayer,
+} from "./preview/InlineAudioPlayer";
 import { QuickLookModal } from "./preview/QuickLookModal";
 import { EmblemKind, ZoneEmblem } from "./ui/ZoneEmblem";
 
@@ -33,9 +37,121 @@ interface FileDropzoneProps {
   formatTags?: string[];
   files: UploadedFile[];
   onFilesChange: (files: UploadedFile[]) => void;
+  autoExpandAudio?: boolean;
+  trimControl?: AudioTrimControl;
 }
 
 const AUDIO_EXTS = new Set([".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"]);
+const THUMB_EXTS = new Set([
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".ppt",
+  ".pptx",
+  ".xls",
+  ".xlsx",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".bmp",
+  ".gif",
+]);
+const SLIDE_EXTS = new Set([".ppt", ".pptx"]);
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"]);
+
+interface FileCoverThumbProps {
+  fileId: string;
+  ext: string;
+  extLabel: string;
+  name: string;
+}
+
+const FileCoverThumb: React.FC<FileCoverThumbProps> = ({
+  fileId,
+  ext,
+  extLabel,
+  name,
+}) => {
+  const [status, setStatus] = useState<"loading" | "loaded" | "error">("loading");
+
+  useEffect(() => {
+    setStatus("loading");
+  }, [fileId]);
+
+  const isSlide = SLIDE_EXTS.has(ext);
+  const isImage = IMAGE_EXTS.has(ext);
+
+  if (status === "error") {
+    return (
+      <span
+        className="tabular-nums flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-[10.5px] font-semibold tracking-wider"
+        style={{
+          background: "var(--glass-well)",
+          color: "var(--ink-primary)",
+          border: "1px solid var(--hairline)",
+        }}
+      >
+        {extLabel}
+      </span>
+    );
+  }
+
+  const sizeClass = isSlide
+    ? "h-[44px] w-[66px]"
+    : isImage
+      ? "h-[48px] w-[48px]"
+      : "h-[54px] w-[42px]";
+
+  return (
+    <div
+      className={`relative shrink-0 overflow-hidden rounded-[8px] transition-transform duration-200 group-hover:scale-[1.04] ${sizeClass}`}
+      style={{
+        background: isImage ? "var(--glass-well)" : "#ffffff",
+        border: "1px solid var(--hairline-strong)",
+        boxShadow: "0 4px 10px -4px rgba(38, 30, 22, 0.18)",
+      }}
+    >
+      {status === "loading" && (
+        <div
+          className="absolute inset-0 flex animate-pulse items-center justify-center"
+          style={{ background: "var(--emblem-paper-back)" }}
+        >
+          <span
+            className="tabular-nums text-[9px] font-semibold tracking-wider"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            {extLabel}
+          </span>
+        </div>
+      )}
+
+      <img
+        src={getThumbnailUrl(fileId, isSlide ? 260 : 220)}
+        alt={`${name} 首页封面`}
+        loading="lazy"
+        onLoad={() => setStatus("loaded")}
+        onError={() => setStatus("error")}
+        className={`h-full w-full transition-opacity duration-300 ${
+          isImage ? "object-cover" : "object-cover object-top"
+        } ${status === "loaded" ? "opacity-100" : "opacity-0"}`}
+      />
+
+      {status === "loaded" && (
+        <span
+          className="tabular-nums pointer-events-none absolute right-1 bottom-1 rounded-[4px] px-1 py-[1px] text-[8px] leading-none font-semibold tracking-wider uppercase"
+          style={{
+            background: "rgba(32, 26, 20, 0.72)",
+            color: "#fbf8f3",
+            backdropFilter: "blur(4px)",
+          }}
+        >
+          {extLabel}
+        </span>
+      )}
+    </div>
+  );
+};
 const QUICKLOOK_EXTS = new Set([
   ".pdf",
   ".ppt",
@@ -84,6 +200,8 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   formatTags,
   files,
   onFilesChange,
+  autoExpandAudio = false,
+  trimControl,
 }) => {
   const inputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
@@ -94,7 +212,21 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const [uploading, setUploading] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
+  const [audioAutoPlay, setAudioAutoPlay] = useState(true);
   const [previewFile, setPreviewFile] = useState<UploadedFile | null>(null);
+
+  useEffect(() => {
+    if (!autoExpandAudio) return;
+    if (files.length === 0) {
+      setActiveAudioId(null);
+      return;
+    }
+    const first = files[0];
+    if (AUDIO_EXTS.has(first.meta.ext.toLowerCase())) {
+      setAudioAutoPlay(false);
+      setActiveAudioId(first.file_id);
+    }
+  }, [autoExpandAudio, files]);
 
   const allowedExtSet = extensions?.length
     ? new Set(extensions.map((e) => e.toLowerCase().replace(/^\./, "")))
@@ -214,6 +346,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const handleRowClick = (f: UploadedFile) => {
     const ext = f.meta.ext.toLowerCase();
     if (AUDIO_EXTS.has(ext)) {
+      setAudioAutoPlay(true);
       setActiveAudioId((curr) => (curr === f.file_id ? null : f.file_id));
     } else if (QUICKLOOK_EXTS.has(ext)) {
       setPreviewFile(f);
@@ -481,20 +614,29 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                           </div>
                         )}
 
-                        <span
-                          className="tabular-nums flex h-9 w-11 shrink-0 items-center justify-center rounded-[10px] text-[10.5px] font-semibold tracking-wider transition-colors"
-                          style={{
-                            background: audioExpanded
-                              ? "var(--ink-primary)"
-                              : "var(--glass-well)",
-                            color: audioExpanded
-                              ? "var(--cta-text)"
-                              : "var(--ink-primary)",
-                            border: "1px solid var(--hairline)",
-                          }}
-                        >
-                          {extLabel}
-                        </span>
+                        {THUMB_EXTS.has(ext) ? (
+                          <FileCoverThumb
+                            fileId={f.file_id}
+                            ext={ext}
+                            extLabel={extLabel}
+                            name={f.name}
+                          />
+                        ) : (
+                          <span
+                            className="tabular-nums flex h-9 w-11 shrink-0 items-center justify-center rounded-[10px] text-[10.5px] font-semibold tracking-wider transition-colors"
+                            style={{
+                              background: audioExpanded
+                                ? "var(--ink-primary)"
+                                : "var(--glass-well)",
+                              color: audioExpanded
+                                ? "var(--cta-text)"
+                                : "var(--ink-primary)",
+                              border: "1px solid var(--hairline)",
+                            }}
+                          >
+                            {extLabel}
+                          </span>
+                        )}
 
                         <div className="min-w-0">
                           <div
@@ -603,7 +745,8 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                       <InlineAudioPlayer
                         src={getRawFileUrl(f.file_id)}
                         initialDuration={f.meta.media?.duration || 0}
-                        autoPlay
+                        autoPlay={audioAutoPlay}
+                        trimControl={trimControl}
                       />
                     )}
                   </li>

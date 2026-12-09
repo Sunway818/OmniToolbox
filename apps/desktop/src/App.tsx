@@ -1,30 +1,57 @@
-import React, { useEffect } from "react";
+import React, { lazy, Suspense, useEffect } from "react";
 import {
   ArrowLeftRight,
   AudioLines,
+  Clapperboard,
   FileImage,
   FileText,
   FileType2,
   Film,
+  Image as ImageIcon,
   Layers,
+  Maximize2,
   Menu,
+  Minimize2,
   Moon,
   Presentation,
   RefreshCw,
   Scissors,
   Search,
   SlidersHorizontal,
+  Sparkles,
+  Stamp,
   Sun,
   Volume2,
+  Workflow,
   X,
 } from "lucide-react";
 import { SpotlightSearch } from "./components/SpotlightSearch";
 import { TaskDrawer } from "./components/TaskDrawer";
 import { SegmentedControl, SegmentOption } from "./components/ui/SegmentedControl";
-import { AudioZone, AudioZoneId } from "./pages/AudioZone";
-import { DocZone, DocZoneId } from "./pages/DocZone";
-import { Settings } from "./pages/Settings";
+import type { AudioZoneId } from "./pages/AudioZone";
+import type { DocZoneId } from "./pages/DocZone";
+import type { ImageZoneId } from "./pages/ImageZone";
+import type { VideoZoneId } from "./pages/VideoZone";
 import { StudioDomain, useAppStore, ZoneId } from "./stores/useAppStore";
+
+const DocZone = lazy(() =>
+  import("./pages/DocZone").then((m) => ({ default: m.DocZone })),
+);
+const ImageZone = lazy(() =>
+  import("./pages/ImageZone").then((m) => ({ default: m.ImageZone })),
+);
+const AudioZone = lazy(() =>
+  import("./pages/AudioZone").then((m) => ({ default: m.AudioZone })),
+);
+const VideoZone = lazy(() =>
+  import("./pages/VideoZone").then((m) => ({ default: m.VideoZone })),
+);
+const WorkflowZone = lazy(() =>
+  import("./pages/WorkflowZone").then((m) => ({ default: m.WorkflowZone })),
+);
+const Settings = lazy(() =>
+  import("./pages/Settings").then((m) => ({ default: m.Settings })),
+);
 
 interface ZoneMeta {
   id: ZoneId;
@@ -40,12 +67,16 @@ interface ZoneMeta {
 
 const DOMAIN_OPTIONS: SegmentOption<StudioDomain>[] = [
   { id: "docs", label: "文档工作室", icon: <FileText size={15} strokeWidth={1.85} /> },
-  { id: "audio", label: "音频工作室", icon: <AudioLines size={15} strokeWidth={1.85} /> },
+  { id: "image", label: "图片工作室", icon: <ImageIcon size={15} strokeWidth={1.85} /> },
+  { id: "audio", label: "音视频工作室", icon: <AudioLines size={15} strokeWidth={1.85} /> },
+  { id: "workflow", label: "工作流工作室", icon: <Workflow size={15} strokeWidth={1.85} /> },
 ];
 
 const MOBILE_DOMAIN_OPTIONS: SegmentOption<StudioDomain>[] = [
   { id: "docs", label: "文档", icon: <FileText size={14} strokeWidth={1.85} /> },
-  { id: "audio", label: "音频", icon: <AudioLines size={14} strokeWidth={1.85} /> },
+  { id: "image", label: "图片", icon: <ImageIcon size={14} strokeWidth={1.85} /> },
+  { id: "audio", label: "音视频", icon: <AudioLines size={14} strokeWidth={1.85} /> },
+  { id: "workflow", label: "工作流", icon: <Workflow size={14} strokeWidth={1.85} /> },
 ];
 
 const ZONES: ZoneMeta[] = [
@@ -55,9 +86,9 @@ const ZONES: ZoneMeta[] = [
     theme: "pdf",
     eyebrow: "01 · PDF ATELIER",
     label: "PDF 专区",
-    brief: "合并 · 拆分 · 压缩",
+    brief: "合并 · 压缩 · 水印 · 加密",
     title: "PDF 专区",
-    subtitle: "针对 PDF 文档的多文件合并、页面整理与体积压缩",
+    subtitle: "针对 PDF 文档的合并、拆分旋转、体积压缩、中文/Logo 水印与 AES-256 加密解密",
     icon: <Layers size={16} strokeWidth={1.8} />,
   },
   {
@@ -93,11 +124,68 @@ const ZONES: ZoneMeta[] = [
     subtitle: "多张图片按序合成 PDF，或将 PDF 逐页导出为高清图片与长图",
     icon: <FileImage size={16} strokeWidth={1.8} />,
   },
+  // Image Studio Zones
+  {
+    id: "img-compress",
+    domain: "image",
+    theme: "images",
+    eyebrow: "01 · IMAGE COMPRESS",
+    label: "图片压缩",
+    brief: "批量瘦身 · 去 EXIF",
+    title: "图片压缩与瘦身",
+    subtitle: "按画质档位批量压缩图片体积，并可一键清除 EXIF 拍摄隐私信息",
+    icon: <Minimize2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "img-convert",
+    domain: "image",
+    theme: "images",
+    eyebrow: "02 · IMAGE FORMAT",
+    label: "格式互转",
+    brief: "WebP / JPG / PNG / ICO",
+    title: "图片格式互转",
+    subtitle: "主流图片格式批量互转，透明底转 JPG 自动填充背景色，支持多尺寸 ICO 图标",
+    icon: <ArrowLeftRight size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "img-resize",
+    domain: "image",
+    theme: "images",
+    eyebrow: "03 · IMAGE RESIZE",
+    label: "缩放与旋转",
+    brief: "按比例 · 像素 · 旋转",
+    title: "批量缩放与旋转",
+    subtitle: "按比例或目标像素精准调整尺寸，自动修正手机方向并支持顺/逆时针旋转",
+    icon: <Maximize2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "img-watermark",
+    domain: "image",
+    theme: "images",
+    eyebrow: "04 · IMAGE WATERMARK",
+    label: "图片水印",
+    brief: "中文平铺 · Logo 图章",
+    title: "图片加水印",
+    subtitle: "支持中文字体斜向平铺/定位水印与自定义透明 Logo 图片水印",
+    icon: <Stamp size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "img-pdf",
+    domain: "image",
+    theme: "images",
+    eyebrow: "05 · IMAGE TO PDF",
+    label: "图片合成 PDF",
+    brief: "拖拽排序 · 无损合成",
+    title: "图片合成 PDF",
+    subtitle: "将多张图片按拖拽顺序无损合成为单份高清 PDF 文档",
+    icon: <FileImage size={16} strokeWidth={1.8} />,
+  },
+  // Audio + Video Studio Zones
   {
     id: "audio-extract",
     domain: "audio",
     theme: "audio",
-    eyebrow: "05 · AUDIO EXTRACT",
+    eyebrow: "01 · AUDIO EXTRACT",
     label: "视频提音",
     brief: "提取视频纯净音轨",
     title: "视频提音",
@@ -108,8 +196,8 @@ const ZONES: ZoneMeta[] = [
     id: "audio-transcode",
     domain: "audio",
     theme: "audio",
-    eyebrow: "06 · AUDIO FORMAT",
-    label: "格式互转",
+    eyebrow: "02 · AUDIO FORMAT",
+    label: "音频互转",
     brief: "MP3 / WAV / FLAC",
     title: "音频格式互转",
     subtitle: "主流无损与有损音频格式自由互转，支持自定义码率与采样率",
@@ -119,10 +207,10 @@ const ZONES: ZoneMeta[] = [
     id: "audio-edit",
     domain: "audio",
     theme: "audio",
-    eyebrow: "07 · AUDIO EDIT",
-    label: "裁剪与拼接",
+    eyebrow: "03 · AUDIO EDIT",
+    label: "音频裁剪拼接",
     brief: "片段截取 · 多段合并",
-    title: "裁剪与拼接",
+    title: "音频裁剪与拼接",
     subtitle: "按时间精准截取音频片段，或将多段音频无缝衔接合并",
     icon: <Scissors size={16} strokeWidth={1.8} />,
   },
@@ -130,12 +218,56 @@ const ZONES: ZoneMeta[] = [
     id: "audio-enhance",
     domain: "audio",
     theme: "audio",
-    eyebrow: "08 · AUDIO MASTER",
+    eyebrow: "04 · AUDIO MASTER",
     label: "压缩与响度",
     brief: "体积瘦身 · 响度统一",
     title: "压缩与响度标准化",
     subtitle: "按 EBU R128 标准统一音频响度，同时灵活压缩文件体积",
     icon: <Volume2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "video-compress",
+    domain: "audio",
+    theme: "audio",
+    eyebrow: "05 · VIDEO COMPRESS",
+    label: "视频压缩",
+    brief: "微信分享 · 1080p / 720p",
+    title: "视频压缩瘦身",
+    subtitle: "通过画质预设与目标分辨率大幅缩小视频体积，保持主流设备流畅播放",
+    icon: <Clapperboard size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "video-trim",
+    domain: "audio",
+    theme: "audio",
+    eyebrow: "06 · VIDEO TRIM",
+    label: "视频精准裁剪",
+    brief: "时间轴精裁 · 无损快剪",
+    title: "视频精准裁剪",
+    subtitle: "音画同步波形时间轴直观拖拽起止点，支持无损关键帧快剪与帧级精准剪辑",
+    icon: <Scissors size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "video-convert",
+    domain: "audio",
+    theme: "audio",
+    eyebrow: "07 · VIDEO FORMAT",
+    label: "视频格式互转",
+    brief: "MP4 / MOV / MKV · 静音",
+    title: "视频格式互转",
+    subtitle: "主流视频封装与编码互转，支持一键去除音轨导出静音视频",
+    icon: <ArrowLeftRight size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "video-gif",
+    domain: "audio",
+    theme: "audio",
+    eyebrow: "08 · VIDEO TO GIF",
+    label: "视频转 GIF",
+    brief: "双通道调色板高清动图",
+    title: "视频转高清 GIF",
+    subtitle: "截取精彩片段并自由设定帧率与宽度，生成高画质小体积循环动图",
+    icon: <Sparkles size={16} strokeWidth={1.8} />,
   },
 ];
 
@@ -170,6 +302,8 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, [mobileNavOpen, setMobileNavOpen]);
 
+  const isWorkflowCanvas =
+    domain === "workflow" && activeZone !== "settings";
   const domainZones = ZONES.filter((z) => z.domain === domain);
   const currentMeta =
     activeZone === "settings"
@@ -179,7 +313,14 @@ export default function App() {
           title: "偏好与引擎设置",
           subtitle: "本地依赖自检、默认输出目录与服务地址配置",
         }
-      : ZONES.find((z) => z.id === activeZone) || domainZones[0];
+      : isWorkflowCanvas
+        ? {
+            theme: "workflow" as const,
+            eyebrow: "09 · WORKFLOW ATELIER",
+            title: "工作流工作室",
+            subtitle: "自由编排文档与音频处理节点，保存你的常用流水线",
+          }
+        : ZONES.find((z) => z.id === activeZone) || domainZones[0];
 
   const ffmpegOk = Boolean(health?.dependencies.ffmpeg.available);
   const loOk = Boolean(health?.dependencies.libreoffice.available);
@@ -240,7 +381,11 @@ export default function App() {
             className="mb-2.5 px-3 text-[11px] font-medium tracking-[0.08em]"
             style={{ color: "var(--ink-muted)" }}
           >
-            {domain === "docs" ? "文档专区" : "音频专区"}
+            {domain === "docs"
+              ? "文档专区"
+              : domain === "image"
+                ? "图片专区"
+                : "音视频专区"}
           </div>
 
           <nav key={domain} className="space-y-1.5">
@@ -359,9 +504,35 @@ export default function App() {
     </div>
   );
 
+  if (isWorkflowCanvas) {
+    return (
+      <>
+        <Suspense
+          fallback={
+            <div
+              className="wf-mac flex h-screen w-screen items-center justify-center"
+              style={{
+                background: "var(--wf-canvas-bg)",
+                color: "var(--wf-text-muted)",
+              }}
+            >
+              <div className="flex items-center gap-2.5 text-[13px] font-medium">
+                <span className="h-2 w-2 animate-pulse rounded-full bg-[#007AFF]" />
+                <span>正在载入工作流工作室…</span>
+              </div>
+            </div>
+          }
+        >
+          <WorkflowZone />
+        </Suspense>
+        <SpotlightSearch />
+      </>
+    );
+  }
+
   return (
     <div data-zone-theme={currentMeta.theme} className="flex h-screen overflow-hidden">
-      {/* Desktop Persistent Sidebar (lg and above) */}
+      {/* Desktop Persistent Sidebar */}
       <aside className="glass-sidebar hidden w-[252px] shrink-0 lg:block">
         {renderSidebarBody(false)}
       </aside>
@@ -388,7 +559,7 @@ export default function App() {
 
       {/* Main Architectural Workspace */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
-        {/* Top Bar: Mobile Drawer Trigger + Centered Domain Switcher + Distinct Right Utilities */}
+        {/* Top Bar: Mobile Drawer Trigger + Centered Domain Switcher + Right Utilities */}
         <header className="sticky top-0 z-20 flex items-center justify-between gap-2 px-4 pt-4 pb-3 sm:px-8 sm:pt-6 sm:pb-4 lg:px-10">
           {/* Left slot: Drawer menu button on <lg, balanced spacer on lg+ */}
           <div className="flex shrink-0 items-center gap-2 lg:w-[240px]">
@@ -504,13 +675,34 @@ export default function App() {
           </div>
 
           <div key={activeZone} className="animate-stage-morph flex-1">
-            {activeZone.startsWith("doc-") && (
-              <DocZone zone={activeZone as DocZoneId} />
-            )}
-            {activeZone.startsWith("audio-") && (
-              <AudioZone zone={activeZone as AudioZoneId} />
-            )}
-            {activeZone === "settings" && <Settings />}
+            <Suspense
+              fallback={
+                <div
+                  className="flex min-h-[260px] items-center justify-center rounded-[26px] border text-[13px]"
+                  style={{
+                    background: "var(--glass-surface)",
+                    borderColor: "var(--hairline)",
+                    color: "var(--ink-muted)",
+                  }}
+                >
+                  正在加载工作室模块…
+                </div>
+              }
+            >
+              {activeZone.startsWith("doc-") && (
+                <DocZone zone={activeZone as DocZoneId} />
+              )}
+              {activeZone.startsWith("img-") && (
+                <ImageZone zone={activeZone as ImageZoneId} />
+              )}
+              {activeZone.startsWith("audio-") && (
+                <AudioZone zone={activeZone as AudioZoneId} />
+              )}
+              {activeZone.startsWith("video-") && (
+                <VideoZone zone={activeZone as VideoZoneId} />
+              )}
+              {activeZone === "settings" && <Settings />}
+            </Suspense>
           </div>
         </div>
       </main>

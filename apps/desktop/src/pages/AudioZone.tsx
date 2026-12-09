@@ -51,7 +51,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const [bitrate, setBitrate] = useState("192k");
   const [sampleRate, setSampleRate] = useState<string>("");
   const [startTime, setStartTime] = useState("00:00:00");
-  const [endTime, setEndTime] = useState("00:00:30");
+  const [endTime, setEndTime] = useState("");
   const [normalizeLoudness, setNormalizeLoudness] = useState(true);
   const [targetLufs, setTargetLufs] = useState(-16);
   const [outputName, setOutputName] = useState("merged_audio");
@@ -136,6 +136,12 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const isTrim = zone === "audio-edit" && editMode === "trim";
   const isConcat = zone === "audio-edit" && editMode === "concat";
 
+  useEffect(() => {
+    if (!isTrim || files.length === 0) return;
+    setStartTime("00:00:00");
+    setEndTime("");
+  }, [files, isTrim]);
+
   const label = isExtract
     ? "点击或拖入视频文件"
     : zone === "audio-transcode"
@@ -148,9 +154,11 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
 
   const hint = isExtract
     ? "支持批量剥离视频音轨，点击视频可预览画面与进度"
-    : isConcat
-      ? "支持拖拽调整拼接顺序，自动统一采样率与声道"
-      : "点击音频文件即可行内试听并自由拖拽进度条";
+    : isTrim
+      ? "导入音频后自动展开播放器，可边听边点击「设为起点」「设为终点」标记裁剪区间"
+      : isConcat
+        ? "支持拖拽调整拼接顺序，自动统一采样率与声道"
+        : "点击音频文件即可行内试听并自由拖拽进度条";
 
   const ctaLabel = isExtract
     ? `提取音频 (${files.length})`
@@ -201,6 +209,17 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
             }
             files={files}
             onFilesChange={setFiles}
+            autoExpandAudio={isTrim}
+            trimControl={
+              isTrim
+                ? {
+                    startTime,
+                    endTime,
+                    onSetStart: setStartTime,
+                    onSetEnd: setEndTime,
+                  }
+                : undefined
+            }
           />
         </div>
 
@@ -252,7 +271,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                       type="text"
                       value={startTime}
                       onChange={(e) => setStartTime(e.target.value)}
-                      className="mac-input tabular-nums w-26 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                      className="mac-input tabular-nums w-30 rounded-full px-3.5 py-1.5 text-[12.5px]"
                     />
                   </label>
                   <label className="inline-flex items-center gap-2 text-[13px]">
@@ -262,7 +281,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                       value={endTime}
                       onChange={(e) => setEndTime(e.target.value)}
                       placeholder="至结尾"
-                      className="mac-input tabular-nums w-26 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                      className="mac-input tabular-nums w-30 rounded-full px-3.5 py-1.5 text-[12.5px]"
                     />
                   </label>
                 </>

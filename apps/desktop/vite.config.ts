@@ -5,6 +5,30 @@ import { defineConfig } from "vite";
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   clearScreen: false,
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return;
+          if (id.includes("@xyflow") || id.includes("d3-")) {
+            return "vendor-xyflow";
+          }
+          if (
+            id.includes("react-dom") ||
+            id.includes("/react/") ||
+            id.includes("\\react\\") ||
+            id.includes("scheduler") ||
+            id.includes("zustand")
+          ) {
+            return "vendor-react";
+          }
+          if (id.includes("lucide-react")) {
+            return "vendor-icons";
+          }
+        },
+      },
+    },
+  },
   server: {
     port: 1420,
     strictPort: true,

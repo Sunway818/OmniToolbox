@@ -1,12 +1,16 @@
-import React, { useEffect, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import React, { useEffect, useRef, useState } from "react";
+import { ArrowRight, ImagePlus, Loader2 } from "lucide-react";
 import {
   batchConvertDocs,
   compressPdfs,
+  decryptPdf,
+  encryptPdf,
   imagesToPdf,
   mergePdfs,
   organizePdf,
   UploadedFile,
+  uploadFiles,
+  watermarkPdf,
 } from "../api/client";
 import { FileDropzone } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
@@ -22,6 +26,8 @@ type ActionId =
   | "pdf-merge"
   | "pdf-split"
   | "pdf-compress"
+  | "pdf-watermark"
+  | "pdf-security"
   | "word-to-pdf"
   | "pdf-to-word"
   | "ppt-to-pdf"
@@ -34,6 +40,8 @@ const ZONE_ACTIONS: Record<DocZoneId, SegmentOption<ActionId>[]> = {
     { id: "pdf-merge", label: "合并 PDF" },
     { id: "pdf-split", label: "拆分 · 删除 · 旋转" },
     { id: "pdf-compress", label: "体积压缩" },
+    { id: "pdf-watermark", label: "添加水印" },
+    { id: "pdf-security", label: "加密与解密" },
   ],
   "doc-word": [
     { id: "word-to-pdf", label: "Word → PDF" },
@@ -74,6 +82,43 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
   const [imgFormat, setImgFormat] = useState<"png" | "jpg">("png");
   const [dpi, setDpi] = useState<number>(200);
   const [longImage, setLongImage] = useState<boolean>(false);
+
+  // PDF Watermark params
+  const [wmMode, setWmMode] = useState<"text" | "image">("text");
+  const [wmText, setWmText] = useState("机密文档 · 仅供内部使用");
+  const [wmPosition, setWmPosition] = useState<
+    "tile" | "center" | "top_left" | "top_right" | "bottom_left" | "bottom_right"
+  >("tile");
+  const [wmOpacity, setWmOpacity] = useState(0.22);
+  const [wmFontSize, setWmFontSize] = useState(28);
+  const [wmAngle, setWmAngle] = useState(-35);
+  const [wmColor, setWmColor] = useState("#1D1D1F");
+  const [wmPagesScope, setWmPagesScope] = useState<"all" | "first">("all");
+  const [wmLogoFile, setWmLogoFile] = useState<UploadedFile | null>(null);
+  const [wmLogoUploading, setWmLogoUploading] = useState(false);
+  const wmLogoInputRef = useRef<HTMLInputElement>(null);
+
+  // PDF Encrypt / Decrypt params
+  const [secMode, setSecMode] = useState<"encrypt" | "decrypt">("encrypt");
+  const [userPassword, setUserPassword] = useState("");
+  const [ownerPassword, setOwnerPassword] = useState("");
+  const [allowPrint, setAllowPrint] = useState(true);
+  const [allowCopy, setAllowCopy] = useState(true);
+  const [decryptPassword, setDecryptPassword] = useState("");
+
+  const handleUploadWmLogo = async (raw: FileList | null) => {
+    if (!raw || raw.length === 0) return;
+    setWmLogoUploading(true);
+    setErrMsg(null);
+    try {
+      const uploaded = await uploadFiles([raw[0]]);
+      if (uploaded[0]) setWmLogoFile(uploaded[0]);
+    } catch (err) {
+      setErrMsg(err instanceof Error ? err.message : "上传 Logo 图片失败");
+    } finally {
+      setWmLogoUploading(false);
+    }
+  };
 
   // Sync zone changes & Spotlight direct-jump sub-actions
   useEffect(() => {
@@ -120,6 +165,44 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
         });
       } else if (action === "pdf-compress") {
         tasks = await compressPdfs({ file_ids: fileIds, level: compressLevel });
+      } else if (action === "pdf-watermark") {
+        if (wmMode === "image" && !wmLogoFile) {
+          setErrMsg("请先上传水印 Logo 图片");
+          setBusy(false);
+          return;
+        }
+        tasks = await watermarkPdf({
+          file_ids: fileIds,
+          mode: wmMode,
+          text: wmText,
+          watermark_file_id: wmLogoFile?.file_id ?? null,
+          position: wmPosition,
+          opacity: wmOpacity,
+          font_size: wmFontSize,
+          angle: wmAngle,
+          color: wmColor,
+          pages_scope: wmPagesScope,
+        });
+      } else if (action === "pdf-security") {
+        if (secMode === "encrypt") {
+          if (!userPassword.trim() && !ownerPassword.trim()) {
+            setErrMsg("请至少输入打开密码或权限管理密码");
+            setBusy(false);
+            return;
+          }
+          tasks = await encryptPdf({
+            file_ids: fileIds,
+            user_password: userPassword,
+            owner_password: ownerPassword,
+            allow_print: allowPrint,
+            allow_copy: allowCopy,
+          });
+        } else {
+          tasks = await decryptPdf({
+            file_ids: fileIds,
+            password: decryptPassword,
+          });
+        }
       } else if (action === "word-to-pdf" || action === "ppt-to-pdf") {
         tasks = await batchConvertDocs({ file_ids: fileIds, target_format: "pdf" });
       } else if (action === "pdf-to-word") {
@@ -186,6 +269,39 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       hint: "智能重采样内嵌图片并优化结构，支持多文件批量压缩",
       tags: ["PDF"],
       cta: `开始压缩 (${files.length})`,
+    },
+    "pdf-watermark": {
+      accept: ".pdf",
+      extensions: ["pdf"],
+      multiple: true,
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label: "点击或拖入需要添加水印的 PDF 文档",
+      hint: "支持中文斜向平铺文字水印与自定义 Logo 图片水印，保留正文可选中",
+      tags: ["PDF"],
+      cta: `添加水印 (${files.length})`,
+    },
+    "pdf-security": {
+      accept: ".pdf",
+      extensions: ["pdf"],
+      multiple: true,
+      reorderable: false,
+      maxFiles: 20,
+      maxFileSizeMB: 200,
+      label:
+        secMode === "encrypt"
+          ? "点击或拖入需要加密保护的 PDF 文档"
+          : "点击或拖入需要移除密码的 PDF 文档",
+      hint:
+        secMode === "encrypt"
+          ? "采用 AES-256 强加密，可设置阅读密码并限制打印与复制文字"
+          : "输入已知密码一键移除 PDF 打开密码，导出无密码文档",
+      tags: ["PDF"],
+      cta:
+        secMode === "encrypt"
+          ? `加密保护 (${files.length})`
+          : `移除密码 (${files.length})`,
     },
     "word-to-pdf": {
       accept: ".doc,.docx",
@@ -376,6 +492,195 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                     { value: "high", label: "强力 · 极致瘦身" },
                   ]}
                 />
+              )}
+
+              {action === "pdf-watermark" && (
+                <>
+                  <MacSelect
+                    label="类型"
+                    value={wmMode}
+                    onChange={(v) => setWmMode(v as "text" | "image")}
+                    options={[
+                      { value: "text", label: "文字水印" },
+                      { value: "image", label: "Logo 图片" },
+                    ]}
+                  />
+                  {wmMode === "text" ? (
+                    <>
+                      <label className="inline-flex items-center gap-2 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>文字</span>
+                        <input
+                          type="text"
+                          value={wmText}
+                          onChange={(e) => setWmText(e.target.value)}
+                          className="mac-input w-56 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>字号</span>
+                        <input
+                          type="number"
+                          min={12}
+                          max={120}
+                          value={wmFontSize}
+                          onChange={(e) => setWmFontSize(Number(e.target.value))}
+                          className="mac-input tabular-nums w-20 rounded-full px-3 py-1.5 text-[12.5px]"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>颜色</span>
+                        <input
+                          type="color"
+                          value={wmColor}
+                          onChange={(e) => setWmColor(e.target.value)}
+                          className="h-7 w-7 cursor-pointer rounded-full border-0 bg-transparent"
+                        />
+                      </label>
+                    </>
+                  ) : (
+                    <div className="inline-flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={wmLogoUploading}
+                        onClick={() => wmLogoInputRef.current?.click()}
+                        className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
+                      >
+                        {wmLogoUploading ? (
+                          <Loader2 size={13} className="animate-spin" />
+                        ) : (
+                          <ImagePlus size={13} />
+                        )}
+                        <span>{wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}</span>
+                      </button>
+                      <input
+                        ref={wmLogoInputRef}
+                        type="file"
+                        accept=".png,.jpg,.jpeg,.webp"
+                        className="hidden"
+                        onChange={(e) => {
+                          void handleUploadWmLogo(e.target.files);
+                          e.target.value = "";
+                        }}
+                      />
+                    </div>
+                  )}
+
+                  <MacSelect
+                    label="排布"
+                    value={wmPosition}
+                    onChange={(v) =>
+                      setWmPosition(
+                        v as
+                          | "tile"
+                          | "center"
+                          | "top_left"
+                          | "top_right"
+                          | "bottom_left"
+                          | "bottom_right",
+                      )
+                    }
+                    options={[
+                      { value: "tile", label: "满页斜向平铺" },
+                      { value: "center", label: "页面中央" },
+                      { value: "bottom_right", label: "右下角" },
+                      { value: "top_right", label: "右上角" },
+                      { value: "bottom_left", label: "左下角" },
+                      { value: "top_left", label: "左上角" },
+                    ]}
+                  />
+                  <MacSelect
+                    label="应用页面"
+                    value={wmPagesScope}
+                    onChange={(v) => setWmPagesScope(v as "all" | "first")}
+                    options={[
+                      { value: "all", label: "全部页面" },
+                      { value: "first", label: "仅首页" },
+                    ]}
+                  />
+                  <label className="inline-flex items-center gap-1.5 text-[13px]">
+                    <span style={{ color: "var(--ink-secondary)" }}>
+                      透明度 {Math.round(wmOpacity * 100)}%
+                    </span>
+                    <input
+                      type="range"
+                      min={10}
+                      max={100}
+                      value={Math.round(wmOpacity * 100)}
+                      onChange={(e) => setWmOpacity(Number(e.target.value) / 100)}
+                      className="w-20 accent-[#007AFF]"
+                    />
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 text-[13px]">
+                    <span style={{ color: "var(--ink-secondary)" }}>角度</span>
+                    <input
+                      type="number"
+                      min={-180}
+                      max={180}
+                      value={wmAngle}
+                      onChange={(e) => setWmAngle(Number(e.target.value))}
+                      className="mac-input tabular-nums w-20 rounded-full px-3 py-1.5 text-[12.5px]"
+                    />
+                  </label>
+                </>
+              )}
+
+              {action === "pdf-security" && (
+                <>
+                  <MacSelect
+                    label="模式"
+                    value={secMode}
+                    onChange={(v) => setSecMode(v as "encrypt" | "decrypt")}
+                    options={[
+                      { value: "encrypt", label: "AES-256 加密保护" },
+                      { value: "decrypt", label: "输入已知密码解密" },
+                    ]}
+                  />
+                  {secMode === "encrypt" ? (
+                    <>
+                      <label className="inline-flex items-center gap-2 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>打开密码</span>
+                        <input
+                          type="password"
+                          value={userPassword}
+                          onChange={(e) => setUserPassword(e.target.value)}
+                          placeholder="阅读时需输入"
+                          className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-2 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>权限密码</span>
+                        <input
+                          type="password"
+                          value={ownerPassword}
+                          onChange={(e) => setOwnerPassword(e.target.value)}
+                          placeholder="可选，默认同上"
+                          className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        />
+                      </label>
+                      <MacToggle
+                        checked={allowPrint}
+                        onChange={setAllowPrint}
+                        label="允许打印"
+                      />
+                      <MacToggle
+                        checked={allowCopy}
+                        onChange={setAllowCopy}
+                        label="允许复制文字"
+                      />
+                    </>
+                  ) : (
+                    <label className="inline-flex items-center gap-2 text-[13px]">
+                      <span style={{ color: "var(--ink-secondary)" }}>当前密码</span>
+                      <input
+                        type="password"
+                        value={decryptPassword}
+                        onChange={(e) => setDecryptPassword(e.target.value)}
+                        placeholder="输入已知打开密码"
+                        className="mac-input w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                      />
+                    </label>
+                  )}
+                </>
               )}
 
               {action === "pdf-to-ppt" && (

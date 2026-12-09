@@ -27,7 +27,20 @@ interface JobStatusPanelProps {
 }
 
 const AUDIO_OUTPUT_EXTS = new Set([".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"]);
-const PREVIEWABLE_OUTPUT_EXTS = new Set([".pdf", ".png", ".jpg", ".jpeg", ".webp"]);
+const PREVIEWABLE_OUTPUT_EXTS = new Set([
+  ".pdf",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".gif",
+  ".bmp",
+  ".ico",
+  ".mp4",
+  ".mov",
+  ".mkv",
+  ".webm",
+]);
 
 function fmtBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
