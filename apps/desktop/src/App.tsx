@@ -15,6 +15,7 @@ import {
   Moon,
   Presentation,
   RefreshCw,
+  ScanText,
   Scissors,
   Search,
   SlidersHorizontal,
@@ -180,6 +181,17 @@ const ZONES: ZoneMeta[] = [
     title: "图片合成 PDF",
     subtitle: "将多张图片按拖拽顺序无损合成为单份高清 PDF 文档",
     icon: <FileImage size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "img-ocr",
+    domain: "image",
+    theme: "images",
+    eyebrow: "06 · IMAGE OCR",
+    label: "图片识字 (OCR)",
+    brief: "离线提字 · 一键复制",
+    title: "图片离线识字 (OCR)",
+    subtitle: "纯本地中英文文字识别，支持微信截图粘贴与批量扫描照片，识别后直接复制或导出 TXT / Word / 双层 PDF",
+    icon: <ScanText size={16} strokeWidth={1.8} />,
   },
   // Audio + Video Studio Zones
   {

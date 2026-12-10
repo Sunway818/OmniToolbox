@@ -45,6 +45,13 @@ export const Settings: React.FC = () => {
       ok: Boolean(health?.dependencies.libreoffice.available),
       detail: health?.dependencies.libreoffice.path || "未检测到 soffice",
     },
+    {
+      name: "离线 OCR 引擎",
+      ok: Boolean(health?.dependencies.ocr?.available),
+      detail: health?.dependencies.ocr?.available
+        ? health.dependencies.ocr.version || "RapidOCR (ONNX) 就绪"
+        : "未检测到 RapidOCR ONNX",
+    },
   ];
 
   return (
@@ -79,7 +86,7 @@ export const Settings: React.FC = () => {
           </div>
         )}
 
-        <div className="grid gap-3.5 sm:grid-cols-3">
+        <div className="grid gap-3.5 sm:grid-cols-2">
           {deps.map((d) => (
             <div
               key={d.name}

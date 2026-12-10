@@ -34,6 +34,7 @@ export type ZoneId =
   | "img-resize"
   | "img-watermark"
   | "img-pdf"
+  | "img-ocr"
   | "audio-extract"
   | "audio-transcode"
   | "audio-edit"

@@ -19,7 +19,8 @@ OmniToolbox 是一款本地优先、macOS 桌面应用风格的跨媒体文件�
 | Workflow Studio V3–V5 | 默认**竖向（TB）**流向与自动排版、五区 macOS 视觉体系、确定性 `Fit to View`、8 态节点状态、IDE 底部控制台、真实多格式预览、可点击拖拽小地图、`TrimTimelineModal` | 已完成（已提交 `59a8076`） |
 | 四大工作室与 10 项新工具 | 顶栏升级为 **文档 / 图片 / 音视频 / 工作流** 四大工作室；新增图片工作室（5 专区）、视频处理（4 专区）、PDF 水印与 AES-256 加密解密；工作流 23 节点 + 4 竖向模板 | 已完成并端到端实测（已提交 `3aae86b` / `59a8076` / `0623ccc`） |
 | P0 · 工程收口与交付基线 | 前端 `React.lazy` + Vite `manualChunks` 路由级分包、消除 `pytest` 警告、分模块整理 Git 提交 | 已完成（已提交 `0623ccc` / `807cdc2`） |
-| **安全审查修复、体验打磨与全功能验收（最新）** | 本机可信桌面会话鉴权与配对预览（支持活跃滑动续期）、流式上传 413 限流、Office/WPS 禁宏与 PID 回收、图片像素预算/格式统一、PDF 密码原样语义与视频裁剪校验；工作流逐文件交付/批量取消/`runId` 隔离/防旧产物混入/DAG 共享校验/重启恢复/存档白名单去密；全工作室文件与子专区状态持久保存、连续拖拽与 `Ctrl+V` 粘贴、图片转 PDF 统一 A4 排版与同类格式适配；后端 **38/38** + 前端 **15/15** + 40 份实机产物 + 原生 Tauri 文件框验收 | **已完成并验收通过** |
+| 安全审查修复、体验打磨与全功能验收 | 本机可信桌面会话鉴权与配对预览（支持活跃滑动续期）、流式上传 413 限流、Office/WPS 禁宏与 PID 回收、图片像素预算/格式统一、PDF 密码原样语义与视频裁剪校验；工作流可靠性全闭环；全工作室状态持久化、连续拖拽粘贴与图片转 PDF 统一 A4 排版 | 已完成并验收（已提交 `b1558eb`–`dbb2af0`） |
+| **P1 · 离线 OCR 文字识别（最新）** | 基于 RapidOCR ONNX（PP-OCRv4 轻量化中英文模型，约 15 MB 复用既有 `onnxruntime`/`opencv-python-headless`）；新增 `POST /api/v1/ocr/extract`、图片工作室「图片识字 (OCR)」、PDF 专区「OCR 识别」、卡片内文字预览一键复制、QuickLook 纯文本预览、工作流第 24 个节点 `ocr_extract` 与第 5 套内置模板、设置页 OCR 自检；后端 **42/42** + 前端 **16/16** + 实机截屏零报错验收 | **已完成并验收通过** |
 
 ### Git 工作区现状
 - 最近代码提交：
@@ -49,10 +50,10 @@ OmniToolbox 是一款本地优先、macOS 桌面应用风格的跨媒体文件�
 # 4. 前端 TypeScript 类型检查 + 生产构建（零报错要求）
 pnpm --dir "D:\万能工具箱\apps\desktop" run build
 
-# 5. 前端回归测试（当前 15/15 通过）
+# 5. 前端回归测试（当前 16/16 通过）
 pnpm --dir "D:\万能工具箱\apps\desktop" run test
 
-# 6. 后端 Pytest 全套自动化测试（当前 38/38 通过）
+# 6. 后端 Pytest 全套自动化测试（当前 42/42 通过）
 & "D:\万能工具箱\services\engine\.venv\Scripts\python.exe" -m pytest "D:\万能工具箱\services\engine\tests" -v
 ```
 
@@ -131,6 +132,7 @@ D:\万能工具箱\
 - **任务队列**：`GET /tasks`、`GET /tasks/{id}`、`GET /tasks/{id}/events` (SSE)、`POST /tasks/{id}/cancel`、`POST /tasks/clear-finished`、`GET /tasks/{id}/download`、`GET /tasks/{id}/raw`、`GET /tasks/{id}/preview-info`、`GET /tasks/{id}/preview-page/{page}`
 - **文档与 PDF**：`POST /doc/batch-convert`、`POST /doc/images-to-pdf`、`POST /pdf/merge`、`POST /pdf/organize`、`POST /pdf/compress`、`POST /pdf/watermark`、`POST /pdf/encrypt`、`POST /pdf/decrypt`
 - **图片处理**：`POST /image/compress`、`POST /image/convert`、`POST /image/resize-rotate`、`POST /image/watermark`
+- **离线 OCR**：`POST /ocr/extract`（支持图片与扫描版 PDF，导出 `.txt` / `.docx` / 双层可搜索 `.pdf`）
 - **音频处理**：`POST /audio/extract`、`POST /audio/transcode`、`POST /audio/trim`、`POST /audio/concat`、`POST /audio/compress-normalize`
 - **视频处理**：`POST /video/compress`、`POST /video/trim`、`POST /video/convert`、`POST /video/to-gif`
 
@@ -221,10 +223,10 @@ D:\万能工具箱\
 - [x] 完成前端 `React.lazy` 工作室按需加载 + `Vite manualChunks` 分包 + `mediaTypes.ts` 解耦（入口 chunk 由 `838 kB` 降至 `45.4 kB`，文档首屏 JS 体积下降约 59%，`@xyflow/react` 仅进入工作流时加载，零 500 kB 警告）；补充 `index.html` SVG Favicon 消除浏览器 404，并通过生产预览四工作室实机截屏零报错验证。
 
 ### P1 · 下一轮高价值功能（此前需求访谈中明确排入下一轮）
-- [ ] **离线 OCR 文字识别与文档智能化**（需先与用户确认模型体量与方案，如 RapidOCR / PaddleOCR ONNX 轻量化按需下载）：
-  - 扫描版 PDF → 可搜索双层 PDF / 纯文本 / Word
-  - 图片文字提取（单张/批量）
-  - 对应封装为工作流节点（如 `ocr_pdf`、`ocr_image`）及「扫描件 OCR 归档」模板。
+- [x] **离线 OCR 文字识别与文档智能化**（RapidOCR ONNX PP-OCRv4 轻量化离线方案，设计稿见 `docs/superpowers/specs/2026-12-10-offline-ocr-design.md`）：
+  - 扫描版 PDF → 可搜索双层 PDF / 纯文本 / Word（支持智能跳过已有文字页与强制全页重识别）
+  - 图片文字提取（单张/批量，支持多图合并导出及卡片内一键复制全文）
+  - 对应封装为工作流第 24 个节点 `ocr_extract` 及「扫描件 OCR 转双层 PDF 压缩归档」模板。
 - [ ] **工作流工作室增强（P2 延展）**：
   - 大型工作流**视觉分组（Group Node）**：支持框选建组、组名与颜色标签、整组拖拽、折叠/展开且不改变执行语义。
   - 工作流 JSON **导入 / 导出分享**（导出剥离本机绝对路径与临时 `file_id`，导入时兼容校验）。

@@ -16,6 +16,7 @@ import {
   imagesToPdf,
   isTerminalTaskStatus,
   mergePdfs,
+  ocrExtract,
   organizePdf,
   registerLocalPaths,
   resizeRotateImages,
@@ -67,6 +68,7 @@ export interface WorkflowRunnerApi {
   getTask: typeof getTask;
   imagesToPdf: typeof imagesToPdf;
   mergePdfs: typeof mergePdfs;
+  ocrExtract: typeof ocrExtract;
   organizePdf: typeof organizePdf;
   registerLocalPaths: typeof registerLocalPaths;
   resizeRotateImages: typeof resizeRotateImages;
@@ -96,6 +98,7 @@ export const DEFAULT_WORKFLOW_API: WorkflowRunnerApi = {
   getTask,
   imagesToPdf,
   mergePdfs,
+  ocrExtract,
   organizePdf,
   registerLocalPaths,
   resizeRotateImages,
@@ -940,6 +943,25 @@ export async function executeSingleNode(
           }),
         );
       }
+      break;
+    }
+
+    case "ocr_extract": {
+      const fmt = String(params.outputFormat || "searchable_pdf") as
+        | "txt"
+        | "docx"
+        | "searchable_pdf";
+      const pdfMode = String(params.pdfMode || "auto") as "auto" | "force";
+      await submitBatchOrSingle(() =>
+        api.ocrExtract({
+          file_ids: fileIds,
+          output_format: fmt,
+          pdf_mode: pdfMode,
+          dpi: Number(params.dpi || 200),
+          merge_output: Boolean(params.mergeOutput ?? false) && fileIds.length > 1,
+          output_name: String(params.outputName || "ocr_result"),
+        }),
+      );
       break;
     }
 

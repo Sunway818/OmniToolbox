@@ -3,6 +3,7 @@
 export interface DependencyStatus {
   available: boolean;
   path?: string | null;
+  engine?: string | null;
   version?: string | null;
 }
 
@@ -16,6 +17,7 @@ export interface HealthStatus {
     ffmpeg: DependencyStatus;
     ffprobe: DependencyStatus;
     libreoffice: DependencyStatus;
+    ocr?: DependencyStatus;
   };
 }
 
@@ -253,6 +255,31 @@ export async function initializeDesktopAccess(): Promise<void> {
       download.click();
     });
   }, true);
+}
+
+async function requestText(path: string, signal?: AbortSignal): Promise<string> {
+  const base = getApiBase();
+  await ensureDesktopSession();
+  const headers = await buildAuthHeaders(base);
+  const res = await fetch(`${base}${path}`, {
+    method: "GET",
+    signal,
+    redirect: "error",
+    credentials: base === trustedEngineOrigin || base === "" ? "include" : "omit",
+    headers,
+  });
+  if (!res.ok) {
+    throw new ApiHttpError(res.status, `读取文本失败 (${res.status})`);
+  }
+  return res.text();
+}
+
+export async function fetchTaskRawText(taskId: string, signal?: AbortSignal): Promise<string> {
+  return requestText(`/api/v1/tasks/${taskId}/raw`, signal);
+}
+
+export async function fetchFileRawText(fileId: string, signal?: AbortSignal): Promise<string> {
+  return requestText(`/api/v1/files/${fileId}/raw`, signal);
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
@@ -570,6 +597,24 @@ export async function videoToGif(payload: {
   return data.tasks;
 }
 
+export type OcrOutputFormat = "txt" | "docx" | "searchable_pdf";
+export type OcrPdfMode = "auto" | "force";
+
+export async function ocrExtract(payload: {
+  file_ids: string[];
+  output_format?: OcrOutputFormat;
+  pdf_mode?: OcrPdfMode;
+  dpi?: number;
+  merge_output?: boolean;
+  output_name?: string;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/ocr/extract", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
 // Audio endpoints
 export async function extractAudio(payload: {
   file_ids: string[];
@@ -690,7 +735,7 @@ export function getTaskPreviewPageUrl(
 }
 
 export interface PreviewInfo {
-  kind: "document" | "image" | "audio" | "video";
+  kind: "document" | "image" | "audio" | "video" | "text";
   ext: string;
   name: string;
   page_count?: number;

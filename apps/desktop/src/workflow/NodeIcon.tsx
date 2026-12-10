@@ -12,6 +12,7 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  ScanText,
   Scissors,
   Sparkles,
   Split,
@@ -65,5 +66,7 @@ export const NodeIcon: React.FC<NodeIconProps> = ({ name, size = 14 }) => {
       return <FileOutput {...props} />;
     case "image":
       return <FileImage {...props} />;
+    case "scan-text":
+      return <ScanText {...props} />;
   }
 };

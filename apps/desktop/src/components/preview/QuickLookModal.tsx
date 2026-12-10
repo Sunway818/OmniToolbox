@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   BookOpen,
+  Check,
   ChevronLeft,
   ChevronRight,
+  Copy,
   Loader2,
   Lock,
   Pause,
@@ -16,8 +18,10 @@ import {
   ZoomOut,
 } from "lucide-react";
 import {
+  fetchFileRawText,
   fetchPreviewInfo,
   fetchTaskPreviewInfo,
+  fetchTaskRawText,
   getPreviewPageUrl,
   getRawFileUrl,
   getTaskPreviewPageUrl,
@@ -59,6 +63,8 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
   const [page, setPage] = useState(1);
   const [pageLoading, setPageLoading] = useState(false);
   const [zoom, setZoom] = useState(100);
+  const [textContent, setTextContent] = useState<string>("");
+  const [copiedText, setCopiedText] = useState(false);
 
   const scrollViewportRef = useRef<HTMLDivElement>(null);
   const pageNodeRefs = useRef<Record<number, HTMLDivElement | null>>({});
@@ -104,8 +110,11 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
   useEffect(() => {
     if (!file && !task) return;
     let active = true;
+    const textAbort = new AbortController();
     setError(null);
     setInfo(null);
+    setTextContent("");
+    setCopiedText(false);
     setPage(1);
     setZoom(100);
     setPlaying(false);
@@ -125,7 +134,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       : fetchTaskPreviewInfo(task!.task_id);
 
     req
-      .then((res) => {
+      .then(async (res) => {
         if (!active) return;
         setInfo(res);
         // PPT defaults to slide-by-slide paged mode; PDF & Word default to continuous vertical scroll
@@ -135,10 +144,15 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
         setViewMode(defaultMode);
         if (res.kind === "document" && defaultMode === "paged") {
           setPageLoading(true);
+        } else if (res.kind === "text") {
+          const content = file
+            ? await fetchFileRawText(file.file_id, textAbort.signal)
+            : await fetchTaskRawText(task!.task_id, textAbort.signal);
+          if (active) setTextContent(content);
         }
       })
       .catch((err) => {
-        if (!active) return;
+        if (!active || textAbort.signal.aborted) return;
         setError(err instanceof Error ? err.message : "预览加载失败");
       })
       .finally(() => {
@@ -147,6 +161,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
     return () => {
       active = false;
+      textAbort.abort();
     };
   }, [targetKey, file, task]);
 
@@ -360,6 +375,25 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               </div>
             )}
 
+            {info?.kind === "text" && textContent.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard
+                    .writeText(textContent)
+                    .then(() => {
+                      setCopiedText(true);
+                      window.setTimeout(() => setCopiedText(false), 2000);
+                    })
+                    .catch(() => {});
+                }}
+                className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
+              >
+                {copiedText ? <Check size={13} /> : <Copy size={13} />}
+                <span>{copiedText ? "已复制全文" : "复制全文"}</span>
+              </button>
+            )}
+
             {(info?.kind === "document" || info?.kind === "image") && (
               <div
                 className="flex items-center gap-0.5 rounded-full px-1.5 py-1"
@@ -567,6 +601,23 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 </button>
               )}
             </>
+          )}
+
+          {/* Plain Text Preview (OCR .txt results) */}
+          {!loading && !error && info?.kind === "text" && (
+            <div className="flex h-full w-full max-w-[820px] flex-col">
+              <pre
+                className="h-full w-full overflow-auto whitespace-pre-wrap break-words rounded-[20px] p-6 font-sans text-[14px] leading-7 select-text"
+                style={{
+                  background: "var(--glass-elevated)",
+                  color: "var(--ink-primary)",
+                  border: "1px solid var(--hairline)",
+                  boxShadow: "0 18px 46px -16px rgba(38, 29, 20, 0.16)",
+                }}
+              >
+                {textContent || "（文件内容为空）"}
+              </pre>
+            </div>
           )}
 
           {/* Image Preview */}

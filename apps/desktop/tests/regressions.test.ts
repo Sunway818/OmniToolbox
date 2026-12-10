@@ -24,7 +24,12 @@ import {
   isExtensionAllowed,
   normalizeDroppedFile,
 } from "../src/utils/fileDropHelpers";
-import { createWorkflowNode } from "../src/workflow/nodeRegistry";
+import {
+  createWorkflowNode,
+  getEffectiveOutputType,
+  isPortCompatible,
+  NODE_DEF_MAP,
+} from "../src/workflow/nodeRegistry";
 import type { SavedWorkflow, WorkflowEdge, WorkflowNode, WorkflowOutputArtifact } from "../src/workflow/types";
 import { validateWorkflow } from "../src/workflow/validation";
 import { evaluateWaveformBudget } from "../src/workflow/waveformBudget";
@@ -950,4 +955,71 @@ test("fileDropHelpers normalizes WeChat .jfif, extensionless MIME images, and Da
   });
   assert.equal(extracted.length, 1);
   assert.equal(extracted[0].name, "wx_drag.jpg");
+});
+
+// ---------------------------------------------------------------------------
+// 13. Offline OCR Workflow Node Port Derivation & Pipeline Execution
+// ---------------------------------------------------------------------------
+test("ocr_extract node derives effective output type and runs OCR -> PDF compress pipeline", async () => {
+  const ocrDef = NODE_DEF_MAP["ocr_extract"];
+  assert.ok(ocrDef, "ocr_extract node must be registered");
+  assert.equal(getEffectiveOutputType(ocrDef, { outputFormat: "searchable_pdf" }), "pdf");
+  assert.equal(getEffectiveOutputType(ocrDef, { outputFormat: "docx" }), "office");
+  assert.equal(getEffectiveOutputType(ocrDef, { outputFormat: "txt" }), "any");
+  assert.equal(isPortCompatible("pdf", NODE_DEF_MAP["pdf_compress"].inputType), true);
+
+  const nIn = createWorkflowNode("file_input", { x: 0, y: 0 }, {
+    id: "scan_in",
+    params: { mediaType: "pdf", uploadedFiles: [makeFile("scan_f1", "scan.pdf", ".pdf")] },
+  });
+  const nOcr = createWorkflowNode("ocr_extract", { x: 0, y: 120 }, {
+    id: "scan_ocr",
+    params: { outputFormat: "searchable_pdf", pdfMode: "auto", dpi: "200" },
+  });
+  const nOut = createWorkflowNode("file_output", { x: 0, y: 240 }, {
+    id: "scan_out",
+    params: { outputName: "可搜索归档", autoPreview: false },
+  });
+
+  let ocrPayloadSeen: Record<string, unknown> | null = null;
+  const api: WorkflowRunnerApi = {
+    ...DEFAULT_WORKFLOW_API,
+    ocrExtract: async (payload) => {
+      ocrPayloadSeen = payload as unknown as Record<string, unknown>;
+      return [
+        makeTask("t_ocr_1", "done", {
+          output_path: "D:/tmp/scan_searchable.pdf",
+          output_name: "scan_searchable.pdf",
+          meta: { ocr_text: "合同测试文本", ocr_char_count: 6 },
+        }),
+      ];
+    },
+    registerLocalPaths: async () => [makeFile("out_pdf_1", "scan_searchable.pdf", ".pdf")],
+  };
+
+  const artifacts: WorkflowOutputArtifact[] = [];
+  const res = await runWorkflowPipeline(
+    [nIn, nOcr, nOut],
+    [
+      { id: "e1", source: "scan_in", target: "scan_ocr" },
+      { id: "e2", source: "scan_ocr", target: "scan_out" },
+    ],
+    {
+      onNodeUpdate: () => {},
+      onLog: () => {},
+      onArtifact: (a) => artifacts.push(a),
+    },
+    new RunExecutionContext(99, api),
+    undefined,
+    undefined,
+    undefined,
+    { api },
+  );
+
+  assert.equal(res.status, "success");
+  assert.ok(ocrPayloadSeen);
+  assert.equal((ocrPayloadSeen as { output_format?: string }).output_format, "searchable_pdf");
+  const finalArt = artifacts.find((a) => a.isFinalOutput);
+  assert.ok(finalArt);
+  assert.equal(finalArt.downloadName, "可搜索归档.pdf");
 });

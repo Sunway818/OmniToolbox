@@ -3,6 +3,7 @@ import {
   AlertCircle,
   Check,
   Clock,
+  Copy,
   Download,
   Eye,
   FolderOpen,
@@ -12,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import {
+  fetchTaskRawText,
   getDownloadUrl,
   getTaskRawUrl,
   isTauriRuntime,
@@ -41,6 +43,7 @@ const PREVIEWABLE_OUTPUT_EXTS = new Set([
   ".mov",
   ".mkv",
   ".webm",
+  ".txt",
 ]);
 
 function fmtBytes(bytes: number): string {
@@ -66,6 +69,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
   const { tasks, cancelTaskById } = useAppStore();
   const [auditionTaskId, setAuditionTaskId] = useState<string | null>(null);
   const [previewTask, setPreviewTask] = useState<TaskRecord | null>(null);
+  const [copiedTaskId, setCopiedTaskId] = useState<string | null>(null);
 
   if (taskIds.length === 0) return null;
 
@@ -74,6 +78,29 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
     .filter((t): t is TaskRecord => Boolean(t));
 
   if (matched.length === 0) return null;
+
+  const copyOcrText = async (task: TaskRecord) => {
+    const preview = typeof task.meta?.ocr_text === "string" ? task.meta.ocr_text : "";
+    const truncated = Boolean(task.meta?.ocr_truncated);
+    let textToCopy = preview;
+    if (truncated && getExt(task.output_name) === ".txt") {
+      try {
+        textToCopy = await fetchTaskRawText(task.task_id);
+      } catch {
+        textToCopy = preview;
+      }
+    }
+    if (!textToCopy) return;
+    try {
+      await navigator.clipboard.writeText(textToCopy);
+      setCopiedTaskId(task.task_id);
+      window.setTimeout(() => {
+        setCopiedTaskId((curr) => (curr === task.task_id ? null : curr));
+      }, 2000);
+    } catch {
+      // ignore clipboard denial
+    }
+  };
 
   const openInFolder = async (task: TaskRecord) => {
     if (!task.output_path || !isTauriRuntime()) return;
@@ -364,6 +391,71 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
 
             {auditionOpen && (
               <InlineAudioPlayer src={getTaskRawUrl(t.task_id)} autoPlay />
+            )}
+
+            {t.status === "done" && typeof t.meta?.ocr_text === "string" && (
+              <div
+                className="px-4 py-3 sm:px-5"
+                style={{
+                  borderTop: "1px solid var(--hairline)",
+                  background: "var(--glass-well)",
+                }}
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="tabular-nums text-[11.5px] font-medium"
+                    style={{ color: "var(--ink-secondary)" }}
+                  >
+                    识别文字预览 · 共 {Number(t.meta.ocr_char_count ?? 0)} 字
+                    {typeof t.meta.ocr_page_count === "number" && t.meta.ocr_page_count > 1
+                      ? ` · ${t.meta.ocr_page_count} 页`
+                      : ""}
+                    {Boolean(t.meta.ocr_truncated) ? "（预览已截断，复制/下载可获取全文）" : ""}
+                  </span>
+                  {Number(t.meta.ocr_char_count ?? 0) > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void copyOcrText(t)}
+                      className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                    >
+                      {copiedTaskId === t.task_id ? (
+                        <>
+                          <Check size={12} />
+                          已复制全文
+                        </>
+                      ) : (
+                        <>
+                          <Copy size={12} />
+                          一键复制文字
+                        </>
+                      )}
+                    </button>
+                  )}
+                </div>
+                {Number(t.meta.ocr_char_count ?? 0) > 0 ? (
+                  <pre
+                    className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-[12px] p-3 font-sans text-[12.5px] leading-relaxed select-text"
+                    style={{
+                      background: "var(--glass-elevated)",
+                      color: "var(--ink-primary)",
+                      border: "1px solid var(--hairline)",
+                    }}
+                  >
+                    {t.meta.ocr_text}
+                  </pre>
+                ) : (
+                  <div
+                    className="rounded-[12px] px-3 py-2 text-[12px]"
+                    style={{
+                      background: "var(--glass-elevated)",
+                      color: "var(--ink-muted)",
+                      border: "1px solid var(--hairline)",
+                    }}
+                  >
+                    未在画面中识别到可读文字（可尝试提高清晰度或确认图片方向）。
+                  </div>
+                )}
+              </div>
             )}
           </div>
         );

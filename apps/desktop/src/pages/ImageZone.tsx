@@ -4,6 +4,8 @@ import {
   compressImages,
   convertImages,
   imagesToPdf,
+  ocrExtract,
+  OcrOutputFormat,
   PdfPageSizeMode,
   resizeRotateImages,
   UploadedFile,
@@ -25,7 +27,8 @@ export type ImageZoneId =
   | "img-convert"
   | "img-resize"
   | "img-watermark"
-  | "img-pdf";
+  | "img-pdf"
+  | "img-ocr";
 
 interface ImageZoneProps {
   zone: ImageZoneId;
@@ -34,6 +37,7 @@ interface ImageZoneProps {
 export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
   const bucket = `img:${zone}`;
   const enqueueTasks = useAppStore((s) => s.enqueueTasks);
+  const health = useAppStore((s) => s.health);
   const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
   const recentTaskIds = useAppStore(
     (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
@@ -143,6 +147,19 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
     (savedParams?.pdfPageSize as PdfPageSizeMode) || "a4",
   );
 
+  // Image OCR params
+  const [ocrFormat, setOcrFormat] = useState<OcrOutputFormat>(
+    (savedParams?.ocrFormat as OcrOutputFormat) || "txt",
+  );
+  const [ocrMerge, setOcrMerge] = useState<boolean>(
+    typeof savedParams?.ocrMerge === "boolean" ? savedParams.ocrMerge : false,
+  );
+  const [ocrOutputName, setOcrOutputName] = useState<string>(
+    typeof savedParams?.ocrOutputName === "string"
+      ? savedParams.ocrOutputName
+      : "ocr_result",
+  );
+
   // Save non-secret params back to session store so switching zones/studios preserves choices
   useEffect(() => {
     patchZoneParams(bucket, {
@@ -166,6 +183,9 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
       wmColor,
       outputName,
       pdfPageSize,
+      ocrFormat,
+      ocrMerge,
+      ocrOutputName,
     });
   }, [
     bucket,
@@ -190,6 +210,9 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
     wmColor,
     outputName,
     pdfPageSize,
+    ocrFormat,
+    ocrMerge,
+    ocrOutputName,
   ]);
 
   useEffect(() => {
@@ -258,6 +281,13 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
           angle: wmAngle,
           color: wmColor,
         });
+      } else if (zone === "img-ocr") {
+        tasks = await ocrExtract({
+          file_ids: fileIds,
+          output_format: ocrFormat,
+          merge_output: ocrMerge && fileIds.length > 1,
+          output_name: ocrOutputName,
+        });
       } else {
         tasks = await imagesToPdf({
           file_ids: fileIds,
@@ -305,10 +335,26 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
       cta: `合成 PDF (${files.length})`,
       reorderable: true,
     },
+    "img-ocr": {
+      label: "点击、拖入或按 Ctrl+V 粘贴截图/照片",
+      hint: "纯本地离线中英文文字识别，完成后可直接在卡片中一键复制全文或导出文档",
+      cta: `开始识字 (${files.length})`,
+      reorderable: true,
+    },
   }[zone];
+
+  const ocrMissing =
+    zone === "img-ocr" &&
+    health?.dependencies.ocr &&
+    !health.dependencies.ocr.available;
 
   return (
     <div className="space-y-5">
+      {ocrMissing && (
+        <div className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200">
+          未检测到离线 OCR 引擎（RapidOCR ONNX），请确认后端环境依赖已完整安装。
+        </div>
+      )}
       <GlassStage className="p-5 sm:p-8">
         <FileDropzone
           accept=".png,.jpg,.jpeg,.jfif,.webp,.bmp,.gif"
@@ -630,6 +676,39 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
                     />
                   </label>
+                </>
+              )}
+
+              {zone === "img-ocr" && (
+                <>
+                  <MacSelect
+                    label="导出格式"
+                    value={ocrFormat}
+                    onChange={(v) => setOcrFormat(v as OcrOutputFormat)}
+                    options={[
+                      { value: "txt", label: "纯文本 (.txt · 推荐)" },
+                      { value: "docx", label: "可编辑 Word (.docx)" },
+                      { value: "searchable_pdf", label: "双层可搜索 PDF (.pdf)" },
+                    ]}
+                  />
+                  {files.length > 1 && (
+                    <MacToggle
+                      checked={ocrMerge}
+                      onChange={setOcrMerge}
+                      label="多图合并为单份文档"
+                    />
+                  )}
+                  {files.length > 1 && ocrMerge && (
+                    <label className="inline-flex items-center gap-2 text-[13px]">
+                      <span style={{ color: "var(--ink-secondary)" }}>文件名</span>
+                      <input
+                        type="text"
+                        value={ocrOutputName}
+                        onChange={(e) => setOcrOutputName(e.target.value)}
+                        className="mac-input w-40 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                      />
+                    </label>
+                  )}
                 </>
               )}
             </div>

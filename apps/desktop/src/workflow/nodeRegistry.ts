@@ -85,6 +85,12 @@ export function getEffectiveOutputType(
     if (fmt === "png" || fmt === "jpg") return "image";
     return "office";
   }
+  if (def.kind === "ocr_extract") {
+    const fmt = String(params.outputFormat || "searchable_pdf");
+    if (fmt === "searchable_pdf") return "pdf";
+    if (fmt === "docx") return "office";
+    return "any";
+  }
   return def.outputType;
 }
 
@@ -757,6 +763,87 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         : `AES-256 加密${p.allowCopy ? "" : " · 禁复制"}`,
     summarizeKv: (p) => [
       { label: "模式", value: p.mode === "decrypt" ? "解密" : "AES-256 加密" },
+    ],
+  },
+  {
+    kind: "ocr_extract",
+    title: "离线 OCR 识字",
+    shortDesc: "扫描件/PDF/截图离线提字，输出双层 PDF、Word 或纯文本",
+    category: "doc",
+    iconName: "scan-text",
+    inputType: "any",
+    outputType: "pdf",
+    defaultParams: {
+      outputFormat: "searchable_pdf",
+      pdfMode: "auto",
+      dpi: "200",
+      mergeOutput: false,
+      outputName: "ocr_result",
+    },
+    fields: [
+      {
+        key: "outputFormat",
+        label: "导出格式",
+        type: "select",
+        options: [
+          { value: "searchable_pdf", label: "双层可搜索 PDF (.pdf)" },
+          { value: "txt", label: "纯文本 (.txt)" },
+          { value: "docx", label: "可编辑 Word (.docx)" },
+        ],
+      },
+      {
+        key: "pdfMode",
+        label: "PDF 识别策略",
+        type: "select",
+        options: [
+          { value: "auto", label: "智能跳过已有文字页" },
+          { value: "force", label: "强制全部页面重识别" },
+        ],
+      },
+      {
+        key: "dpi",
+        label: "渲染清晰度",
+        type: "select",
+        options: [
+          { value: "150", label: "150 DPI（较快）" },
+          { value: "200", label: "200 DPI（推荐）" },
+          { value: "260", label: "260 DPI（小字清晰）" },
+        ],
+      },
+      {
+        key: "mergeOutput",
+        label: "多文件合并输出",
+        type: "toggle",
+      },
+      {
+        key: "outputName",
+        label: "合并输出文件名",
+        type: "text",
+        placeholder: "ocr_result",
+      },
+    ],
+    summarizeInline: (p) => {
+      const fMap: Record<string, string> = {
+        searchable_pdf: "双层可搜索 PDF",
+        txt: "纯文本 TXT",
+        docx: "Word 文档",
+      };
+      return `OCR → ${fMap[String(p.outputFormat || "searchable_pdf")] || "双层 PDF"}`;
+    },
+    summarizeKv: (p) => [
+      {
+        label: "格式",
+        value:
+          p.outputFormat === "txt"
+            ? "TXT"
+            : p.outputFormat === "docx"
+              ? "DOCX"
+              : "双层 PDF",
+      },
+      {
+        label: "策略",
+        value: p.pdfMode === "force" ? "强制全页" : "智能识别",
+      },
     ],
   },
 
@@ -1457,6 +1544,38 @@ export const BUILTIN_WORKFLOWS: SavedWorkflow[] = [
       { id: "ime3", source: "im_wm", target: "im_pdf" },
       { id: "ime4", source: "im_pdf", target: "im_enc" },
       { id: "ime5", source: "im_enc", target: "im_out" },
+    ],
+  ),
+  buildTemplate(
+    "tpl_scan_ocr_archive",
+    "扫描件 OCR 转双层 PDF 压缩归档",
+    "对扫描版 PDF 或拍照文档离线识别文字、生成双层可搜索 PDF、均衡压缩后归档导出",
+    [
+      createWorkflowNode("file_input", { x: 0, y: 0 }, {
+        id: "ocr_in",
+        label: "扫描件导入",
+        params: { mediaType: "pdf", sampleFiles: "" },
+      }),
+      createWorkflowNode("ocr_extract", { x: 0, y: 0 }, {
+        id: "ocr_run",
+        label: "离线 OCR 转双层 PDF",
+        params: { outputFormat: "searchable_pdf", pdfMode: "auto", dpi: "200" },
+      }),
+      createWorkflowNode("pdf_compress", { x: 0, y: 0 }, {
+        id: "ocr_comp",
+        label: "均衡压缩归档",
+        params: { level: "medium" },
+      }),
+      createWorkflowNode("file_output", { x: 0, y: 0 }, {
+        id: "ocr_out",
+        label: "导出可搜索成品",
+        params: { outputName: "可搜索归档文档", autoPreview: true },
+      }),
+    ],
+    [
+      { id: "oe1", source: "ocr_in", target: "ocr_run" },
+      { id: "oe2", source: "ocr_run", target: "ocr_comp" },
+      { id: "oe3", source: "ocr_comp", target: "ocr_out" },
     ],
   ),
 ];

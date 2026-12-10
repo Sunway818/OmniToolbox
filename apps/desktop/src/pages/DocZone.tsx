@@ -7,6 +7,9 @@ import {
   encryptPdf,
   imagesToPdf,
   mergePdfs,
+  ocrExtract,
+  OcrOutputFormat,
+  OcrPdfMode,
   organizePdf,
   PdfPageSizeMode,
   UploadedFile,
@@ -32,6 +35,7 @@ type ActionId =
   | "pdf-compress"
   | "pdf-watermark"
   | "pdf-security"
+  | "pdf-ocr"
   | "word-to-pdf"
   | "pdf-to-word"
   | "ppt-to-pdf"
@@ -46,6 +50,7 @@ const ZONE_ACTIONS: Record<DocZoneId, SegmentOption<ActionId>[]> = {
     { id: "pdf-compress", label: "体积压缩" },
     { id: "pdf-watermark", label: "添加水印" },
     { id: "pdf-security", label: "加密与解密" },
+    { id: "pdf-ocr", label: "OCR 识别" },
   ],
   "doc-word": [
     { id: "word-to-pdf", label: "Word → PDF" },
@@ -122,6 +127,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     typeof savedParams?.normalizeMergeA4 === "boolean"
       ? savedParams.normalizeMergeA4
       : false,
+  );
+  const [ocrFormat, setOcrFormat] = useState<OcrOutputFormat>(
+    (savedParams?.ocrFormat as OcrOutputFormat) || "searchable_pdf",
+  );
+  const [ocrPdfMode, setOcrPdfMode] = useState<OcrPdfMode>(
+    (savedParams?.ocrPdfMode as OcrPdfMode) || "auto",
   );
   const [orgMode, setOrgMode] = useState<"every_page" | "ranges" | "delete" | "rotate">(
     (savedParams?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
@@ -211,6 +222,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     setNormalizeMergeA4(
       typeof p?.normalizeMergeA4 === "boolean" ? p.normalizeMergeA4 : false,
     );
+    setOcrFormat((p?.ocrFormat as OcrOutputFormat) || "searchable_pdf");
+    setOcrPdfMode((p?.ocrPdfMode as OcrPdfMode) || "auto");
     setOrgMode(
       (p?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
         "every_page",
@@ -250,6 +263,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       outputName,
       pdfPageSize,
       normalizeMergeA4,
+      ocrFormat,
+      ocrPdfMode,
       orgMode,
       ranges,
       rotateAngle,
@@ -273,6 +288,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     outputName,
     pdfPageSize,
     normalizeMergeA4,
+    ocrFormat,
+    ocrPdfMode,
     orgMode,
     ranges,
     rotateAngle,
@@ -384,6 +401,13 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
             password: decryptPassword,
           });
         }
+      } else if (action === "pdf-ocr") {
+        tasks = await ocrExtract({
+          file_ids: fileIds,
+          output_format: ocrFormat,
+          pdf_mode: ocrPdfMode,
+          dpi: 200,
+        });
       } else if (action === "word-to-pdf" || action === "ppt-to-pdf") {
         tasks = await batchConvertDocs({ file_ids: fileIds, target_format: "pdf" });
       } else if (action === "pdf-to-word") {
@@ -487,6 +511,18 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
         secMode === "encrypt"
           ? `加密保护 (${files.length})`
           : `移除密码 (${files.length})`,
+    },
+    "pdf-ocr": {
+      accept: ".pdf",
+      extensions: ["pdf"],
+      multiple: true,
+      reorderable: false,
+      maxFiles: 10,
+      maxFileSizeMB: 200,
+      label: "点击或拖入扫描版 PDF 文档",
+      hint: "纯本地离线 OCR，支持转双层可搜索 PDF（保留原画面）或提取纯文本 / Word，支持卡片内一键复制",
+      tags: ["PDF", "OCR"],
+      cta: `开始 OCR 识别 (${files.length})`,
     },
     "word-to-pdf": {
       accept: ".doc,.docx",
@@ -887,6 +923,30 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       />
                     </label>
                   )}
+                </>
+              )}
+
+              {action === "pdf-ocr" && (
+                <>
+                  <MacSelect
+                    label="导出格式"
+                    value={ocrFormat}
+                    onChange={(v) => setOcrFormat(v as OcrOutputFormat)}
+                    options={[
+                      { value: "searchable_pdf", label: "双层可搜索 PDF (推荐)" },
+                      { value: "txt", label: "纯文本 (.txt)" },
+                      { value: "docx", label: "可编辑 Word (.docx)" },
+                    ]}
+                  />
+                  <MacSelect
+                    label="识别策略"
+                    value={ocrPdfMode}
+                    onChange={(v) => setOcrPdfMode(v as OcrPdfMode)}
+                    options={[
+                      { value: "auto", label: "智能识别（跳过已有文字页）" },
+                      { value: "force", label: "强制全部页面重新识别" },
+                    ]}
+                  />
                 </>
               )}
 

@@ -152,6 +152,7 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
   const isPdf = ext === ".pdf";
   const isEncryptedPdf = isPdf && Boolean(file.meta.encrypted || file.meta.needs_password);
   const isDoc = DOC_EXTS.has(ext);
+  const isText = ext === ".txt";
   const resolvedName = downloadName || file.name;
 
   const imgW = file.meta.width;
@@ -212,7 +213,7 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
           )}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
-          {((isDoc && !isEncryptedPdf) || isImage || isVideo) && (
+          {((isDoc && !isEncryptedPdf) || isText || isImage || isVideo) && (
             <button
               type="button"
               onClick={() => onQuickLook(file)}
@@ -1187,6 +1188,13 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                     if (rMode === "exact" && field.key === "percent") {
                       return null;
                     }
+                  }
+                  if (
+                    node.data.kind === "ocr_extract" &&
+                    !Boolean(params.mergeOutput) &&
+                    field.key === "outputName"
+                  ) {
+                    return null;
                   }
 
                   if (field.type === "select" && field.options) {

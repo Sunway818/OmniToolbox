@@ -136,7 +136,8 @@ export interface NodeDefinition {
     | "stamp"
     | "lock"
     | "file-output"
-    | "image";
+    | "image"
+    | "scan-text";
   inputType: PortMediaType | null;
   outputType: PortMediaType | null;
   multiInput?: boolean;
