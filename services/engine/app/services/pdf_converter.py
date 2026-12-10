@@ -19,18 +19,29 @@ from pypdf.errors import PdfReadError
 
 from app.core.pdf_input import DocumentInputError, open_pdf, raster_size, render_pdf_page
 from app.core.task_queue import TaskCancelledError, TaskQueue, TaskRecord
-from app.services.image_processor import build_watermark_overlay
+from app.services.image_processor import (
+    _flatten_alpha,
+    _open_image,
+    build_watermark_overlay,
+)
 
 
 def _read_pdf(path: Path) -> PdfReader:
+    # Pre-verify with PyMuPDF so AES-256 encrypted PDFs report a clean error even without cryptography
+    with open_pdf(path):
+        pass
     try:
         reader = PdfReader(path)
         if reader.is_encrypted and not reader.decrypt(""):
             raise DocumentInputError("PDF 受密码保护，请解密后重试")
         if not reader.pages:
             raise DocumentInputError("PDF 不包含任何页面")
+    except DocumentInputError:
+        raise
     except PdfReadError as exc:
         raise DocumentInputError("无法读取 PDF，文件可能已损坏或格式不正确") from exc
+    except Exception as exc:  # noqa: BLE001
+        raise DocumentInputError("PDF 受密码保护或加密算法不兼容，请先解密后重试") from exc
     return reader
 
 
@@ -118,23 +129,36 @@ def convert_pdf_to_pptx(
         total = len(pdf)
 
         first_rect = pdf[0].rect
+        # Clamp extreme source dimensions proportionally so slides stay within PowerPoint limits
+        max_slide_pt = 1440.0
+        base_scale = (
+            min(1.0, max_slide_pt / max(first_rect.width, first_rect.height))
+            if max(first_rect.width, first_rect.height) > 0
+            else 1.0
+        )
         # 1 PDF point = 12700 EMU
-        prs.slide_width = Emu(int(first_rect.width * 12700))
-        prs.slide_height = Emu(int(first_rect.height * 12700))
+        prs.slide_width = Emu(max(12700, int(round(first_rect.width * base_scale * 12700))))
+        prs.slide_height = Emu(max(12700, int(round(first_rect.height * base_scale * 12700))))
 
         for idx, page in enumerate(pdf):
             queue.check_cancelled(task)
             slide = prs.slides.add_slide(blank_layout)
 
             if mode == "editable":
-                # Reconstruct text blocks and embedded images as editable shapes
+                # Reconstruct text blocks and embedded images scaled & centered cleanly onto the slide
+                page_w_emu = max(1.0, page.rect.width * 12700.0)
+                page_h_emu = max(1.0, page.rect.height * 12700.0)
+                fit_scale = min(prs.slide_width / page_w_emu, prs.slide_height / page_h_emu)
+                off_x = (prs.slide_width - page_w_emu * fit_scale) / 2.0
+                off_y = (prs.slide_height - page_h_emu * fit_scale) / 2.0
+
                 page_dict = page.get_text("dict")
                 for block in page_dict.get("blocks", []):
                     bbox = block.get("bbox", (0, 0, 0, 0))
-                    left = Emu(int(bbox[0] * 12700))
-                    top = Emu(int(bbox[1] * 12700))
-                    width = max(Emu(int((bbox[2] - bbox[0]) * 12700)), Emu(12700))
-                    height = max(Emu(int((bbox[3] - bbox[1]) * 12700)), Emu(12700))
+                    left = Emu(int(round(off_x + bbox[0] * 12700.0 * fit_scale)))
+                    top = Emu(int(round(off_y + bbox[1] * 12700.0 * fit_scale)))
+                    width = max(Emu(int(round((bbox[2] - bbox[0]) * 12700.0 * fit_scale))), Emu(12700))
+                    height = max(Emu(int(round((bbox[3] - bbox[1]) * 12700.0 * fit_scale))), Emu(12700))
 
                     if block.get("type") == 0:  # text block
                         tx_box = slide.shapes.add_textbox(left, top, width, height)
@@ -147,7 +171,7 @@ def convert_pdf_to_pptx(
                             spans = line.get("spans", [])
                             p.text = "".join(s.get("text", "") for s in spans)
                             if spans:
-                                size = max(6.0, min(72.0, float(spans[0].get("size", 12.0))))
+                                size = max(6.0, min(72.0, float(spans[0].get("size", 12.0)) * fit_scale))
                                 p.font.size = Pt(size)
                     elif block.get("type") == 1 and block.get("image"):  # image block
                         img_stream = io.BytesIO(block["image"])
@@ -255,15 +279,38 @@ def convert_pdf_to_images(
     return output_path
 
 
+A4_WIDTH_PT = 595.28
+A4_HEIGHT_PT = 841.89
+A4_MARGIN_PT = 24.0
+MAX_PDF_PAGE_PT = 14400.0
+
+
+def _encode_image_for_pdf(rgb: Image.Image, src_suffix: str) -> bytes:
+    """Encode RGB image cleanly for PDF embedding (preserve exact colors for small/lossless inputs)."""
+    buf = io.BytesIO()
+    is_large_jpeg = (
+        src_suffix.lower() in {".jpg", ".jpeg", ".jfif"}
+        and (rgb.width * rgb.height) > 1_000_000
+    )
+    if is_large_jpeg:
+        rgb.save(buf, format="JPEG", quality=94, subsampling=0, optimize=True)
+    else:
+        rgb.save(buf, format="PNG", optimize=True)
+    return buf.getvalue()
+
+
 def convert_images_to_pdf(
     queue: TaskQueue,
     task: TaskRecord,
     image_paths: List[Path],
     output_path: Path,
+    page_size: str = "a4",  # a4 | a4_auto | fit_width | original
 ) -> Path:
-    """Combine multiple images (PNG/JPG/WebP/BMP) into a single PDF."""
+    """Combine multiple images (PNG/JPG/JFIF/WebP/BMP) into a single well-proportioned PDF."""
     if not image_paths:
         raise ValueError("请至少选择 1 张图片")
+    if page_size not in {"a4", "a4_auto", "fit_width", "original"}:
+        raise ValueError(f"不支持的页面排版模式: {page_size}")
 
     queue.check_cancelled(task)
     total = len(image_paths)
@@ -271,18 +318,57 @@ def convert_images_to_pdf(
     with pymupdf.open() as combined:
         for idx, img_path in enumerate(image_paths):
             queue.check_cancelled(task)
-            with io.BytesIO() as encoded:
-                with Image.open(img_path) as image, image.convert("RGB") as rgb:
-                    rgb.save(encoded, "PDF", resolution=150.0)
-                with pymupdf.open(stream=encoded, filetype="pdf") as page:
-                    combined.insert_pdf(page)
+            im = _open_image(img_path)
+            try:
+                rgb = _flatten_alpha(im)
+                img_w, img_h = rgb.size
+                img_bytes = _encode_image_for_pdf(rgb, img_path.suffix)
+            finally:
+                im.close()
+
+            if page_size == "a4":
+                page_w, page_h = A4_WIDTH_PT, A4_HEIGHT_PT
+                target_rect = pymupdf.Rect(
+                    A4_MARGIN_PT,
+                    A4_MARGIN_PT,
+                    page_w - A4_MARGIN_PT,
+                    page_h - A4_MARGIN_PT,
+                )
+            elif page_size == "a4_auto":
+                if img_w > img_h:
+                    page_w, page_h = A4_HEIGHT_PT, A4_WIDTH_PT
+                else:
+                    page_w, page_h = A4_WIDTH_PT, A4_HEIGHT_PT
+                target_rect = pymupdf.Rect(
+                    A4_MARGIN_PT,
+                    A4_MARGIN_PT,
+                    page_w - A4_MARGIN_PT,
+                    page_h - A4_MARGIN_PT,
+                )
+            elif page_size == "fit_width":
+                page_w = A4_WIDTH_PT
+                raw_h = page_w * (img_h / max(1, img_w))
+                page_h = max(72.0, min(MAX_PDF_PAGE_PT, raw_h))
+                target_rect = pymupdf.Rect(0, 0, page_w, page_h)
+            else:
+                # original: preserve exact 150 DPI proportional dimensions (bounded by PDF spec max)
+                page_w = max(1.0, img_w * 72.0 / 150.0)
+                page_h = max(1.0, img_h * 72.0 / 150.0)
+                if max(page_w, page_h) > MAX_PDF_PAGE_PT:
+                    shrink = MAX_PDF_PAGE_PT / max(page_w, page_h)
+                    page_w *= shrink
+                    page_h *= shrink
+                target_rect = pymupdf.Rect(0, 0, page_w, page_h)
+
+            page = combined.new_page(width=page_w, height=page_h)
+            page.insert_image(target_rect, stream=img_bytes, keep_proportion=True)
             queue.update(
                 task.task_id,
                 progress=15.0 + 65.0 * (idx + 1) / total,
                 message=f"正在合并图片 {idx + 1}/{total}...",
             )
         queue.check_cancelled(task)
-        combined.save(str(output_path))
+        combined.save(str(output_path), garbage=3, deflate=True)
     return output_path
 
 
@@ -296,9 +382,41 @@ def merge_pdfs(
     task: TaskRecord,
     input_paths: List[Path],
     output_path: Path,
+    normalize_a4: bool = False,
 ) -> Path:
-    writer = PdfWriter()
+    output_path.parent.mkdir(parents=True, exist_ok=True)
     total = len(input_paths)
+
+    if normalize_a4:
+        with pymupdf.open() as combined:
+            for idx, path in enumerate(input_paths):
+                queue.check_cancelled(task)
+                with open_pdf(path) as src_doc:
+                    for p_idx in range(len(src_doc)):
+                        queue.check_cancelled(task)
+                        src_rect = src_doc[p_idx].rect
+                        is_landscape = src_rect.width > src_rect.height
+                        page_w, page_h = (
+                            (A4_HEIGHT_PT, A4_WIDTH_PT)
+                            if is_landscape
+                            else (A4_WIDTH_PT, A4_HEIGHT_PT)
+                        )
+                        out_page = combined.new_page(width=page_w, height=page_h)
+                        out_page.show_pdf_page(
+                            out_page.rect,
+                            src_doc,
+                            p_idx,
+                            keep_proportion=True,
+                        )
+                queue.update(
+                    task.task_id,
+                    progress=10.0 + 80.0 * (idx + 1) / total,
+                    message=f"正在统一排版并合并第 {idx + 1}/{total} 个文件...",
+                )
+            combined.save(str(output_path), garbage=3, deflate=True)
+        return output_path
+
+    writer = PdfWriter()
     for idx, path in enumerate(input_paths):
         queue.check_cancelled(task)
         reader = _read_pdf(path)
@@ -310,7 +428,6 @@ def merge_pdfs(
             progress=10.0 + 80.0 * (idx + 1) / total,
             message=f"正在合并第 {idx + 1}/{total} 个文件...",
         )
-    output_path.parent.mkdir(parents=True, exist_ok=True)
     with open(output_path, "wb") as f:
         writer.write(f)
     return output_path
@@ -542,11 +659,15 @@ def encrypt_pdf(
     allow_print: bool = True,
     allow_copy: bool = True,
 ) -> Path:
-    """Encrypt PDF using AES-256 with optional print/copy permission restrictions."""
-    u_pwd = user_password.strip()
-    o_pwd = owner_password.strip() or u_pwd
-    if not u_pwd and not o_pwd:
+    """Encrypt PDF using AES-256 with verbatim user/owner passwords and distinct permission semantics."""
+    has_user = bool(user_password and user_password.strip())
+    has_owner = bool(owner_password and owner_password.strip())
+    if not has_user and not has_owner:
         raise DocumentInputError("请至少设置打开密码或权限管理密码")
+
+    # Separate blank check from exact password bytes (preserve leading/trailing spaces verbatim)
+    u_pwd = user_password if has_user else ""
+    o_pwd = owner_password if has_owner else u_pwd
 
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=25.0, message="正在验证并准备 AES-256 加密...")
@@ -571,6 +692,9 @@ def encrypt_pdf(
             deflate=True,
         )
 
+    task.meta["encrypted"] = has_user
+    task.meta["needs_password"] = has_user
+    task.meta["permissions_locked"] = (not has_user) and has_owner
     queue.update(task.task_id, progress=96.0, message="PDF 加密完成")
     return output_path
 
@@ -582,20 +706,40 @@ def decrypt_pdf(
     output_path: Path,
     password: str = "",
 ) -> Path:
-    """Remove password protection from a PDF given the user's known password."""
+    """Remove password/permission protection from a PDF only after owner-level authentication."""
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=25.0, message="正在验证 PDF 密码...")
 
     try:
-        doc = pymupdf.open(str(input_path))
+        doc = pymupdf.open(str(input_path), filetype="pdf")
     except Exception as exc:  # noqa: BLE001
         raise DocumentInputError("无法打开 PDF 文件，文件可能已损坏") from exc
 
     try:
-        if doc.needs_pass:
-            ok = doc.authenticate(password)
-            if not ok:
-                raise DocumentInputError("密码不正确，无法解密该 PDF")
+        needs_open_pw = bool(doc.needs_pass)
+        # Do NOT rely on needs_pass alone: owner-only permission-locked PDFs have needs_pass == 0
+        # while metadata["encryption"] is populated.
+        has_encryption = (
+            needs_open_pw
+            or bool(doc.is_encrypted)
+            or bool((doc.metadata or {}).get("encryption"))
+        )
+
+        if has_encryption:
+            if password == "":
+                if needs_open_pw:
+                    raise DocumentInputError("该 PDF 受打开密码保护，请输入密码")
+                raise DocumentInputError("该 PDF 受权限密码保护，请输入权限密码以移除限制")
+
+            auth = doc.authenticate(password)
+            if auth == 0:
+                if needs_open_pw:
+                    raise DocumentInputError("密码不正确，无法解密该 PDF")
+                raise DocumentInputError("权限密码不正确，无法移除该 PDF 的权限保护")
+            if not (auth & 4):
+                # auth == 2 means user-level read access only (not authorized to strip owner restrictions)
+                raise DocumentInputError("该 PDF 设有独立的权限管理密码，请输入权限密码以移除保护")
+
         if len(doc) == 0:
             raise DocumentInputError("PDF 不包含任何页面")
 

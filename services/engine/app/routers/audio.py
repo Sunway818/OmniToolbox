@@ -7,7 +7,7 @@ from typing import List, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from app.core.config import config, validate_filename
+from app.core.config import config, derived_filename, validate_filename
 from app.core.task_queue import TaskRecord, task_queue
 from app.routers.files import clean_stem, resolve_file
 from app.services import audio_processor
@@ -38,7 +38,7 @@ def extract_audio(req: ExtractAudioReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_audio.{fmt}"
+        out_name = derived_filename(stem, f"_audio.{fmt}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("audio_extract", f"提取音频: {stem} → {fmt.upper()}", out_path, out_name, src.stat().st_size)
 
@@ -68,7 +68,7 @@ def transcode_audio(req: TranscodeAudioReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_converted.{fmt}"
+        out_name = derived_filename(stem, f"_converted.{fmt}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("audio_transcode", f"音频互转: {stem} → {fmt.upper()}", out_path, out_name, src.stat().st_size)
 
@@ -105,7 +105,7 @@ def trim_audio(req: TrimAudioReq):
     src = resolve_file(req.file_id)
     stem = clean_stem(src, req.file_id)
     fmt = _audio_format(req.target_format or src.suffix or "mp3")
-    out_name = f"{stem}_trimmed.{fmt}"
+    out_name = derived_filename(stem, f"_trimmed.{fmt}")
     out_path = config.output_file(out_name)
     task = task_queue.prepare_task("audio_trim", f"音频裁剪: {stem}", out_path, out_name, src.stat().st_size)
 
@@ -162,7 +162,7 @@ def compress_normalize_audio(req: CompressAudioReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_enhanced.{fmt}"
+        out_name = derived_filename(stem, f"_enhanced.{fmt}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("audio_enhance", f"压缩/响度统一: {stem}", out_path, out_name, src.stat().st_size)
 

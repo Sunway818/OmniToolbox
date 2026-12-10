@@ -31,6 +31,23 @@ def raster_size(page: pymupdf.Page, matrix: pymupdf.Matrix) -> tuple[int, int]:
     return bounds.width, bounds.height
 
 
+def bounded_preview_matrix(
+    page: pymupdf.Page,
+    dpi: int = 160,
+    max_edge_px: int = 2400,
+    max_pixels: int = 18_000_000,
+) -> pymupdf.Matrix:
+    """Compute a preview render matrix that keeps huge PDF pages readable without hitting 422."""
+    rect = page.rect
+    w = max(float(rect.width), 1.0)
+    h = max(float(rect.height), 1.0)
+    zoom = dpi / 72.0
+    max_edge_zoom = max_edge_px / max(w, h)
+    area_zoom = (max_pixels / (w * h)) ** 0.5
+    safe_zoom = max(0.05, min(zoom, max_edge_zoom, area_zoom))
+    return pymupdf.Matrix(safe_zoom, safe_zoom)
+
+
 def render_pdf_page(page: pymupdf.Page, matrix: pymupdf.Matrix) -> pymupdf.Pixmap:
     raster_size(page, matrix)
     try:

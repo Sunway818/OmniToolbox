@@ -14,6 +14,7 @@ from PIL import Image
 from pptx import Presentation
 from starlette.datastructures import UploadFile
 
+from app.core.auth import SESSION_HEADER_NAME
 from app.core.config import config
 from app.core.env_check import find_ffmpeg, find_libreoffice
 from app.core.proc_utils import hidden_subprocess_kwargs
@@ -22,7 +23,12 @@ from app.main import app
 from app.services import audio_processor
 from app.routers import files as file_routes
 
-client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000))
+client = TestClient(
+    app,
+    base_url="http://127.0.0.1",
+    client=("127.0.0.1", 50000),
+    headers={SESSION_HEADER_NAME: config.session_token},
+)
 
 
 @pytest.mark.parametrize("route,extra", [
@@ -91,7 +97,10 @@ def test_image_pdf_preserves_page_order_size_and_color(tmp_path, monkeypatch):
         color = tuple(255 if i == index else 0 for i in range(3))
         Image.new("RGB", size, color).save(path)
         paths.append(path)
-    response = client.post("/api/v1/doc/images-to-pdf", json={"file_ids": _register(paths)})
+    response = client.post(
+        "/api/v1/doc/images-to-pdf",
+        json={"file_ids": _register(paths), "page_size": "original"},
+    )
     task = _wait_task(response.json()["tasks"][0]["task_id"])
     assert task["status"] == "done", task["error"]
     with fitz.open(task["output_path"]) as pdf:

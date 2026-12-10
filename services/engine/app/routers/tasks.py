@@ -9,13 +9,16 @@ import pymupdf
 from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
 
-from app.core.pdf_input import open_pdf, render_pdf_page
+from app.core.config import validate_filename
+from app.core.pdf_input import bounded_preview_matrix, open_pdf, render_pdf_page
 from app.core.task_queue import task_queue
+from app.services.image_processor import guess_media_type
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 
 _AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"}
-_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".ico"}
+_VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv"}
 
 
 def _resolve_done_output(task_id: str) -> tuple[Path, str]:
@@ -64,17 +67,17 @@ def clear_finished_tasks():
 
 
 @router.get("/{task_id}/download")
-def download_output(task_id: str):
+def download_output(task_id: str, filename: str | None = Query(default=None)):
     path, name = _resolve_done_output(task_id)
-    return FileResponse(path, filename=name)
+    delivery_name = validate_filename(filename.strip()) if filename and filename.strip() else name
+    return FileResponse(path, media_type=guess_media_type(path), filename=delivery_name)
 
 
 @router.get("/{task_id}/raw")
 def stream_output_raw(task_id: str):
-    """Stream finished audio or image output inline (supports HTTP Range seeking)."""
+    """Stream finished audio, video, or image output inline (supports HTTP Range seeking)."""
     path, _ = _resolve_done_output(task_id)
-    media_type, _ = mimetypes.guess_type(path.name)
-    return FileResponse(path, media_type=media_type or "application/octet-stream")
+    return FileResponse(path, media_type=guess_media_type(path))
 
 
 @router.get("/{task_id}/preview-info")
@@ -83,6 +86,8 @@ def preview_output_info(task_id: str):
     ext = path.suffix.lower()
     if ext in _AUDIO_EXTS:
         return {"kind": "audio", "ext": ext, "name": name}
+    if ext in _VIDEO_EXTS:
+        return {"kind": "video", "ext": ext, "name": name}
     if ext in _IMAGE_EXTS:
         return {"kind": "image", "ext": ext, "name": name}
     if ext == ".pdf":
@@ -104,8 +109,7 @@ def preview_output_page(
         if page_num < 1 or page_num > len(doc):
             raise HTTPException(status_code=404, detail="页码超出范围")
         page = doc[page_num - 1]
-        zoom = dpi / 72.0
-        pix = render_pdf_page(page, pymupdf.Matrix(zoom, zoom))
+        pix = render_pdf_page(page, bounded_preview_matrix(page, dpi))
         png_bytes = pix.tobytes("png")
     return Response(
         content=png_bytes,

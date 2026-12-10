@@ -11,13 +11,19 @@ import pytest
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
+from app.core.auth import SESSION_HEADER_NAME
 from app.core.config import config
 from app.core.env_check import find_ffmpeg
 from app.core.proc_utils import hidden_subprocess_kwargs
 from app.main import app
 from app.services.audio_processor import probe_media
 
-client = TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50001))
+client = TestClient(
+    app,
+    base_url="http://127.0.0.1",
+    client=("127.0.0.1", 50001),
+    headers={SESSION_HEADER_NAME: config.session_token},
+)
 
 
 def _wait_task(task_id: str, timeout: float = 45.0) -> dict:

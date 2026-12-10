@@ -20,9 +20,15 @@ from pydantic import BaseModel
 
 from app.core.config import config, validate_filename
 from app.core.env_check import find_ffmpeg
-from app.core.pdf_input import DocumentInputError, open_pdf, render_pdf_page
+from app.core.pdf_input import (
+    DocumentInputError,
+    bounded_preview_matrix,
+    open_pdf,
+    render_pdf_page,
+)
 from app.core.proc_utils import run_silent
 from app.services.audio_processor import probe_media
+from app.services.image_processor import MAX_SOURCE_PIXELS, check_pixel_budget, guess_media_type
 from app.services.office_converter import convert_office_to_pdf_sync
 
 router = APIRouter(prefix="/api/v1/files", tags=["files"])
@@ -30,14 +36,20 @@ router = APIRouter(prefix="/api/v1/files", tags=["files"])
 _FILE_REGISTRY: Dict[str, Path] = {}
 _PREVIEW_LOCKS: Dict[str, threading.Lock] = {}
 _LOCK_GUARD = threading.Lock()
-_OFFICE_THUMB_SEM = threading.Semaphore(2)
+_OFFICE_PREVIEW_SEM = threading.Semaphore(2)
 _FILE_ID = re.compile(r"[0-9a-f]{10}")
 _MAX_FILE_BYTES = 1024**3
 MAX_UPLOAD_BYTES = 2 * _MAX_FILE_BYTES
+MAX_MULTIPART_OVERHEAD_BYTES = 16 * 1024**2
+
+
+def max_upload_request_bytes() -> int:
+    """Upper bound for the raw HTTP multipart body (payload quota + bounded protocol overhead)."""
+    return MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES
 
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"}
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"}
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".ico"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif", ".ico"}
 OFFICE_EXTS = {".ppt", ".pptx", ".doc", ".docx", ".xls", ".xlsx"}
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
 
@@ -68,21 +80,29 @@ def _inspect_file(path: Path) -> dict:
     meta: dict = {"size_bytes": path.stat().st_size, "ext": ext}
     if ext == ".pdf":
         try:
-            with open_pdf(path) as pdf:
-                meta["pages"] = len(pdf)
-        except Exception:  # noqa: BLE001
-            try:
-                doc = pymupdf.open(str(path))
+            with pymupdf.open(str(path), filetype="pdf") as doc:
                 if doc.needs_pass:
                     meta["encrypted"] = True
-                doc.close()
-            except Exception:  # noqa: BLE001
-                pass
+                    meta["needs_password"] = True
+                else:
+                    meta["pages"] = len(doc)
+                    if bool((doc.metadata or {}).get("encryption")):
+                        meta["permissions_locked"] = True
+        except Exception:  # noqa: BLE001
+            pass
     elif ext in IMAGE_EXTS:
         try:
             with Image.open(path) as im:
-                im = ImageOps.exif_transpose(im)
-                meta["width"], meta["height"] = im.size
+                w, h = im.size
+                if getattr(im, "is_animated", False) and getattr(im, "n_frames", 1) > 1:
+                    meta["animated"] = True
+                    meta["frames"] = int(getattr(im, "n_frames", 1))
+                # Respect EXIF orientation without decoding huge pixel buffers into memory
+                exif = im.getexif()
+                orientation = exif.get(274) if exif else None
+                if orientation in (5, 6, 7, 8):
+                    w, h = h, w
+                meta["width"], meta["height"] = w, h
         except Exception:  # noqa: BLE001
             pass
     elif ext in MEDIA_EXTS:
@@ -133,7 +153,8 @@ def _ensure_preview_pdf(file_id: str, src: Path) -> Path:
         try:
             with tempfile.TemporaryDirectory(dir=cache_dir) as folder:
                 staged = Path(folder) / "preview.pdf"
-                convert_office_to_pdf_sync(src, staged)
+                with _OFFICE_PREVIEW_SEM:
+                    convert_office_to_pdf_sync(src, staged)
                 with open_pdf(staged):
                     pass
                 staged.replace(cached_pdf)
@@ -177,10 +198,33 @@ async def upload_files(files: List[UploadFile] = File(...)):
     except OSError as exc:
         raise HTTPException(status_code=500, detail="上传未完成，请检查磁盘空间或文件权限") from exc
     finally:
+        for uf in files:
+            try:
+                await uf.close()
+            except Exception:  # noqa: BLE001
+                pass
         if not complete:
             for path in [*(temporary for _, temporary, _ in staged), *committed]:
                 path.unlink(missing_ok=True)
     return {"files": results}
+
+
+class VerifyFilesReq(BaseModel):
+    file_ids: List[str]
+
+
+@router.post("/verify")
+def verify_files(req: VerifyFilesReq):
+    """Check which file_ids are currently resolvable (used by workflow restart recovery)."""
+    existing: List[str] = []
+    missing: List[str] = []
+    for fid in req.file_ids:
+        try:
+            resolve_file(fid)
+            existing.append(fid)
+        except HTTPException:
+            missing.append(fid)
+    return {"existing": existing, "missing": missing}
 
 
 class LocalRegisterReq(BaseModel):
@@ -219,9 +263,20 @@ def stream_raw_file(file_id: str):
     """Stream raw audio/video/image file with HTTP Range support for smooth seeking."""
     src = resolve_file(file_id)
     if src.suffix.lower() in MEDIA_EXTS | IMAGE_EXTS | {".pdf"}:
-        media_type, _ = mimetypes.guess_type(src.name)
-        return FileResponse(src, media_type=media_type or "application/octet-stream")
+        return FileResponse(src, media_type=guess_media_type(src))
     return FileResponse(src, media_type="application/octet-stream", filename=src.name)
+
+
+@router.get("/{file_id}/download")
+def download_registered_file(
+    file_id: str,
+    filename: str | None = Query(default=None),
+):
+    """Download a registered/uploaded file by exact file_id with optional validated delivery filename."""
+    src = resolve_file(file_id)
+    default_name = clean_stem(src, file_id) + src.suffix
+    delivery_name = validate_filename(filename.strip()) if filename and filename.strip() else default_name
+    return FileResponse(src, media_type=guess_media_type(src), filename=delivery_name)
 
 
 @router.get("/{file_id}/preview-info")
@@ -263,8 +318,7 @@ def render_preview_page(
         if page_num < 1 or page_num > len(doc):
             raise HTTPException(status_code=404, detail="页码超出范围")
         page = doc[page_num - 1]
-        zoom = dpi / 72.0
-        pix = render_pdf_page(page, pymupdf.Matrix(zoom, zoom))
+        pix = render_pdf_page(page, bounded_preview_matrix(page, dpi))
         png_bytes = pix.tobytes("png")
 
     return Response(
@@ -297,6 +351,7 @@ def render_cover_thumbnail(
     if ext in IMAGE_EXTS:
         try:
             with Image.open(src) as im:
+                check_pixel_budget(im.width, im.height, MAX_SOURCE_PIXELS, "源图片")
                 im = ImageOps.exif_transpose(im).convert("RGB")
                 im.thumbnail((width, width * 2), Image.Resampling.LANCZOS)
                 buf = io.BytesIO()
@@ -308,13 +363,14 @@ def render_cover_thumbnail(
                 media_type="image/png",
                 headers={"Cache-Control": "public, max-age=86400"},
             )
+        except DocumentInputError:
+            raise
         except (OSError, Image.DecompressionBombError) as exc:
             raise DocumentInputError("无法预览图片，文件可能已损坏或尺寸过大") from exc
 
     if ext == ".pdf" or ext in OFFICE_EXTS:
         if ext in OFFICE_EXTS:
-            with _OFFICE_THUMB_SEM:
-                pdf_path = _ensure_preview_pdf(file_id, src)
+            pdf_path = _ensure_preview_pdf(file_id, src)
         else:
             pdf_path = src
 

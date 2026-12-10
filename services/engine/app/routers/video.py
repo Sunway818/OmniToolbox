@@ -7,7 +7,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.config import config
+from app.core.config import config, derived_filename
 from app.core.task_queue import TaskRecord, task_queue
 from app.routers.files import clean_stem, resolve_file
 from app.services import audio_processor, video_processor
@@ -30,7 +30,7 @@ def compress_videos(req: CompressVideoReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_compressed.mp4"
+        out_name = derived_filename(stem, "_compressed.mp4")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("video_compress", f"压缩视频: {stem}", out_path, out_name, src.stat().st_size)
 
@@ -58,14 +58,14 @@ class TrimVideoReq(BaseModel):
 
 @router.post("/trim")
 def trim_video(req: TrimVideoReq):
+    src = resolve_file(req.file_id)
     try:
-        audio_processor.parse_trim_range(req.start_time, req.end_time)
+        video_processor.validate_video_trim(src, req.start_time, req.end_time)
     except audio_processor.InvalidTrimRange as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    src = resolve_file(req.file_id)
     stem = clean_stem(src, req.file_id)
     ext = src.suffix.lower().lstrip(".") if req.lossless and src.suffix.lower() in {".mp4", ".mov", ".mkv"} else "mp4"
-    out_name = f"{stem}_trimmed.{ext}"
+    out_name = derived_filename(stem, f"_trimmed.{ext}")
     out_path = config.output_file(out_name)
     task = task_queue.prepare_task("video_trim", f"裁剪视频: {stem}", out_path, out_name, src.stat().st_size)
 
@@ -99,7 +99,7 @@ def convert_videos(req: ConvertVideoReq):
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
         suffix_tag = "_muted" if req.mute else ""
-        out_name = f"{stem}{suffix_tag}.{req.target_format}"
+        out_name = derived_filename(stem, f"{suffix_tag}.{req.target_format}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task(
             "video_convert",
@@ -133,13 +133,13 @@ class VideoToGifReq(BaseModel):
 
 @router.post("/to-gif")
 def video_to_gif(req: VideoToGifReq):
+    src = resolve_file(req.file_id)
     try:
-        audio_processor.parse_trim_range(req.start_time, req.end_time)
+        video_processor.validate_video_trim(src, req.start_time, req.end_time)
     except audio_processor.InvalidTrimRange as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    src = resolve_file(req.file_id)
     stem = clean_stem(src, req.file_id)
-    out_name = f"{stem}.gif"
+    out_name = derived_filename(stem, ".gif")
     out_path = config.output_file(out_name)
     task = task_queue.prepare_task("video_gif", f"视频转 GIF: {stem}", out_path, out_name, src.stat().st_size)
 

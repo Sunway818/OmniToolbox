@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import mimetypes
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -11,7 +12,40 @@ from PIL import Image, ImageColor, ImageDraw, ImageFont, ImageOps
 from app.core.pdf_input import DocumentInputError
 from app.core.task_queue import TaskQueue, TaskRecord
 
-SUPPORTED_IMAGE_FORMATS = {"jpg", "jpeg", "png", "webp", "bmp", "ico"}
+SUPPORTED_IMAGE_FORMATS = {"jpg", "jpeg", "jfif", "png", "webp", "bmp", "ico"}
+
+# Explicit pixel & dimension budgets (monkeypatchable in tests to assert bounds without OOM)
+MAX_SOURCE_PIXELS = 40_000_000
+MAX_CANVAS_PIXELS = 40_000_000
+MAX_DIMENSION = 12_000
+MAX_ICO_DIMENSION = 256
+
+MEDIA_TYPE_MAP = {
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".jfif": "image/jpeg",
+    ".png": "image/png",
+    ".webp": "image/webp",
+    ".bmp": "image/bmp",
+    ".ico": "image/x-icon",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+    ".mp4": "video/mp4",
+    ".mov": "video/quicktime",
+    ".mkv": "video/x-matroska",
+    ".webm": "video/webm",
+    ".avi": "video/x-msvideo",
+    ".flv": "video/x-flv",
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".flac": "audio/flac",
+    ".aac": "audio/aac",
+    ".m4a": "audio/mp4",
+    ".ogg": "audio/ogg",
+    ".zip": "application/zip",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+}
 
 _CJK_FONT_CANDIDATES = [
     r"C:\Windows\Fonts\msyh.ttc",
@@ -24,6 +58,76 @@ _CJK_FONT_CANDIDATES = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
+
+
+def guess_media_type(path: Path) -> str:
+    """Return a reliable MIME type from canonical extension mapping (immune to sparse Windows registry)."""
+    ext = path.suffix.lower()
+    if ext in MEDIA_TYPE_MAP:
+        return MEDIA_TYPE_MAP[ext]
+    guessed, _ = mimetypes.guess_type(path.name)
+    return guessed or "application/octet-stream"
+
+
+def resolve_output_format(
+    operation: str,
+    src_suffix: str,
+    target_format: Optional[str] = None,
+) -> tuple[str, str]:
+    """Single source of truth for output extension, encoder format, and download MIME."""
+    if operation == "convert":
+        raw = (target_format or "").lower().lstrip(".")
+        if raw == "jpeg":
+            raw = "jpg"
+        if raw not in {"jpg", "png", "webp", "bmp", "ico"}:
+            raise DocumentInputError(f"不支持的目标图片格式: {target_format}")
+        return raw, MEDIA_TYPE_MAP[f".{raw}"]
+
+    src = src_suffix.lower().lstrip(".")
+    if src in {"jpeg", "jfif"}:
+        src = "jpg"
+
+    if operation == "compress":
+        # BMP is uncompressed; compress outputs real JPEG with matching .jpg extension.
+        if src in {"jpg", "png", "webp"}:
+            out_ext = src
+        elif src == "bmp":
+            out_ext = "jpg"
+        else:
+            out_ext = "png"
+        return out_ext, MEDIA_TYPE_MAP[f".{out_ext}"]
+
+    if operation in {"resize", "watermark"}:
+        out_ext = src if src in {"jpg", "png", "webp", "bmp"} else "png"
+        return out_ext, MEDIA_TYPE_MAP[f".{out_ext}"]
+
+    raise DocumentInputError(f"未知的图片处理操作: {operation}")
+
+
+def check_pixel_budget(
+    width: int,
+    height: int,
+    limit: int = MAX_CANVAS_PIXELS,
+    label: str = "图片",
+) -> None:
+    if width < 1 or height < 1:
+        raise DocumentInputError(f"{label}尺寸无效 ({width}×{height})")
+    if width > MAX_DIMENSION or height > MAX_DIMENSION:
+        raise DocumentInputError(f"{label}边长超出上限（{width}×{height}，单边不得超过 {MAX_DIMENSION} 像素）")
+    pixels = int(width) * int(height)
+    if pixels > limit:
+        raise DocumentInputError(
+            f"{label}像素总量超出安全内存预算（{width}×{height} = {pixels:,} px，上限 {limit:,} px），请先缩小尺寸"
+        )
+
+
+def _rotated_bounds(width: int, height: int, angle_deg: float) -> tuple[int, int]:
+    rad = math.radians(abs(float(angle_deg)) % 180.0)
+    cos_a = abs(math.cos(rad))
+    sin_a = abs(math.sin(rad))
+    rot_w = max(1, int(math.ceil(width * cos_a + height * sin_a)))
+    rot_h = max(1, int(math.ceil(width * sin_a + height * cos_a)))
+    return rot_w, rot_h
 
 
 def load_cjk_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -48,9 +152,30 @@ def parse_hex_color(color_str: str, fallback: Tuple[int, int, int] = (29, 29, 31
 def _open_image(path: Path) -> Image.Image:
     try:
         im = Image.open(path)
+    except (OSError, Image.DecompressionBombError) as exc:
+        raise DocumentInputError("无法读取图片，文件可能已损坏或尺寸过大") from exc
+
+    try:
+        if getattr(im, "is_animated", False) and getattr(im, "n_frames", 1) > 1:
+            im.close()
+            raise DocumentInputError(
+                "暂不支持对多帧动图（动画 GIF / 动画 WebP）执行静态图片处理，请先转为静帧图片或使用视频工具"
+            )
+        w, h = im.size
+        check_pixel_budget(w, h, MAX_SOURCE_PIXELS, "源图片")
         im.load()
         return ImageOps.exif_transpose(im)
+    except DocumentInputError:
+        try:
+            im.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     except (OSError, Image.DecompressionBombError) as exc:
+        try:
+            im.close()
+        except Exception:  # noqa: BLE001
+            pass
         raise DocumentInputError("无法读取图片，文件可能已损坏或尺寸过大") from exc
 
 
@@ -60,6 +185,23 @@ def _flatten_alpha(im: Image.Image, bg_hex: str = "#FFFFFF") -> Image.Image:
         bg = Image.new("RGBA", rgba.size, (*parse_hex_color(bg_hex, (255, 255, 255)), 255))
         return Image.alpha_composite(bg, rgba).convert("RGB")
     return im.convert("RGB")
+
+
+def _build_bounded_ico_canvas(im: Image.Image) -> tuple[Image.Image, list[tuple[int, int]]]:
+    """Scale proportionally into <=256px BEFORE padding into a transparent square (avoids huge OOM canvas)."""
+    rgba = im.convert("RGBA")
+    src_w, src_h = rgba.size
+    side = min(MAX_ICO_DIMENSION, max(32, max(src_w, src_h)))
+    scale = min(side / max(1, src_w), side / max(1, src_h), 1.0)
+    fit_w = max(1, min(side, round(src_w * scale)))
+    fit_h = max(1, min(side, round(src_h * scale)))
+    if (fit_w, fit_h) != (src_w, src_h):
+        rgba = rgba.resize((fit_w, fit_h), Image.Resampling.LANCZOS)
+    check_pixel_budget(side, side, MAX_CANVAS_PIXELS, "ICO 图标画布")
+    square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+    square.paste(rgba, ((side - fit_w) // 2, (side - fit_h) // 2))
+    sizes = [(s, s) for s in (256, 128, 64, 48, 32, 16) if s <= side]
+    return square, sizes or [(side, side)]
 
 
 def _save_image_by_format(
@@ -92,13 +234,8 @@ def _save_image_by_format(
     elif clean_fmt == "bmp":
         _flatten_alpha(im, bg_color).save(output_path, format="BMP")
     elif clean_fmt == "ico":
-        rgba = im.convert("RGBA")
-        # Pad into a centered transparent square so ICO never stretches
-        side = max(rgba.width, rgba.height)
-        square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-        square.paste(rgba, ((side - rgba.width) // 2, (side - rgba.height) // 2))
-        sizes = [(s, s) for s in (256, 128, 64, 48, 32, 16) if s <= max(side, 32)]
-        square.save(output_path, format="ICO", sizes=sizes or [(64, 64)])
+        square, sizes = _build_bounded_ico_canvas(im)
+        square.save(output_path, format="ICO", sizes=sizes)
     else:
         raise DocumentInputError(f"不支持的目标图片格式: {fmt}")
 
@@ -117,21 +254,28 @@ def build_watermark_overlay(
 ) -> Image.Image:
     """Render an RGBA transparent watermark overlay of exact canvas_size (reused for both Images & PDF)."""
     w, h = max(1, int(canvas_size[0])), max(1, int(canvas_size[1]))
+    check_pixel_budget(w, h, MAX_CANVAS_PIXELS, "水印画布")
     alpha = max(0.05, min(1.0, float(opacity)))
     overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
 
     if mode == "image" and watermark_image_path is not None:
         logo = _open_image(watermark_image_path).convert("RGBA")
         ratio = max(0.04, min(0.8, float(scale_ratio)))
-        target_w = max(24, int(w * ratio))
-        scale = target_w / max(1, logo.width)
-        target_h = max(16, int(logo.height * scale))
+        # Constrain logo proportionally inside BOTH width & height bounds so slender logos cannot explode vertically
+        max_w = max(24, int(w * ratio))
+        max_h = max(24, int(h * ratio))
+        scale = min(max_w / max(1, logo.width), max_h / max(1, logo.height))
+        target_w = max(1, round(logo.width * scale))
+        target_h = max(1, round(logo.height * scale))
+        check_pixel_budget(target_w, target_h, MAX_CANVAS_PIXELS, "Logo 水印图层")
         stamp = logo.resize((target_w, target_h), Image.Resampling.LANCZOS)
         # Apply requested opacity to alpha channel
         r_ch, g_ch, b_ch, a_ch = stamp.split()
         a_ch = a_ch.point(lambda px: int(px * alpha))
         stamp = Image.merge("RGBA", (r_ch, g_ch, b_ch, a_ch))
         if abs(angle) > 0.5:
+            rot_w, rot_h = _rotated_bounds(stamp.width, stamp.height, angle)
+            check_pixel_budget(rot_w, rot_h, MAX_CANVAS_PIXELS, "旋转 Logo 水印图层")
             stamp = stamp.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
     else:
         label = (text or "").strip()
@@ -143,11 +287,15 @@ def build_watermark_overlay(
         tw = max(1, int(bbox[2] - bbox[0]))
         th = max(1, int(bbox[3] - bbox[1]))
         pad = max(8, int(font_size * 0.25))
-        stamp = Image.new("RGBA", (tw + pad * 2, th + pad * 2), (0, 0, 0, 0))
+        stamp_w, stamp_h = tw + pad * 2, th + pad * 2
+        check_pixel_budget(stamp_w, stamp_h, MAX_CANVAS_PIXELS, "文字水印图层")
+        stamp = Image.new("RGBA", (stamp_w, stamp_h), (0, 0, 0, 0))
         rgb = parse_hex_color(color)
         draw = ImageDraw.Draw(stamp)
         draw.text((pad - bbox[0], pad - bbox[1]), label, font=font, fill=(*rgb, int(255 * alpha)))
         if abs(angle) > 0.5:
+            rot_w, rot_h = _rotated_bounds(stamp.width, stamp.height, angle)
+            check_pixel_budget(rot_w, rot_h, MAX_CANVAS_PIXELS, "旋转文字水印图层")
             stamp = stamp.rotate(angle, resample=Image.Resampling.BICUBIC, expand=True)
 
     sw, sh = stamp.size
@@ -186,6 +334,7 @@ def compress_image(
     quality: int = 80,
     strip_exif: bool = True,
     preset: str = "balanced",  # light | balanced | extreme | custom
+    output_format: Optional[str] = None,
 ) -> Path:
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=20.0, message="正在读取图片并分析像素...")
@@ -194,9 +343,7 @@ def compress_image(
 
     preset_q = {"light": 90, "balanced": 78, "extreme": 58}.get(preset, quality)
     eff_q = max(10, min(98, int(quality if preset == "custom" else preset_q)))
-    ext = input_path.suffix.lower().lstrip(".") or "jpg"
-    if ext not in {"jpg", "jpeg", "png", "webp"}:
-        ext = "jpg"
+    ext = output_format or resolve_output_format("compress", input_path.suffix)[0]
 
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=60.0, message=f"正在压缩图片（质量 {eff_q}%）...")
@@ -223,12 +370,13 @@ def convert_image(
     quality: int = 90,
     bg_color: str = "#FFFFFF",
 ) -> Path:
+    fmt, _ = resolve_output_format("convert", input_path.suffix, target_format=target_format)
     queue.check_cancelled(task)
-    queue.update(task.task_id, progress=25.0, message=f"正在读取图片并转换为 {target_format.upper()}...")
+    queue.update(task.task_id, progress=25.0, message=f"正在读取图片并转换为 {fmt.upper()}...")
     im = _open_image(input_path)
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=70.0, message="正在编码输出文件...")
-    _save_image_by_format(im, output_path, target_format, quality=quality, bg_color=bg_color)
+    _save_image_by_format(im, output_path, fmt, quality=quality, bg_color=bg_color)
     queue.update(task.task_id, progress=95.0, message="格式转换完成")
     return output_path
 
@@ -245,12 +393,13 @@ def resize_rotate_image(
     keep_aspect: bool = True,
     rotate_angle: int = 0,
     quality: int = 92,
+    output_format: Optional[str] = None,
 ) -> Path:
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=20.0, message="正在加载图片...")
     im = _open_image(input_path)
 
-    # 1. Rotation (clockwise)
+    # 1. Rotation (clockwise) with pre-allocation pixel budget check
     norm_angle = int(rotate_angle) % 360
     if norm_angle == 90:
         im = im.transpose(Image.Transpose.ROTATE_270)
@@ -259,9 +408,11 @@ def resize_rotate_image(
     elif norm_angle == 270:
         im = im.transpose(Image.Transpose.ROTATE_90)
     elif norm_angle != 0:
+        rot_w, rot_h = _rotated_bounds(im.width, im.height, norm_angle)
+        check_pixel_budget(rot_w, rot_h, MAX_CANVAS_PIXELS, "旋转后画布")
         im = im.rotate(-norm_angle, resample=Image.Resampling.BICUBIC, expand=True)
 
-    # 2. Resizing
+    # 2. Resizing with pre-allocation pixel budget check
     orig_w, orig_h = im.size
     new_w, new_h = orig_w, orig_h
     if mode == "percent":
@@ -288,17 +439,14 @@ def resize_rotate_image(
             new_h = req_h
             new_w = max(1, round(orig_w * scale))
 
-    if new_w > 12000 or new_h > 12000:
-        raise DocumentInputError("目标尺寸过大（宽高不得超过 12000 像素）")
+    check_pixel_budget(new_w, new_h, MAX_CANVAS_PIXELS, "缩放目标画布")
 
     queue.check_cancelled(task)
     if (new_w, new_h) != (orig_w, orig_h):
         queue.update(task.task_id, progress=60.0, message=f"正在缩放至 {new_w}×{new_h}...")
         im = im.resize((new_w, new_h), Image.Resampling.LANCZOS)
 
-    ext = input_path.suffix.lower().lstrip(".") or "png"
-    if ext not in SUPPORTED_IMAGE_FORMATS:
-        ext = "png"
+    ext = output_format or resolve_output_format("resize", input_path.suffix)[0]
     _save_image_by_format(im, output_path, ext, quality=quality)
     queue.update(task.task_id, progress=95.0, message="缩放与旋转完成")
     return output_path
@@ -319,6 +467,7 @@ def watermark_image(
     color: str = "#1D1D1F",
     scale_ratio: float = 0.18,
     quality: int = 92,
+    output_format: Optional[str] = None,
 ) -> Path:
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=20.0, message="正在生成水印图层...")
@@ -338,9 +487,7 @@ def watermark_image(
     queue.check_cancelled(task)
     queue.update(task.task_id, progress=70.0, message="正在合成水印图片...")
     merged = Image.alpha_composite(base, overlay)
-    ext = input_path.suffix.lower().lstrip(".") or "png"
-    if ext not in SUPPORTED_IMAGE_FORMATS:
-        ext = "png"
+    ext = output_format or resolve_output_format("watermark", input_path.suffix)[0]
     _save_image_by_format(merged, output_path, ext, quality=quality)
     queue.update(task.task_id, progress=95.0, message="水印添加完成")
     return output_path

@@ -7,7 +7,7 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.config import config
+from app.core.config import config, derived_filename
 from app.core.task_queue import TaskRecord, task_queue
 from app.routers.files import clean_stem, resolve_file
 from app.services import pdf_converter
@@ -18,6 +18,7 @@ router = APIRouter(prefix="/api/v1/pdf", tags=["pdf"])
 class PdfMergeReq(BaseModel):
     file_ids: List[str]
     output_name: str = "merged_document.pdf"
+    normalize_a4: bool = False
 
 
 @router.post("/merge")
@@ -30,8 +31,8 @@ def pdf_merge(req: PdfMergeReq):
     out_path = config.output_file(out_name)
     task = task_queue.prepare_task("pdf_merge", f"合并 {len(srcs)} 个 PDF", out_path, out_name, in_size)
 
-    def _job(t: TaskRecord, o):
-        pdf_converter.merge_pdfs(task_queue, t, srcs, o)
+    def _job(t: TaskRecord, o, norm=req.normalize_a4):
+        pdf_converter.merge_pdfs(task_queue, t, srcs, o, normalize_a4=norm)
 
     task_queue.submit(task, _job)
     return {"tasks": [task.to_dict()]}
@@ -49,7 +50,7 @@ def pdf_organize(req: PdfOrganizeReq):
     src = resolve_file(req.file_id)
     stem = clean_stem(src, req.file_id)
     suffix = ".zip" if req.mode == "every_page" else ".pdf"
-    out_name = f"{stem}_{req.mode}{suffix}"
+    out_name = derived_filename(stem, f"_{req.mode}{suffix}")
     out_path = config.output_file(out_name)
     label_map = {
         "every_page": "逐页拆分",
@@ -85,7 +86,7 @@ def pdf_compress(req: PdfCompressReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_compressed.pdf"
+        out_name = derived_filename(stem, "_compressed.pdf")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("pdf_compress", f"压缩 PDF: {stem}", out_path, out_name, src.stat().st_size)
 
@@ -126,7 +127,7 @@ def pdf_watermark(req: PdfWatermarkReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_watermarked.pdf"
+        out_name = derived_filename(stem, "_watermarked.pdf")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("pdf_watermark", f"PDF 水印: {stem}", out_path, out_name, src.stat().st_size)
 
@@ -164,15 +165,20 @@ class PdfEncryptReq(BaseModel):
 def pdf_encrypt(req: PdfEncryptReq):
     if not req.file_ids:
         raise HTTPException(status_code=400, detail="请至少选择 1 个 PDF 文件")
-    if not req.user_password.strip() and not req.owner_password.strip():
+    has_user = bool(req.user_password and req.user_password.strip())
+    has_owner = bool(req.owner_password and req.owner_password.strip())
+    if not has_user and not has_owner:
         raise HTTPException(status_code=422, detail="请至少设置打开密码或权限密码")
     jobs = []
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_encrypted.pdf"
+        out_name = derived_filename(stem, "_encrypted.pdf")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("pdf_encrypt", f"PDF 加密: {stem}", out_path, out_name, src.stat().st_size)
+        task.meta["encrypted"] = has_user
+        task.meta["needs_password"] = has_user
+        task.meta["permissions_locked"] = (not has_user) and has_owner
 
         def _job(t: TaskRecord, o, s=src):
             pdf_converter.encrypt_pdf(
@@ -203,7 +209,7 @@ def pdf_decrypt(req: PdfDecryptReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}_decrypted.pdf"
+        out_name = derived_filename(stem, "_decrypted.pdf")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("pdf_decrypt", f"PDF 解密: {stem}", out_path, out_name, src.stat().st_size)
 

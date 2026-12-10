@@ -7,17 +7,12 @@ from typing import List, Literal, Optional
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.config import config
+from app.core.config import config, derived_filename
 from app.core.task_queue import TaskRecord, task_queue
 from app.routers.files import clean_stem, resolve_file
 from app.services import image_processor
 
 router = APIRouter(prefix="/api/v1/image", tags=["image"])
-
-
-def _safe_out_ext(src_suffix: str) -> str:
-    ext = src_suffix.lower().lstrip(".")
-    return ext if ext in {"jpg", "jpeg", "png", "webp", "bmp"} else "png"
 
 
 class CompressImageReq(BaseModel):
@@ -35,12 +30,12 @@ def compress_images(req: CompressImageReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        ext = _safe_out_ext(src.suffix)
-        out_name = f"{stem}_compressed.{ext}"
+        ext, _ = image_processor.resolve_output_format("compress", src.suffix)
+        out_name = derived_filename(stem, f"_compressed.{ext}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("image_compress", f"图片压缩: {stem}", out_path, out_name, src.stat().st_size)
 
-        def _job(t: TaskRecord, o, s=src):
+        def _job(t: TaskRecord, o, s=src, out_fmt=ext):
             image_processor.compress_image(
                 task_queue,
                 t,
@@ -49,6 +44,7 @@ def compress_images(req: CompressImageReq):
                 quality=req.quality,
                 strip_exif=req.strip_exif,
                 preset=req.preset,
+                output_format=out_fmt,
             )
 
         jobs.append((task, _job))
@@ -70,23 +66,24 @@ def convert_images(req: ConvertImageReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        out_name = f"{stem}.{req.target_format}"
+        ext, _ = image_processor.resolve_output_format("convert", src.suffix, target_format=req.target_format)
+        out_name = derived_filename(stem, f".{ext}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task(
             "image_convert",
-            f"图片转换: {stem} → {req.target_format.upper()}",
+            f"图片转换: {stem} → {ext.upper()}",
             out_path,
             out_name,
             src.stat().st_size,
         )
 
-        def _job(t: TaskRecord, o, s=src):
+        def _job(t: TaskRecord, o, s=src, out_fmt=ext):
             image_processor.convert_image(
                 task_queue,
                 t,
                 s,
                 o,
-                target_format=req.target_format,
+                target_format=out_fmt,
                 quality=req.quality,
                 bg_color=req.bg_color,
             )
@@ -114,12 +111,12 @@ def resize_rotate_images(req: ResizeRotateImageReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        ext = _safe_out_ext(src.suffix)
-        out_name = f"{stem}_resized.{ext}"
+        ext, _ = image_processor.resolve_output_format("resize", src.suffix)
+        out_name = derived_filename(stem, f"_resized.{ext}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("image_resize", f"缩放与旋转: {stem}", out_path, out_name, src.stat().st_size)
 
-        def _job(t: TaskRecord, o, s=src):
+        def _job(t: TaskRecord, o, s=src, out_fmt=ext):
             image_processor.resize_rotate_image(
                 task_queue,
                 t,
@@ -132,6 +129,7 @@ def resize_rotate_images(req: ResizeRotateImageReq):
                 keep_aspect=req.keep_aspect,
                 rotate_angle=req.rotate_angle,
                 quality=req.quality,
+                output_format=out_fmt,
             )
 
         jobs.append((task, _job))
@@ -167,12 +165,12 @@ def watermark_images(req: WatermarkImageReq):
     for fid in req.file_ids:
         src = resolve_file(fid)
         stem = clean_stem(src, fid)
-        ext = _safe_out_ext(src.suffix)
-        out_name = f"{stem}_watermarked.{ext}"
+        ext, _ = image_processor.resolve_output_format("watermark", src.suffix)
+        out_name = derived_filename(stem, f"_watermarked.{ext}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("image_watermark", f"图片加水印: {stem}", out_path, out_name, src.stat().st_size)
 
-        def _job(t: TaskRecord, o, s=src, wp=wm_path):
+        def _job(t: TaskRecord, o, s=src, wp=wm_path, out_fmt=ext):
             image_processor.watermark_image(
                 task_queue,
                 t,
@@ -187,6 +185,7 @@ def watermark_images(req: WatermarkImageReq):
                 angle=req.angle,
                 color=req.color,
                 scale_ratio=req.scale_ratio,
+                output_format=out_fmt,
             )
 
         jobs.append((task, _job))

@@ -44,6 +44,7 @@ class TaskRecord:
     # Non-serialized runtime controls
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     active_process: Optional[subprocess.Popen] = field(default=None, repr=False)
+    cancel_cleanup: Optional[Callable[[], None]] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         elapsed_sec: Optional[float] = None
@@ -124,12 +125,24 @@ class TaskQueue:
         if task.cancel_event.is_set():
             raise TaskCancelledError("任务已被用户取消")
 
-    def attach_process(self, task: TaskRecord, proc: Optional[subprocess.Popen]) -> None:
+    def attach_process(
+        self,
+        task: TaskRecord,
+        proc: Optional[subprocess.Popen],
+        cancel_cleanup: Optional[Callable[[], None]] = None,
+    ) -> None:
         with self._lock:
             task.active_process = proc
+            task.cancel_cleanup = cancel_cleanup
             cancelled = task.cancel_event.is_set()
-        if proc is not None and cancelled:
-            kill_process_tree(proc)
+        if cancelled:
+            if proc is not None:
+                kill_process_tree(proc)
+            if cancel_cleanup is not None:
+                try:
+                    cancel_cleanup()
+                except Exception:  # noqa: BLE001
+                    pass
 
     def cancel_task(self, task_id: str) -> bool:
         with self._lock:
@@ -145,10 +158,16 @@ class TaskQueue:
             rec.message = "正在取消并清理临时文件..."
             rec.updated_at = time.time()
             proc = rec.active_process
+            cleanup_cb = rec.cancel_cleanup
             self._version += 1
 
         if proc and proc.poll() is None:
             kill_process_tree(proc)
+        if cleanup_cb is not None:
+            try:
+                cleanup_cb()
+            except Exception:  # noqa: BLE001
+                pass
         return True
 
     def clear_finished(self) -> int:

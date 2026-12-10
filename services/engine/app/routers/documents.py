@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from typing import List
+from typing import List, Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
-from app.core.config import config
+from app.core.config import config, derived_filename
 from app.core.task_queue import TaskRecord, task_queue
 from app.routers.files import clean_stem, resolve_file
 from app.services import office_converter, pdf_converter
@@ -38,7 +38,7 @@ def batch_convert(req: BatchConvertReq):
         in_size = src.stat().st_size
 
         if target == "pdf" and src_ext in {"ppt", "pptx", "doc", "docx", "xls", "xlsx"}:
-            out_name = f"{stem}.pdf"
+            out_name = derived_filename(stem, ".pdf")
             out_path = config.output_file(out_name)
             task = task_queue.prepare_task("office_to_pdf", f"{src_ext.upper()} → PDF: {stem}", out_path, out_name, in_size)
 
@@ -46,7 +46,7 @@ def batch_convert(req: BatchConvertReq):
                 office_converter.convert_office_to_pdf(task_queue, t, s, o)
 
         elif src_ext == "pdf" and target == "docx":
-            out_name = f"{stem}.docx"
+            out_name = derived_filename(stem, ".docx")
             out_path = config.output_file(out_name)
             task = task_queue.prepare_task("pdf_to_docx", f"PDF → Word: {stem}", out_path, out_name, in_size)
 
@@ -54,7 +54,7 @@ def batch_convert(req: BatchConvertReq):
                 pdf_converter.convert_pdf_to_docx(task_queue, t, s, o)
 
         elif src_ext == "pdf" and target == "pptx":
-            out_name = f"{stem}.pptx"
+            out_name = derived_filename(stem, ".pptx")
             out_path = config.output_file(out_name)
             task = task_queue.prepare_task("pdf_to_pptx", f"PDF → PPT: {stem}", out_path, out_name, in_size)
 
@@ -63,7 +63,7 @@ def batch_convert(req: BatchConvertReq):
 
         elif src_ext == "pdf" and target in {"png", "jpg", "jpeg"}:
             ext = "jpg" if target in {"jpg", "jpeg"} else "png"
-            out_name = f"{stem}_long.{ext}" if req.long_image else f"{stem}_images.zip"
+            out_name = derived_filename(stem, f"_long.{ext}") if req.long_image else derived_filename(stem, "_images.zip")
             out_path = config.output_file(out_name)
             task = task_queue.prepare_task("pdf_to_images", f"PDF → 图片: {stem}", out_path, out_name, in_size)
 
@@ -84,6 +84,7 @@ def batch_convert(req: BatchConvertReq):
 class ImagesToPdfReq(BaseModel):
     file_ids: List[str]
     output_name: str = "images_combined.pdf"
+    page_size: Literal["a4", "a4_auto", "fit_width", "original"] = "a4"
 
 
 @router.post("/images-to-pdf")
@@ -96,8 +97,8 @@ def images_to_pdf(req: ImagesToPdfReq):
     out_path = config.output_file(out_name)
     task = task_queue.prepare_task("images_to_pdf", f"图片合成 PDF ({len(srcs)} 张)", out_path, out_name, in_size)
 
-    def _job(t: TaskRecord, o):
-        pdf_converter.convert_images_to_pdf(task_queue, t, srcs, o)
+    def _job(t: TaskRecord, o, ps=req.page_size):
+        pdf_converter.convert_images_to_pdf(task_queue, t, srcs, o, page_size=ps)
 
     task_queue.submit(task, _job)
     return {"tasks": [task.to_dict()]}
