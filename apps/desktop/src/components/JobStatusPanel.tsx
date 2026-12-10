@@ -2,7 +2,10 @@ import React, { useState } from "react";
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   Clock,
+  Columns2,
   Copy,
   Download,
   Eye,
@@ -21,6 +24,7 @@ import {
 } from "../api/client";
 import { useAppStore } from "../stores/useAppStore";
 import { InlineAudioPlayer } from "./preview/InlineAudioPlayer";
+import { OcrCompareModal } from "./preview/OcrCompareModal";
 import { QuickLookModal } from "./preview/QuickLookModal";
 
 interface JobStatusPanelProps {
@@ -69,6 +73,8 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
   const { tasks, cancelTaskById } = useAppStore();
   const [auditionTaskId, setAuditionTaskId] = useState<string | null>(null);
   const [previewTask, setPreviewTask] = useState<TaskRecord | null>(null);
+  const [compareTask, setCompareTask] = useState<TaskRecord | null>(null);
+  const [expandedOcrIds, setExpandedOcrIds] = useState<Record<string, boolean>>({});
   const [copiedTaskId, setCopiedTaskId] = useState<string | null>(null);
 
   if (taskIds.length === 0) return null;
@@ -412,29 +418,66 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       : ""}
                     {Boolean(t.meta.ocr_truncated) ? "（预览已截断，复制/下载可获取全文）" : ""}
                   </span>
-                  {Number(t.meta.ocr_char_count ?? 0) > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => void copyOcrText(t)}
+                      onClick={() => setCompareTask(t)}
                       className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                      title="全屏左右对照：左侧原文件页面，右侧 OCR 识别结果"
                     >
-                      {copiedTaskId === t.task_id ? (
-                        <>
-                          <Check size={12} />
-                          已复制全文
-                        </>
-                      ) : (
-                        <>
-                          <Copy size={12} />
-                          一键复制文字
-                        </>
-                      )}
+                      <Columns2 size={12} />
+                      左右对照放大
                     </button>
-                  )}
+                    {Number(t.meta.ocr_char_count ?? 0) > 0 && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedOcrIds((prev) => ({
+                              ...prev,
+                              [t.task_id]: !prev[t.task_id],
+                            }))
+                          }
+                          className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                        >
+                          {expandedOcrIds[t.task_id] ? (
+                            <>
+                              <ChevronUp size={12} />
+                              收起
+                            </>
+                          ) : (
+                            <>
+                              <ChevronDown size={12} />
+                              展开更高
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void copyOcrText(t)}
+                          className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium"
+                        >
+                          {copiedTaskId === t.task_id ? (
+                            <>
+                              <Check size={12} />
+                              已复制全文
+                            </>
+                          ) : (
+                            <>
+                              <Copy size={12} />
+                              一键复制文字
+                            </>
+                          )}
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 {Number(t.meta.ocr_char_count ?? 0) > 0 ? (
                   <pre
-                    className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words rounded-[12px] p-3 font-sans text-[12.5px] leading-relaxed select-text"
+                    className={`${
+                      expandedOcrIds[t.task_id] ? "max-h-[480px]" : "max-h-72"
+                    } overflow-y-auto whitespace-pre-wrap break-words rounded-[12px] p-3.5 font-sans text-[13px] leading-relaxed select-text transition-[max-height] duration-200`}
                     style={{
                       background: "var(--glass-elevated)",
                       color: "var(--ink-primary)",
@@ -462,6 +505,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
       })}
 
       <QuickLookModal task={previewTask} onClose={() => setPreviewTask(null)} />
+      <OcrCompareModal task={compareTask} onClose={() => setCompareTask(null)} />
     </div>
   );
 };

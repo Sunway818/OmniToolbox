@@ -216,17 +216,67 @@ def _add_searchable_image_page(
     _insert_invisible_ocr_layer(page, items, off_x, off_y, scale, scale)
 
 
+@dataclass
+class OcrPageDetail:
+    file_id: str
+    name: str
+    kind: Literal["pdf", "image"]
+    page: int
+    heading: str | None
+    text: str
+
+    def to_dict(self, max_chars: int | None = None) -> dict[str, Any]:
+        body = self.text
+        truncated = False
+        if max_chars is not None and len(body) > max_chars:
+            body = body[:max_chars]
+            truncated = True
+        return {
+            "file_id": self.file_id,
+            "name": self.name,
+            "kind": self.kind,
+            "page": self.page,
+            "heading": self.heading,
+            "text": body,
+            "char_count": len(self.text),
+            "truncated": truncated,
+        }
+
+
 def _record_ocr_meta(
     task: TaskRecord,
     full_text: str,
     page_count: int,
     ocr_pages: int,
     output_format: str,
+    page_details: Sequence[OcrPageDetail] | None = None,
 ) -> None:
     trimmed = full_text.strip()
     truncated = len(trimmed) > OCR_PREVIEW_MAX_CHARS
     preview = trimmed[:OCR_PREVIEW_MAX_CHARS] if truncated else trimmed
     lines = [ln for ln in trimmed.splitlines() if ln.strip()]
+
+    # Compact bounded per-page descriptors in task.meta for instant side-by-side compare;
+    # keep full untruncated per-page payload on task.ocr_detail for /tasks/{id}/ocr-detail.
+    compact_pages: list[dict[str, Any]] = []
+    full_pages: list[dict[str, Any]] = []
+    budget_left = OCR_PREVIEW_MAX_CHARS
+    for detail in page_details or []:
+        full_pages.append(detail.to_dict(max_chars=None))
+        allowed = max(0, min(2000, budget_left))
+        entry = detail.to_dict(max_chars=allowed)
+        budget_left = max(0, budget_left - len(entry["text"]))
+        compact_pages.append(entry)
+
+    task.ocr_detail = {
+        "full_text": trimmed,
+        "char_count": len(trimmed),
+        "line_count": len(lines),
+        "page_count": page_count,
+        "ocr_pages": ocr_pages,
+        "output_format": output_format,
+        "pages": full_pages,
+    }
     task.meta.update(
         {
             "ocr_text": preview,
@@ -236,6 +286,7 @@ def _record_ocr_meta(
             "ocr_page_count": page_count,
             "ocr_ocr_pages": ocr_pages,
             "ocr_format": output_format,
+            "ocr_pages": compact_pages,
         }
     )
 
@@ -291,6 +342,7 @@ def extract_ocr_files(
     pdf_mode: Literal["auto", "force"] = "auto",
     dpi: int = 200,
     display_names: Sequence[str] | None = None,
+    source_file_ids: Sequence[str] | None = None,
 ) -> Path:
     """Run offline OCR on one or multiple images/PDFs and write .txt, .docx, or searchable .pdf."""
     if not input_paths:
@@ -317,6 +369,7 @@ def extract_ocr_files(
         )
 
     sections: List[tuple[str | None, str]] = []
+    page_details: List[OcrPageDetail] = []
     searchable_doc: pymupdf.Document | None = pymupdf.open() if output_format == "searchable_pdf" else None
     done_units = 0
     ocr_pages_run = 0
@@ -326,6 +379,11 @@ def extract_ocr_files(
         for file_idx, src in enumerate(input_paths):
             queue.check_cancelled(task)
             ext = src.suffix.lower()
+            src_file_id = (
+                source_file_ids[file_idx]
+                if source_file_ids and file_idx < len(source_file_ids)
+                else ""
+            )
             src_label = (
                 display_names[file_idx]
                 if display_names and file_idx < len(display_names)
@@ -370,6 +428,16 @@ def extract_ocr_files(
                         elif page_total > 1:
                             heading = f"第 {p_idx + 1} 页"
                         sections.append((heading, page_text))
+                        page_details.append(
+                            OcrPageDetail(
+                                file_id=src_file_id,
+                                name=src_label,
+                                kind="pdf",
+                                page=p_idx + 1,
+                                heading=heading or f"第 {p_idx + 1} 页",
+                                text=page_text.strip(),
+                            )
+                        )
 
                         done_units += 1
                         queue.update(
@@ -391,6 +459,16 @@ def extract_ocr_files(
 
                 heading = src_label if multi_source else None
                 sections.append((heading, img_text))
+                page_details.append(
+                    OcrPageDetail(
+                        file_id=src_file_id,
+                        name=src_label,
+                        kind="image",
+                        page=1,
+                        heading=heading or src_label,
+                        text=img_text.strip(),
+                    )
+                )
 
                 done_units += 1
                 queue.update(
@@ -422,6 +500,7 @@ def extract_ocr_files(
             page_count=total_units,
             ocr_pages=ocr_pages_run,
             output_format=output_format,
+            page_details=page_details,
         )
         queue.update(task.task_id, progress=98.0, message="离线 OCR 识别完成")
         return output_path

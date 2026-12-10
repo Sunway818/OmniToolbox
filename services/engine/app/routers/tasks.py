@@ -81,6 +81,27 @@ def stream_output_raw(task_id: str):
     return FileResponse(path, media_type=guess_media_type(path))
 
 
+@router.get("/{task_id}/ocr-detail")
+def get_task_ocr_detail(task_id: str):
+    """Return full untruncated per-page OCR text and source file/page descriptors for side-by-side compare."""
+    rec = task_queue.get_task(task_id)
+    if not rec or rec.status != "done":
+        raise HTTPException(status_code=404, detail="OCR 任务结果尚未就绪")
+    if rec.ocr_detail is not None:
+        return rec.ocr_detail
+    if "ocr_text" in rec.meta:
+        return {
+            "full_text": str(rec.meta.get("ocr_text") or ""),
+            "char_count": int(rec.meta.get("ocr_char_count") or 0),
+            "line_count": int(rec.meta.get("ocr_line_count") or 0),
+            "page_count": int(rec.meta.get("ocr_page_count") or 1),
+            "ocr_pages": int(rec.meta.get("ocr_ocr_pages") or 0),
+            "output_format": str(rec.meta.get("ocr_format") or "txt"),
+            "pages": rec.meta.get("ocr_pages") or [],
+        }
+    raise HTTPException(status_code=404, detail="该任务不包含 OCR 识别详情")
+
+
 @router.get("/{task_id}/preview-info")
 def preview_output_info(task_id: str):
     path, name = _resolve_done_output(task_id)

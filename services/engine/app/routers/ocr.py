@@ -64,6 +64,7 @@ def ocr_extract(req: OcrExtractReq):
         out_path = config.output_file(out_name)
         in_size = sum(src.stat().st_size for _, src, _ in resolved)
         srcs = [src for _, src, _ in resolved]
+        fids = [fid for fid, _, _ in resolved]
         names = [f"{stem}{src.suffix.lower()}" for _, src, stem in resolved]
         task = task_queue.prepare_task(
             "ocr_extract",
@@ -83,6 +84,7 @@ def ocr_extract(req: OcrExtractReq):
                 pdf_mode=req.pdf_mode,
                 dpi=req.dpi,
                 display_names=names,
+                source_file_ids=fids,
             )
 
         task_queue.submit(task, _merged_job)
@@ -101,7 +103,7 @@ def ocr_extract(req: OcrExtractReq):
             src.stat().st_size,
         )
 
-        def _job(t: TaskRecord, o, s=src, display=f"{stem}{src.suffix.lower()}"):
+        def _job(t: TaskRecord, o, s=src, src_fid=fid, display=f"{stem}{src.suffix.lower()}"):
             ocr_service.extract_ocr_files(
                 task_queue,
                 t,
@@ -111,6 +113,7 @@ def ocr_extract(req: OcrExtractReq):
                 pdf_mode=req.pdf_mode,
                 dpi=req.dpi,
                 display_names=[display],
+                source_file_ids=[src_fid],
             )
 
         jobs.append((task, _job))

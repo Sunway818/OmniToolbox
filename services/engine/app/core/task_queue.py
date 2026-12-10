@@ -45,6 +45,7 @@ class TaskRecord:
     cancel_event: threading.Event = field(default_factory=threading.Event, repr=False)
     active_process: Optional[subprocess.Popen] = field(default=None, repr=False)
     cancel_cleanup: Optional[Callable[[], None]] = field(default=None, repr=False)
+    ocr_detail: Optional[Dict[str, Any]] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         elapsed_sec: Optional[float] = None

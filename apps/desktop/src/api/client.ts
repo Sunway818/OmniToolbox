@@ -722,6 +722,36 @@ export function getTaskRawUrl(taskId: string): string {
   return `${getApiBase()}/api/v1/tasks/${taskId}/raw`;
 }
 
+export interface OcrPageDetail {
+  file_id: string;
+  name: string;
+  kind: "pdf" | "image";
+  page: number;
+  heading?: string | null;
+  text: string;
+  char_count?: number;
+  truncated?: boolean;
+}
+
+export interface OcrTaskDetail {
+  full_text: string;
+  char_count: number;
+  line_count: number;
+  page_count: number;
+  ocr_pages: number;
+  output_format: string;
+  pages: OcrPageDetail[];
+}
+
+export async function fetchTaskOcrDetail(
+  taskId: string,
+  signal?: AbortSignal,
+): Promise<OcrTaskDetail> {
+  return requestJson<OcrTaskDetail>(`/api/v1/tasks/${taskId}/ocr-detail`, {
+    signal,
+  });
+}
+
 export async function fetchTaskPreviewInfo(taskId: string): Promise<PreviewInfo> {
   return requestJson<PreviewInfo>(`/api/v1/tasks/${taskId}/preview-info`);
 }

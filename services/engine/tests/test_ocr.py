@@ -176,6 +176,20 @@ def test_ocr_scanned_pdf_auto_vs_force_and_searchable_pdf(tmp_path: Path, monkey
     assert t_auto["status"] == "done", t_auto.get("error")
     assert t_auto["meta"]["ocr_page_count"] == 2
     assert t_auto["meta"]["ocr_ocr_pages"] == 1
+    assert len(t_auto["meta"]["ocr_pages"]) == 2
+    assert t_auto["meta"]["ocr_pages"][0]["file_id"] == pdf_id
+    assert t_auto["meta"]["ocr_pages"][0]["kind"] == "pdf"
+    assert t_auto["meta"]["ocr_pages"][0]["page"] == 1
+    assert t_auto["meta"]["ocr_pages"][1]["page"] == 2
+
+    detail_resp = client.get(f"/api/v1/tasks/{t_auto['task_id']}/ocr-detail")
+    assert detail_resp.status_code == 200, detail_resp.text
+    detail_json = detail_resp.json()
+    assert detail_json["page_count"] == 2
+    assert len(detail_json["pages"]) == 2
+    assert "8800" in detail_json["pages"][0]["text"] or "合同" in detail_json["pages"][0]["text"]
+    assert "Digital Native Page Content" in detail_json["pages"][1]["text"]
+
     with pymupdf.open(t_auto["output_path"]) as out_pdf:
         assert len(out_pdf) == 2
         assert "8800" in out_pdf[0].get_text() or "合同" in out_pdf[0].get_text()
