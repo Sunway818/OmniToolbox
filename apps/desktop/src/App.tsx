@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect } from "react";
+import React, { lazy, Suspense, useEffect, useRef } from "react";
 import {
   ArrowLeftRight,
   AudioLines,
@@ -28,6 +28,7 @@ import {
 import { SpotlightSearch } from "./components/SpotlightSearch";
 import { TaskDrawer } from "./components/TaskDrawer";
 import { SegmentedControl, SegmentOption } from "./components/ui/SegmentedControl";
+import { StudioErrorBoundary } from "./components/ui/StudioErrorBoundary";
 import type { AudioZoneId } from "./pages/AudioZone";
 import type { DocZoneId } from "./pages/DocZone";
 import type { ImageZoneId } from "./pages/ImageZone";
@@ -288,10 +289,37 @@ export default function App() {
     loadTasks,
   } = useAppStore();
 
+  const mainScrollRef = useRef<HTMLElement>(null);
+
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0 });
+  }, [activeZone]);
+
   useEffect(() => {
     void refreshHealth();
     void loadTasks();
   }, [refreshHealth, loadTasks]);
+
+  // Prevent browser tab navigation when a file drop lands slightly outside a dropzone
+  useEffect(() => {
+    const onWindowDragOver = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "copy";
+      }
+    };
+    const onWindowDrop = (e: DragEvent) => {
+      if (e.dataTransfer?.types.includes("Files")) {
+        e.preventDefault();
+      }
+    };
+    window.addEventListener("dragover", onWindowDragOver);
+    window.addEventListener("drop", onWindowDrop);
+    return () => {
+      window.removeEventListener("dragover", onWindowDragOver);
+      window.removeEventListener("drop", onWindowDrop);
+    };
+  }, []);
 
   useEffect(() => {
     if (!mobileNavOpen) return;
@@ -507,24 +535,30 @@ export default function App() {
   if (isWorkflowCanvas) {
     return (
       <>
-        <Suspense
-          fallback={
-            <div
-              className="wf-mac flex h-screen w-screen items-center justify-center"
-              style={{
-                background: "var(--wf-canvas-bg)",
-                color: "var(--wf-text-muted)",
-              }}
-            >
-              <div className="flex items-center gap-2.5 text-[13px] font-medium">
-                <span className="h-2 w-2 animate-pulse rounded-full bg-[#007AFF]" />
-                <span>正在载入工作流工作室…</span>
-              </div>
-            </div>
-          }
+        <StudioErrorBoundary
+          variant="workflow"
+          resetKey={activeZone}
+          onFallbackHome={() => setDomain("docs")}
         >
-          <WorkflowZone />
-        </Suspense>
+          <Suspense
+            fallback={
+              <div
+                className="wf-mac flex h-screen w-screen items-center justify-center"
+                style={{
+                  background: "var(--mac-canvas-bg)",
+                  color: "var(--mac-ink-3)",
+                }}
+              >
+                <div className="flex items-center gap-2.5 text-[13px] font-medium">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#007AFF]" />
+                  <span>正在载入工作流工作室…</span>
+                </div>
+              </div>
+            }
+          >
+            <WorkflowZone />
+          </Suspense>
+        </StudioErrorBoundary>
         <SpotlightSearch />
       </>
     );
@@ -558,9 +592,12 @@ export default function App() {
       )}
 
       {/* Main Architectural Workspace */}
-      <main className="relative flex min-w-0 flex-1 flex-col overflow-y-auto">
+      <main
+        ref={mainScrollRef}
+        className="relative flex min-w-0 flex-1 flex-col overflow-y-auto"
+      >
         {/* Top Bar: Mobile Drawer Trigger + Centered Domain Switcher + Right Utilities */}
-        <header className="sticky top-0 z-20 flex items-center justify-between gap-2 px-4 pt-4 pb-3 sm:px-8 sm:pt-6 sm:pb-4 lg:px-10">
+        <header className="glass-topbar sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-3 sm:px-8 sm:py-4 lg:px-10">
           {/* Left slot: Drawer menu button on <lg, balanced spacer on lg+ */}
           <div className="flex shrink-0 items-center gap-2 lg:w-[240px]">
             <button
@@ -675,34 +712,36 @@ export default function App() {
           </div>
 
           <div key={activeZone} className="animate-stage-morph flex-1">
-            <Suspense
-              fallback={
-                <div
-                  className="flex min-h-[260px] items-center justify-center rounded-[26px] border text-[13px]"
-                  style={{
-                    background: "var(--glass-surface)",
-                    borderColor: "var(--hairline)",
-                    color: "var(--ink-muted)",
-                  }}
-                >
-                  正在加载工作室模块…
-                </div>
-              }
-            >
-              {activeZone.startsWith("doc-") && (
-                <DocZone zone={activeZone as DocZoneId} />
-              )}
-              {activeZone.startsWith("img-") && (
-                <ImageZone zone={activeZone as ImageZoneId} />
-              )}
-              {activeZone.startsWith("audio-") && (
-                <AudioZone zone={activeZone as AudioZoneId} />
-              )}
-              {activeZone.startsWith("video-") && (
-                <VideoZone zone={activeZone as VideoZoneId} />
-              )}
-              {activeZone === "settings" && <Settings />}
-            </Suspense>
+            <StudioErrorBoundary variant="atelier" resetKey={activeZone}>
+              <Suspense
+                fallback={
+                  <div
+                    className="flex min-h-[260px] items-center justify-center rounded-[26px] border text-[13px]"
+                    style={{
+                      background: "var(--glass-surface)",
+                      borderColor: "var(--hairline)",
+                      color: "var(--ink-muted)",
+                    }}
+                  >
+                    正在加载工作室模块…
+                  </div>
+                }
+              >
+                {activeZone.startsWith("doc-") && (
+                  <DocZone zone={activeZone as DocZoneId} />
+                )}
+                {activeZone.startsWith("img-") && (
+                  <ImageZone zone={activeZone as ImageZoneId} />
+                )}
+                {activeZone.startsWith("audio-") && (
+                  <AudioZone zone={activeZone as AudioZoneId} />
+                )}
+                {activeZone.startsWith("video-") && (
+                  <VideoZone zone={activeZone as VideoZoneId} />
+                )}
+                {activeZone === "settings" && <Settings />}
+              </Suspense>
+            </StudioErrorBoundary>
           </div>
         </div>
       </main>

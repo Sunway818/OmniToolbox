@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, ImagePlus, Loader2 } from "lucide-react";
 import {
   batchConvertDocs,
@@ -8,17 +8,21 @@ import {
   imagesToPdf,
   mergePdfs,
   organizePdf,
+  PdfPageSizeMode,
   UploadedFile,
   uploadFiles,
   watermarkPdf,
 } from "../api/client";
-import { FileDropzone } from "../components/FileDropzone";
+import { FileDropzone, type FilesStateUpdate } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { SegmentedControl, SegmentOption } from "../components/ui/SegmentedControl";
 import { useAppStore } from "../stores/useAppStore";
+
+const EMPTY_FILES: UploadedFile[] = [];
+const EMPTY_TASK_IDS: string[] = [];
 
 export type DocZoneId = "doc-pdf" | "doc-word" | "doc-ppt" | "doc-images";
 
@@ -62,43 +66,128 @@ interface DocZoneProps {
 }
 
 export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
-  const { enqueueTasks, health, pendingAction, consumePendingAction } = useAppStore();
+  const enqueueTasks = useAppStore((s) => s.enqueueTasks);
+  const health = useAppStore((s) => s.health);
+  const pendingAction = useAppStore((s) => s.pendingAction);
+  const consumePendingAction = useAppStore((s) => s.consumePendingAction);
+  const savedZoneAction = useAppStore((s) => s.zoneSubAction[zone]);
+  const setZoneSubAction = useAppStore((s) => s.setZoneSubAction);
+  const setZoneFiles = useAppStore((s) => s.setZoneFiles);
+  const setZoneRecentTaskIds = useAppStore((s) => s.setZoneRecentTaskIds);
+  const setZoneLogo = useAppStore((s) => s.setZoneLogo);
+  const patchZoneParams = useAppStore((s) => s.patchZoneParams);
+
   const segments = ZONE_ACTIONS[zone];
-  const [action, setAction] = useState<ActionId>(segments[0].id);
-  const [files, setFiles] = useState<UploadedFile[]>([]);
-  const [recentTaskIds, setRecentTaskIds] = useState<string[]>([]);
+  const validActionIds = new Set(segments.map((s) => s.id));
+  const action: ActionId =
+    savedZoneAction && validActionIds.has(savedZoneAction as ActionId)
+      ? (savedZoneAction as ActionId)
+      : segments[0].id;
+
+  const bucket = `doc:${action}`;
+  const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
+  const recentTaskIds = useAppStore(
+    (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
+  );
+  const wmLogoFile = useAppStore(
+    (s) => s.zoneLogos["doc:pdf-watermark:logo"] ?? null,
+  );
+  const savedParams = useAppStore((s) => s.zoneParams[bucket]);
+
+  const setFiles = useCallback(
+    (next: FilesStateUpdate) => setZoneFiles(bucket, next),
+    [bucket, setZoneFiles],
+  );
+  const setRecentTaskIds = useCallback(
+    (ids: string[]) => setZoneRecentTaskIds(bucket, ids),
+    [bucket, setZoneRecentTaskIds],
+  );
+
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
-  // Action-specific parameters
-  const [outputName, setOutputName] = useState("merged_document.pdf");
-  const [orgMode, setOrgMode] = useState<"every_page" | "ranges" | "delete" | "rotate">(
-    "every_page",
+  const defaultOutputForAction = (act: ActionId) =>
+    act === "images-to-pdf" ? "images_combined.pdf" : "merged_document.pdf";
+
+  // Action-specific non-secret parameters
+  const [outputName, setOutputName] = useState(
+    typeof savedParams?.outputName === "string"
+      ? savedParams.outputName
+      : defaultOutputForAction(action),
   );
-  const [ranges, setRanges] = useState("1-3");
-  const [rotateAngle, setRotateAngle] = useState(90);
-  const [compressLevel, setCompressLevel] = useState<"low" | "medium" | "high">("medium");
-  const [pptxMode, setPptxMode] = useState<"visual" | "editable">("visual");
-  const [imgFormat, setImgFormat] = useState<"png" | "jpg">("png");
-  const [dpi, setDpi] = useState<number>(200);
-  const [longImage, setLongImage] = useState<boolean>(false);
+  const [pdfPageSize, setPdfPageSize] = useState<PdfPageSizeMode>(
+    (savedParams?.pdfPageSize as PdfPageSizeMode) || "a4",
+  );
+  const [normalizeMergeA4, setNormalizeMergeA4] = useState<boolean>(
+    typeof savedParams?.normalizeMergeA4 === "boolean"
+      ? savedParams.normalizeMergeA4
+      : false,
+  );
+  const [orgMode, setOrgMode] = useState<"every_page" | "ranges" | "delete" | "rotate">(
+    (savedParams?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
+      "every_page",
+  );
+  const [ranges, setRanges] = useState(
+    typeof savedParams?.ranges === "string" ? savedParams.ranges : "1-3",
+  );
+  const [rotateAngle, setRotateAngle] = useState(
+    typeof savedParams?.rotateAngle === "number" ? savedParams.rotateAngle : 90,
+  );
+  const [compressLevel, setCompressLevel] = useState<"low" | "medium" | "high">(
+    (savedParams?.compressLevel as "low" | "medium" | "high") || "medium",
+  );
+  const [pptxMode, setPptxMode] = useState<"visual" | "editable">(
+    (savedParams?.pptxMode as "visual" | "editable") || "visual",
+  );
+  const [imgFormat, setImgFormat] = useState<"png" | "jpg">(
+    (savedParams?.imgFormat as "png" | "jpg") || "png",
+  );
+  const [dpi, setDpi] = useState<number>(
+    typeof savedParams?.dpi === "number" ? savedParams.dpi : 200,
+  );
+  const [longImage, setLongImage] = useState<boolean>(
+    typeof savedParams?.longImage === "boolean" ? savedParams.longImage : false,
+  );
 
   // PDF Watermark params
-  const [wmMode, setWmMode] = useState<"text" | "image">("text");
-  const [wmText, setWmText] = useState("机密文档 · 仅供内部使用");
+  const [wmMode, setWmMode] = useState<"text" | "image">(
+    (savedParams?.wmMode as "text" | "image") || "text",
+  );
+  const [wmText, setWmText] = useState(
+    typeof savedParams?.wmText === "string"
+      ? savedParams.wmText
+      : "机密文档 · 仅供内部使用",
+  );
   const [wmPosition, setWmPosition] = useState<
     "tile" | "center" | "top_left" | "top_right" | "bottom_left" | "bottom_right"
-  >("tile");
-  const [wmOpacity, setWmOpacity] = useState(0.22);
-  const [wmFontSize, setWmFontSize] = useState(28);
-  const [wmAngle, setWmAngle] = useState(-35);
-  const [wmColor, setWmColor] = useState("#1D1D1F");
-  const [wmPagesScope, setWmPagesScope] = useState<"all" | "first">("all");
-  const [wmLogoFile, setWmLogoFile] = useState<UploadedFile | null>(null);
+  >(
+    (savedParams?.wmPosition as
+      | "tile"
+      | "center"
+      | "top_left"
+      | "top_right"
+      | "bottom_left"
+      | "bottom_right") || "tile",
+  );
+  const [wmOpacity, setWmOpacity] = useState(
+    typeof savedParams?.wmOpacity === "number" ? savedParams.wmOpacity : 0.22,
+  );
+  const [wmFontSize, setWmFontSize] = useState(
+    typeof savedParams?.wmFontSize === "number" ? savedParams.wmFontSize : 28,
+  );
+  const [wmAngle, setWmAngle] = useState(
+    typeof savedParams?.wmAngle === "number" ? savedParams.wmAngle : -35,
+  );
+  const [wmColor, setWmColor] = useState(
+    typeof savedParams?.wmColor === "string" ? savedParams.wmColor : "#1D1D1F",
+  );
+  const [wmPagesScope, setWmPagesScope] = useState<"all" | "first">(
+    (savedParams?.wmPagesScope as "all" | "first") || "all",
+  );
   const [wmLogoUploading, setWmLogoUploading] = useState(false);
   const wmLogoInputRef = useRef<HTMLInputElement>(null);
 
-  // PDF Encrypt / Decrypt params
+  // PDF Encrypt / Decrypt params (strictly ephemeral in local state — never persisted!)
   const [secMode, setSecMode] = useState<"encrypt" | "decrypt">("encrypt");
   const [userPassword, setUserPassword] = useState("");
   const [ownerPassword, setOwnerPassword] = useState("");
@@ -106,13 +195,109 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
   const [allowCopy, setAllowCopy] = useState(true);
   const [decryptPassword, setDecryptPassword] = useState("");
 
+  const paramsBucketRef = useRef(bucket);
+
+  // Reload non-secret parameters when switching sub-actions inside the same DocZone
+  useEffect(() => {
+    if (paramsBucketRef.current === bucket) return;
+    paramsBucketRef.current = bucket;
+    const p = useAppStore.getState().zoneParams[bucket];
+    setOutputName(
+      typeof p?.outputName === "string"
+        ? p.outputName
+        : defaultOutputForAction(action),
+    );
+    setPdfPageSize((p?.pdfPageSize as PdfPageSizeMode) || "a4");
+    setNormalizeMergeA4(
+      typeof p?.normalizeMergeA4 === "boolean" ? p.normalizeMergeA4 : false,
+    );
+    setOrgMode(
+      (p?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
+        "every_page",
+    );
+    setRanges(typeof p?.ranges === "string" ? p.ranges : "1-3");
+    setRotateAngle(typeof p?.rotateAngle === "number" ? p.rotateAngle : 90);
+    setCompressLevel(
+      (p?.compressLevel as "low" | "medium" | "high") || "medium",
+    );
+    setPptxMode((p?.pptxMode as "visual" | "editable") || "visual");
+    setImgFormat((p?.imgFormat as "png" | "jpg") || "png");
+    setDpi(typeof p?.dpi === "number" ? p.dpi : 200);
+    setLongImage(typeof p?.longImage === "boolean" ? p.longImage : false);
+    setWmMode((p?.wmMode as "text" | "image") || "text");
+    setWmText(
+      typeof p?.wmText === "string" ? p.wmText : "机密文档 · 仅供内部使用",
+    );
+    setWmPosition(
+      (p?.wmPosition as
+        | "tile"
+        | "center"
+        | "top_left"
+        | "top_right"
+        | "bottom_left"
+        | "bottom_right") || "tile",
+    );
+    setWmOpacity(typeof p?.wmOpacity === "number" ? p.wmOpacity : 0.22);
+    setWmFontSize(typeof p?.wmFontSize === "number" ? p.wmFontSize : 28);
+    setWmAngle(typeof p?.wmAngle === "number" ? p.wmAngle : -35);
+    setWmColor(typeof p?.wmColor === "string" ? p.wmColor : "#1D1D1F");
+    setWmPagesScope((p?.wmPagesScope as "all" | "first") || "all");
+  }, [bucket, action]);
+
+  useEffect(() => {
+    if (paramsBucketRef.current !== bucket) return;
+    patchZoneParams(bucket, {
+      outputName,
+      pdfPageSize,
+      normalizeMergeA4,
+      orgMode,
+      ranges,
+      rotateAngle,
+      compressLevel,
+      pptxMode,
+      imgFormat,
+      dpi,
+      longImage,
+      wmMode,
+      wmText,
+      wmPosition,
+      wmOpacity,
+      wmFontSize,
+      wmAngle,
+      wmColor,
+      wmPagesScope,
+    });
+  }, [
+    bucket,
+    patchZoneParams,
+    outputName,
+    pdfPageSize,
+    normalizeMergeA4,
+    orgMode,
+    ranges,
+    rotateAngle,
+    compressLevel,
+    pptxMode,
+    imgFormat,
+    dpi,
+    longImage,
+    wmMode,
+    wmText,
+    wmPosition,
+    wmOpacity,
+    wmFontSize,
+    wmAngle,
+    wmColor,
+    wmPagesScope,
+  ]);
+
   const handleUploadWmLogo = async (raw: FileList | null) => {
     if (!raw || raw.length === 0) return;
     setWmLogoUploading(true);
     setErrMsg(null);
     try {
       const uploaded = await uploadFiles([raw[0]]);
-      if (uploaded[0]) setWmLogoFile(uploaded[0]);
+      if (uploaded[0]) setZoneLogo("doc:pdf-watermark:logo", uploaded[0]);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "上传 Logo 图片失败");
     } finally {
@@ -120,26 +305,18 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     }
   };
 
-  // Sync zone changes & Spotlight direct-jump sub-actions
+  // Sync Spotlight direct-jump sub-actions without wiping saved workspace files
   useEffect(() => {
     const validIds = new Set(ZONE_ACTIONS[zone].map((s) => s.id));
     const target = consumePendingAction();
     if (target && validIds.has(target as ActionId)) {
-      setAction(target as ActionId);
-    } else {
-      setAction(ZONE_ACTIONS[zone][0].id);
+      setZoneSubAction(zone, target);
     }
-    setFiles([]);
-    setRecentTaskIds([]);
     setErrMsg(null);
-    if (zone === "doc-images") setOutputName("images_combined.pdf");
-    if (zone === "doc-pdf") setOutputName("merged_document.pdf");
-  }, [zone, pendingAction, consumePendingAction]);
+  }, [zone, pendingAction, consumePendingAction, setZoneSubAction]);
 
   const switchAction = (next: ActionId) => {
-    setAction(next);
-    setFiles([]);
-    setRecentTaskIds([]);
+    setZoneSubAction(zone, next);
     setErrMsg(null);
   };
 
@@ -155,7 +332,11 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       const fileIds = files.map((f) => f.file_id);
       let tasks;
       if (action === "pdf-merge") {
-        tasks = await mergePdfs({ file_ids: fileIds, output_name: outputName });
+        tasks = await mergePdfs({
+          file_ids: fileIds,
+          output_name: outputName,
+          normalize_a4: normalizeMergeA4,
+        });
       } else if (action === "pdf-split") {
         tasks = await organizePdf({
           file_id: files[0].file_id,
@@ -222,7 +403,11 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
           long_image: longImage,
         });
       } else {
-        tasks = await imagesToPdf({ file_ids: fileIds, output_name: outputName });
+        tasks = await imagesToPdf({
+          file_ids: fileIds,
+          output_name: outputName,
+          page_size: pdfPageSize,
+        });
       }
       enqueueTasks(tasks);
       setRecentTaskIds(tasks.map((t) => t.task_id));
@@ -352,14 +537,14 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       cta: `转为 PPT (${files.length})`,
     },
     "images-to-pdf": {
-      accept: ".png,.jpg,.jpeg,.webp,.bmp",
-      extensions: ["png", "jpg", "jpeg", "webp", "bmp"],
+      accept: ".png,.jpg,.jpeg,.jfif,.webp,.bmp",
+      extensions: ["png", "jpg", "jpeg", "jfif", "webp", "bmp"],
       multiple: true,
       reorderable: true,
       maxFiles: 50,
       maxFileSizeMB: 50,
       label: "点击或拖入多张图片",
-      hint: "支持拖拽调整图片顺序，一键合成为高清 PDF",
+      hint: "支持拖拽排序与 Ctrl+V 粘贴，默认自动统一标准 A4 页面尺寸并居中适配",
       tags: ["PNG", "JPG", "WEBP", "BMP"],
       cta: `合成 PDF (${files.length})`,
     },
@@ -427,6 +612,28 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
             style={{ borderTop: "1px solid var(--hairline)" }}
           >
             <div className="flex flex-wrap items-center gap-3.5">
+              {action === "images-to-pdf" && (
+                <MacSelect
+                  label="页面排版"
+                  value={pdfPageSize}
+                  onChange={(v) => setPdfPageSize(v as PdfPageSizeMode)}
+                  options={[
+                    { value: "a4", label: "标准 A4 统一页面 (推荐)" },
+                    { value: "a4_auto", label: "A4 自动适配横竖屏" },
+                    { value: "fit_width", label: "统一页宽铺满 (适合长图)" },
+                    { value: "original", label: "保留原图像素尺寸" },
+                  ]}
+                />
+              )}
+
+              {action === "pdf-merge" && (
+                <MacToggle
+                  checked={normalizeMergeA4}
+                  onChange={setNormalizeMergeA4}
+                  label="统一缩放至 A4 页面"
+                />
+              )}
+
               {(action === "pdf-merge" || action === "images-to-pdf") && (
                 <label className="inline-flex items-center gap-2 text-[13px]">
                   <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
@@ -675,7 +882,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                         type="password"
                         value={decryptPassword}
                         onChange={(e) => setDecryptPassword(e.target.value)}
-                        placeholder="输入已知打开密码"
+                        placeholder="输入打开或权限密码"
                         className="mac-input w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
                       />
                     </label>

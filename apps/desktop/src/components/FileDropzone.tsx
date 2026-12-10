@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Eye,
   GripVertical,
+  Lock,
   Play,
   Plus,
   X,
@@ -23,6 +24,16 @@ import {
 } from "./preview/InlineAudioPlayer";
 import { QuickLookModal } from "./preview/QuickLookModal";
 import { EmblemKind, ZoneEmblem } from "./ui/ZoneEmblem";
+import {
+  extractFilesFromDataTransfer,
+  getCanonicalFileExtension,
+  isExtensionAllowed,
+  normalizeDroppedFile,
+} from "../utils/fileDropHelpers";
+
+export type FilesStateUpdate =
+  | UploadedFile[]
+  | ((prev: UploadedFile[]) => UploadedFile[]);
 
 interface FileDropzoneProps {
   accept: string;
@@ -36,7 +47,7 @@ interface FileDropzoneProps {
   hint: string;
   formatTags?: string[];
   files: UploadedFile[];
-  onFilesChange: (files: UploadedFile[]) => void;
+  onFilesChange: (next: FilesStateUpdate) => void;
   autoExpandAudio?: boolean;
   trimControl?: AudioTrimControl;
 }
@@ -53,12 +64,13 @@ const THUMB_EXTS = new Set([
   ".png",
   ".jpg",
   ".jpeg",
+  ".jfif",
   ".webp",
   ".bmp",
   ".gif",
 ]);
 const SLIDE_EXTS = new Set([".ppt", ".pptx"]);
-const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif"]);
+const IMAGE_EXTS = new Set([".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif"]);
 
 interface FileCoverThumbProps {
   fileId: string;
@@ -163,6 +175,7 @@ const QUICKLOOK_EXTS = new Set([
   ".png",
   ".jpg",
   ".jpeg",
+  ".jfif",
   ".webp",
   ".bmp",
   ".gif",
@@ -206,6 +219,12 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const inputRef = useRef<HTMLInputElement>(null);
   const dragDepthRef = useRef(0);
   const dragRowIndexRef = useRef<number | null>(null);
+  const filesRef = useRef<UploadedFile[]>(files);
+  const uploadingCountRef = useRef(0);
+  const inFlightSlotsRef = useRef(0);
+  const uploadHandlerRef = useRef<(incoming: File[]) => Promise<void>>(async () => {});
+
+  filesRef.current = files;
 
   const [draggingExternal, setDraggingExternal] = useState(false);
   const [dragOverRowIdx, setDragOverRowIdx] = useState<number | null>(null);
@@ -214,6 +233,41 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
   const [audioAutoPlay, setAudioAutoPlay] = useState(true);
   const [previewFile, setPreviewFile] = useState<UploadedFile | null>(null);
+
+  // Reset lingering drag highlight whenever drag ends anywhere or window loses drag
+  useEffect(() => {
+    const resetDrag = () => {
+      dragDepthRef.current = 0;
+      setDraggingExternal(false);
+    };
+    window.addEventListener("dragend", resetDrag);
+    window.addEventListener("drop", resetDrag);
+    return () => {
+      window.removeEventListener("dragend", resetDrag);
+      window.removeEventListener("drop", resetDrag);
+    };
+  }, []);
+
+  // Support Ctrl+V pasting of copied images/files (e.g. from WeChat or screenshots)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const pasted = extractFilesFromDataTransfer(e.clipboardData);
+      if (pasted.length === 0) return;
+      e.preventDefault();
+      void uploadHandlerRef.current(pasted);
+    };
+    window.addEventListener("paste", onPaste);
+    return () => window.removeEventListener("paste", onPaste);
+  }, []);
 
   useEffect(() => {
     if (!autoExpandAudio) return;
@@ -232,21 +286,20 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     ? new Set(extensions.map((e) => e.toLowerCase().replace(/^\./, "")))
     : null;
 
-  const validateAndUploadBrowserFiles = async (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
-    const raw = Array.from(fileList);
+  const validateAndUploadFiles = async (incoming: File[]) => {
+    if (incoming.length === 0) return;
+    const raw = incoming.map((f, idx) => normalizeDroppedFile(f, idx));
     const issues: string[] = [];
     const valid: File[] = [];
 
     const maxBytes = maxFileSizeMB * 1024 * 1024;
-    const remainingSlots = multiple ? Math.max(0, maxFiles - files.length) : 1;
+    const currentCount = filesRef.current.length + inFlightSlotsRef.current;
+    const remainingSlots = multiple ? Math.max(0, maxFiles - currentCount) : 1;
 
     for (const f of raw) {
-      const ext = f.name.includes(".")
-        ? f.name.split(".").pop()?.toLowerCase() || ""
-        : "";
+      const ext = getCanonicalFileExtension(f);
 
-      if (allowedExtSet && !allowedExtSet.has(ext)) {
+      if (!isExtensionAllowed(ext, allowedExtSet)) {
         issues.push(`「${f.name}」格式不支持（仅支持 ${extensions?.map((e) => e.toUpperCase()).join(" / ")}）`);
         continue;
       }
@@ -275,26 +328,55 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
       return;
     }
 
+    const batch = multiple ? valid : [valid[0]];
+    uploadingCountRef.current += 1;
+    inFlightSlotsRef.current += batch.length;
     setUploading(true);
     setNotice(issues.length > 0 ? issues.join("；") : null);
     try {
-      const uploaded = await uploadFiles(multiple ? valid : [valid[0]]);
-      const next = multiple ? [...files, ...uploaded] : uploaded;
-      onFilesChange(next);
+      const uploaded = await uploadFiles(batch);
+      onFilesChange((prev) => {
+        if (!multiple) return uploaded;
+        const merged = [...prev, ...uploaded];
+        return merged.slice(0, maxFiles);
+      });
 
+      const encryptedPdfs = uploaded.filter(
+        (u) =>
+          u.meta.ext.toLowerCase() === ".pdf" &&
+          Boolean(u.meta.encrypted || u.meta.needs_password),
+      );
       const brokenPdfs = uploaded.filter(
-        (u) => u.meta.ext.toLowerCase() === ".pdf" && (!u.meta.pages || u.meta.pages <= 0),
+        (u) =>
+          u.meta.ext.toLowerCase() === ".pdf" &&
+          !u.meta.encrypted &&
+          !u.meta.needs_password &&
+          (!u.meta.pages || u.meta.pages <= 0),
       );
       if (brokenPdfs.length > 0) {
         const names = brokenPdfs.map((b) => `「${b.name}」`).join("、");
-        setNotice(`${names} 无法读取页数，文件可能已损坏或受密码保护`);
+        setNotice(`${names} 无法读取页数，文件可能已损坏`);
+      } else if (encryptedPdfs.length > 0) {
+        const names = encryptedPdfs.map((b) => `「${b.name}」`).join("、");
+        setNotice(`${names} 受打开密码保护，暂不直接预览，可直接输入密码解密`);
       }
     } catch (err) {
       setNotice(err instanceof Error ? err.message : "文件上传失败，请检查本地引擎连接");
     } finally {
-      setUploading(false);
+      inFlightSlotsRef.current = Math.max(0, inFlightSlotsRef.current - batch.length);
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
+      if (uploadingCountRef.current === 0) {
+        setUploading(false);
+      }
       if (inputRef.current) inputRef.current.value = "";
     }
+  };
+
+  uploadHandlerRef.current = validateAndUploadFiles;
+
+  const validateAndUploadBrowserFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    await validateAndUploadFiles(Array.from(fileList));
   };
 
   const handlePickFiles = async () => {
@@ -318,7 +400,9 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
           paths.length > remaining ? `超出数量限制，仅载入前 ${remaining} 个文件` : null,
         );
         const registered = await registerLocalPaths(sliced);
-        onFilesChange(multiple ? [...files, ...registered] : registered);
+        onFilesChange((prev) =>
+          multiple ? [...prev, ...registered].slice(0, maxFiles) : registered,
+        );
       } catch (err) {
         setNotice(err instanceof Error ? err.message : "选择本地文件失败");
       } finally {
@@ -332,15 +416,17 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const removeFile = (fileId: string) => {
     if (activeAudioId === fileId) setActiveAudioId(null);
     if (previewFile?.file_id === fileId) setPreviewFile(null);
-    onFilesChange(files.filter((f) => f.file_id !== fileId));
+    onFilesChange((prev) => prev.filter((f) => f.file_id !== fileId));
   };
 
   const moveFile = (fromIdx: number, toIdx: number) => {
-    if (fromIdx === toIdx || toIdx < 0 || toIdx >= files.length) return;
-    const copy = [...files];
-    const [moved] = copy.splice(fromIdx, 1);
-    copy.splice(toIdx, 0, moved);
-    onFilesChange(copy);
+    onFilesChange((prev) => {
+      if (fromIdx === toIdx || toIdx < 0 || toIdx >= prev.length) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return copy;
+    });
   };
 
   const handleRowClick = (f: UploadedFile) => {
@@ -355,11 +441,14 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
 
   // External file drag handlers (ignored when reordering internal rows)
   const isExternalFileDrag = (e: React.DragEvent) =>
-    dragRowIndexRef.current === null && e.dataTransfer.types.includes("Files");
+    dragRowIndexRef.current === null &&
+    (e.dataTransfer.types.includes("Files") || e.dataTransfer.items?.length > 0);
 
   const onContainerDragEnter = (e: React.DragEvent) => {
     if (!isExternalFileDrag(e)) return;
     e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
     dragDepthRef.current += 1;
     setDraggingExternal(true);
   };
@@ -367,12 +456,15 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const onContainerDragOver = (e: React.DragEvent) => {
     if (!isExternalFileDrag(e)) return;
     e.preventDefault();
+    e.stopPropagation();
     e.dataTransfer.dropEffect = "copy";
+    if (!draggingExternal) setDraggingExternal(true);
   };
 
   const onContainerDragLeave = (e: React.DragEvent) => {
     if (!isExternalFileDrag(e)) return;
     e.preventDefault();
+    e.stopPropagation();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) {
       setDraggingExternal(false);
@@ -382,9 +474,12 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const onContainerDrop = (e: React.DragEvent) => {
     if (!isExternalFileDrag(e)) return;
     e.preventDefault();
+    e.stopPropagation();
+    e.dataTransfer.dropEffect = "copy";
     dragDepthRef.current = 0;
     setDraggingExternal(false);
-    void validateAndUploadBrowserFiles(e.dataTransfer.files);
+    const dropped = extractFilesFromDataTransfer(e.dataTransfer);
+    void validateAndUploadFiles(dropped);
   };
 
   const limitSummary = multiple
@@ -541,9 +636,15 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                 const ext = f.meta.ext.toLowerCase();
                 const extLabel = ext.replace(".", "").toUpperCase() || "FILE";
                 const isAudio = AUDIO_EXTS.has(ext);
+                const isEncryptedPdf =
+                  ext === ".pdf" &&
+                  Boolean(f.meta.encrypted || f.meta.needs_password);
                 const canPreview = isAudio || QUICKLOOK_EXTS.has(ext);
                 const audioExpanded = isAudio && activeAudioId === f.file_id;
-                const isBrokenPdf = ext === ".pdf" && (!f.meta.pages || f.meta.pages <= 0);
+                const isBrokenPdf =
+                  ext === ".pdf" &&
+                  !isEncryptedPdf &&
+                  (!f.meta.pages || f.meta.pages <= 0);
                 const isDropTarget = dragOverRowIdx === idx;
 
                 return (
@@ -614,7 +715,22 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                           </div>
                         )}
 
-                        {THUMB_EXTS.has(ext) ? (
+                        {isEncryptedPdf ? (
+                          <span
+                            className="flex h-[54px] w-[42px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px]"
+                            style={{
+                              background: "var(--zone-accent-soft)",
+                              color: "var(--zone-accent)",
+                              border: "1px solid var(--zone-accent-border)",
+                            }}
+                            title="AES-256 加密 PDF（不请求缩略图）"
+                          >
+                            <Lock size={14} strokeWidth={2} />
+                            <span className="tabular-nums text-[8px] font-semibold tracking-wider">
+                              LOCK
+                            </span>
+                          </span>
+                        ) : THUMB_EXTS.has(ext) ? (
                           <FileCoverThumb
                             fileId={f.file_id}
                             ext={ext}
@@ -659,10 +775,22 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                                 ? ` · ${(f.meta.media.sample_rate / 1000).toFixed(1)} kHz`
                                 : ""}
                             </span>
+                            {isEncryptedPdf && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                                style={{
+                                  background: "var(--zone-accent-soft)",
+                                  color: "var(--zone-accent)",
+                                }}
+                              >
+                                <Lock size={10} />
+                                已加密（需密码解锁后预览）
+                              </span>
+                            )}
                             {isBrokenPdf && (
                               <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
                                 <AlertCircle size={11} />
-                                页数解析异常（可能损坏或加密）
+                                页数解析异常（文件可能已损坏）
                               </span>
                             )}
                           </div>
@@ -757,10 +885,29 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
 
           {multiple && (
             <div
-              className="tabular-nums flex items-center justify-between px-1 text-[11.5px]"
-              style={{ color: "var(--ink-muted)" }}
+              onClick={files.length < maxFiles ? handlePickFiles : undefined}
+              className={`tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-dashed px-3.5 py-2.5 text-[11.5px] transition-colors ${
+                files.length < maxFiles ? "cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03]" : ""
+              }`}
+              style={{
+                borderColor: draggingExternal
+                  ? "var(--zone-accent)"
+                  : "var(--drop-border)",
+                background: draggingExternal
+                  ? "var(--zone-accent-soft)"
+                  : "transparent",
+                color: draggingExternal
+                  ? "var(--zone-accent)"
+                  : "var(--ink-muted)",
+              }}
             >
-              <span>可直接继续拖入新文件到上方列表</span>
+              <span>
+                {uploading
+                  ? "正在连续导入文件..."
+                  : draggingExternal
+                    ? "松开即可继续追加文件"
+                    : "继续拖入文件到此处或按 Ctrl+V 粘贴（支持连续拖拽导入）"}
+              </span>
               <span>
                 {files.length} / {maxFiles} · 单文件上限 {maxFileSizeMB} MB
               </span>

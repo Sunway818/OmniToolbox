@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Loader2,
+  Lock,
   Pause,
   Play,
   Rows3,
@@ -61,6 +62,8 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
   const scrollViewportRef = useRef<HTMLDivElement>(null);
   const pageNodeRefs = useRef<Record<number, HTMLDivElement | null>>({});
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   // Custom video player state
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -74,11 +77,33 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
   const isTaskMode = !file && Boolean(task);
   const targetKey = file ? `f-${file.file_id}` : task ? `t-${task.task_id}` : "";
+  const isEncryptedTarget = Boolean(
+    file?.meta?.encrypted ||
+      file?.meta?.needs_password ||
+      task?.meta?.encrypted ||
+      task?.meta?.needs_password,
+  );
+
+  // Focus management & media teardown on open/close
+  useEffect(() => {
+    if (!file && !task) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    requestAnimationFrame(() => dialogRef.current?.focus());
+    return () => {
+      const v = videoRef.current;
+      if (v) {
+        v.pause();
+        v.removeAttribute("src");
+        v.load();
+      }
+      prevFocusRef.current?.focus?.();
+      prevFocusRef.current = null;
+    };
+  }, [targetKey, file, task]);
 
   useEffect(() => {
     if (!file && !task) return;
     let active = true;
-    setLoading(true);
     setError(null);
     setInfo(null);
     setPage(1);
@@ -88,6 +113,13 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
     setDuration(file?.meta.media?.duration || 0);
     pageNodeRefs.current = {};
 
+    // Never request /preview-info or /preview-page for password-locked PDFs (zero 422 traffic)
+    if (isEncryptedTarget) {
+      setLoading(false);
+      return;
+    }
+
+    setLoading(true);
     const req = file
       ? fetchPreviewInfo(file.file_id)
       : fetchTaskPreviewInfo(task!.task_id);
@@ -250,7 +282,12 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       onClick={onClose}
     >
       <div
-        className="glass-floating animate-spring-pop flex h-[88vh] w-[95vw] max-w-[1020px] flex-col overflow-hidden rounded-[28px]"
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-label={displayName}
+        tabIndex={-1}
+        className="glass-floating animate-spring-pop flex h-[88vh] w-[95vw] max-w-[1020px] flex-col overflow-hidden rounded-[28px] focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Minimalist Quick Look Header */}
@@ -376,7 +413,41 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
           }`}
           style={{ background: "var(--glass-subsurface)" }}
         >
-          {loading && (
+          {isEncryptedTarget && (
+            <div className="flex h-full items-center justify-center p-6">
+              <div
+                className="flex max-w-md flex-col items-center gap-3 rounded-[22px] px-7 py-6 text-center"
+                style={{
+                  background: "var(--glass-surface)",
+                  border: "1px solid var(--hairline-strong)",
+                }}
+              >
+                <span
+                  className="flex h-12 w-12 items-center justify-center rounded-2xl"
+                  style={{
+                    background: "var(--zone-accent-soft)",
+                    color: "var(--zone-accent)",
+                  }}
+                >
+                  <Lock size={22} strokeWidth={1.9} />
+                </span>
+                <div
+                  className="text-[15px] font-semibold"
+                  style={{ color: "var(--ink-primary)" }}
+                >
+                  该 PDF 受打开密码加密保护
+                </div>
+                <p
+                  className="text-[12.5px] leading-relaxed"
+                  style={{ color: "var(--ink-secondary)" }}
+                >
+                  为保护文档内容安全，加密 PDF 不会触发服务端页面渲染。请先在「PDF 专区 → 加密与解密」或工作流「PDF 加密/解密」节点输入密码解锁后再预览。
+                </p>
+              </div>
+            </div>
+          )}
+
+          {!isEncryptedTarget && loading && (
             <div className="flex h-full flex-col items-center justify-center gap-3 text-center">
               <Loader2
                 size={26}
@@ -416,9 +487,9 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                     src={pageUrl(pNum)}
                     alt={`${displayName} 第 ${pNum} 页`}
                     loading="lazy"
-                    className="max-w-full rounded-[12px] bg-white transition-all duration-200"
+                    className="max-w-full rounded-[12px] bg-white object-contain transition-all duration-200"
                     style={{
-                      width: `${zoom * 7.4}px`,
+                      width: `${Math.round(zoom * 6.8)}px`,
                       boxShadow:
                         "0 18px 46px -16px rgba(38, 29, 20, 0.22), 0 2px 6px rgba(0, 0, 0, 0.05)",
                     }}
@@ -452,7 +523,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 </button>
               )}
 
-              <div className="relative my-auto flex items-center justify-center">
+              <div className="relative my-auto flex max-h-full max-w-full items-center justify-center">
                 {pageLoading && (
                   <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-black/5 backdrop-blur-[2px]">
                     <Loader2
@@ -468,9 +539,13 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   alt={`${displayName} 第 ${page} 页`}
                   onLoad={() => setPageLoading(false)}
                   onError={() => setPageLoading(false)}
-                  className="max-w-none rounded-[14px] bg-white transition-all duration-240"
+                  className={`rounded-[14px] bg-white object-contain transition-all duration-240 ${
+                    zoom === 100
+                      ? "max-h-[calc(88vh-156px)] max-w-full w-auto h-auto"
+                      : "max-w-none"
+                  }`}
                   style={{
-                    width: `${zoom * 7.4}px`,
+                    width: zoom === 100 ? undefined : `${Math.round(zoom * 7.2)}px`,
                     boxShadow:
                       "0 24px 60px -18px rgba(38, 29, 20, 0.24), 0 2px 8px rgba(0, 0, 0, 0.06)",
                   }}
@@ -499,7 +574,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
             <img
               src={rawUrl}
               alt={displayName}
-              className="max-h-full rounded-[16px] object-contain transition-transform duration-240"
+              className="max-h-full max-w-full rounded-[16px] object-contain transition-transform duration-240"
               style={{
                 transform: `scale(${zoom / 100})`,
                 boxShadow: "0 24px 60px -18px rgba(38, 29, 20, 0.24)",

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { ArrowRight, Scissors } from "lucide-react";
 import {
   compressVideos,
@@ -7,13 +7,16 @@ import {
   UploadedFile,
   videoToGif,
 } from "../api/client";
-import { FileDropzone } from "../components/FileDropzone";
+import { FileDropzone, type FilesStateUpdate } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { useAppStore } from "../stores/useAppStore";
 import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
+
+const EMPTY_FILES: UploadedFile[] = [];
+const EMPTY_TASK_IDS: string[] = [];
 
 export type VideoZoneId =
   | "video-compress"
@@ -26,40 +29,116 @@ interface VideoZoneProps {
 }
 
 export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
-  const { enqueueTasks, health } = useAppStore();
-  const [files, setFiles] = useState<UploadedFile[]>([]);
-  const [recentTaskIds, setRecentTaskIds] = useState<string[]>([]);
+  const bucket = `video:${zone}`;
+  const enqueueTasks = useAppStore((s) => s.enqueueTasks);
+  const health = useAppStore((s) => s.health);
+  const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
+  const recentTaskIds = useAppStore(
+    (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
+  );
+  const savedParams = useAppStore((s) => s.zoneParams[bucket]);
+  const setZoneFiles = useAppStore((s) => s.setZoneFiles);
+  const setZoneRecentTaskIds = useAppStore((s) => s.setZoneRecentTaskIds);
+  const patchZoneParams = useAppStore((s) => s.patchZoneParams);
+
+  const setFiles = useCallback(
+    (next: FilesStateUpdate) => setZoneFiles(bucket, next),
+    [bucket, setZoneFiles],
+  );
+  const setRecentTaskIds = useCallback(
+    (ids: string[]) => setZoneRecentTaskIds(bucket, ids),
+    [bucket, setZoneRecentTaskIds],
+  );
+
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   // Compress
   const [preset, setPreset] = useState<
     "wechat" | "light" | "balanced" | "high" | "custom"
-  >("balanced");
+  >(
+    (savedParams?.preset as
+      | "wechat"
+      | "light"
+      | "balanced"
+      | "high"
+      | "custom") || "balanced",
+  );
   const [resolution, setResolution] = useState<
     "original" | "1080p" | "720p" | "480p"
-  >("original");
-  const [crf, setCrf] = useState(26);
+  >(
+    (savedParams?.resolution as "original" | "1080p" | "720p" | "480p") ||
+      "original",
+  );
+  const [crf, setCrf] = useState(
+    typeof savedParams?.crf === "number" ? savedParams.crf : 26,
+  );
 
   // Trim & GIF range
-  const [startTime, setStartTime] = useState("00:00:00");
-  const [endTime, setEndTime] = useState("00:00:10");
-  const [losslessTrim, setLosslessTrim] = useState(false);
+  const [startTime, setStartTime] = useState(
+    typeof savedParams?.startTime === "string"
+      ? savedParams.startTime
+      : "00:00:00",
+  );
+  const [endTime, setEndTime] = useState(
+    typeof savedParams?.endTime === "string"
+      ? savedParams.endTime
+      : "00:00:10",
+  );
+  const [losslessTrim, setLosslessTrim] = useState(
+    typeof savedParams?.losslessTrim === "boolean"
+      ? savedParams.losslessTrim
+      : false,
+  );
   const [timelineOpen, setTimelineOpen] = useState(false);
 
   // Convert
-  const [targetFormat, setTargetFormat] = useState<"mp4" | "mov" | "mkv" | "webm">(
-    "mp4",
+  const [targetFormat, setTargetFormat] = useState<
+    "mp4" | "mov" | "mkv" | "webm"
+  >(
+    (savedParams?.targetFormat as "mp4" | "mov" | "mkv" | "webm") || "mp4",
   );
-  const [muteAudio, setMuteAudio] = useState(false);
+  const [muteAudio, setMuteAudio] = useState(
+    typeof savedParams?.muteAudio === "boolean" ? savedParams.muteAudio : false,
+  );
 
   // GIF
-  const [gifFps, setGifFps] = useState(12);
-  const [gifWidth, setGifWidth] = useState(480);
+  const [gifFps, setGifFps] = useState(
+    typeof savedParams?.gifFps === "number" ? savedParams.gifFps : 12,
+  );
+  const [gifWidth, setGifWidth] = useState(
+    typeof savedParams?.gifWidth === "number" ? savedParams.gifWidth : 480,
+  );
 
   useEffect(() => {
-    setFiles([]);
-    setRecentTaskIds([]);
+    patchZoneParams(bucket, {
+      preset,
+      resolution,
+      crf,
+      startTime,
+      endTime,
+      losslessTrim,
+      targetFormat,
+      muteAudio,
+      gifFps,
+      gifWidth,
+    });
+  }, [
+    bucket,
+    patchZoneParams,
+    preset,
+    resolution,
+    crf,
+    startTime,
+    endTime,
+    losslessTrim,
+    targetFormat,
+    muteAudio,
+    gifFps,
+    gifWidth,
+  ]);
+
+  useEffect(() => {
     setErrMsg(null);
     setTimelineOpen(false);
   }, [zone]);

@@ -1,20 +1,24 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight, ImagePlus, Loader2 } from "lucide-react";
 import {
   compressImages,
   convertImages,
   imagesToPdf,
+  PdfPageSizeMode,
   resizeRotateImages,
   UploadedFile,
   uploadFiles,
   watermarkImages,
 } from "../api/client";
-import { FileDropzone } from "../components/FileDropzone";
+import { FileDropzone, type FilesStateUpdate } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { useAppStore } from "../stores/useAppStore";
+
+const EMPTY_FILES: UploadedFile[] = [];
+const EMPTY_TASK_IDS: string[] = [];
 
 export type ImageZoneId =
   | "img-compress"
@@ -28,53 +32,167 @@ interface ImageZoneProps {
 }
 
 export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
-  const { enqueueTasks } = useAppStore();
-  const [files, setFiles] = useState<UploadedFile[]>([]);
-  const [recentTaskIds, setRecentTaskIds] = useState<string[]>([]);
+  const bucket = `img:${zone}`;
+  const enqueueTasks = useAppStore((s) => s.enqueueTasks);
+  const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
+  const recentTaskIds = useAppStore(
+    (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
+  );
+  const wmLogoFile = useAppStore(
+    (s) => s.zoneLogos["img:img-watermark:logo"] ?? null,
+  );
+  const savedParams = useAppStore((s) => s.zoneParams[bucket]);
+  const setZoneFiles = useAppStore((s) => s.setZoneFiles);
+  const setZoneRecentTaskIds = useAppStore((s) => s.setZoneRecentTaskIds);
+  const setZoneLogo = useAppStore((s) => s.setZoneLogo);
+  const patchZoneParams = useAppStore((s) => s.patchZoneParams);
+
+  const setFiles = useCallback(
+    (next: FilesStateUpdate) => setZoneFiles(bucket, next),
+    [bucket, setZoneFiles],
+  );
+  const setRecentTaskIds = useCallback(
+    (ids: string[]) => setZoneRecentTaskIds(bucket, ids),
+    [bucket, setZoneRecentTaskIds],
+  );
+
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
 
   // Compress params
   const [compressPreset, setCompressPreset] = useState<
     "light" | "balanced" | "extreme" | "custom"
-  >("balanced");
-  const [quality, setQuality] = useState(80);
-  const [stripExif, setStripExif] = useState(true);
+  >((savedParams?.compressPreset as "light" | "balanced" | "extreme" | "custom") || "balanced");
+  const [quality, setQuality] = useState(
+    typeof savedParams?.quality === "number" ? savedParams.quality : 80,
+  );
+  const [stripExif, setStripExif] = useState(
+    typeof savedParams?.stripExif === "boolean" ? savedParams.stripExif : true,
+  );
 
   // Convert params
   const [targetFormat, setTargetFormat] = useState<
     "jpg" | "png" | "webp" | "bmp" | "ico"
-  >("webp");
-  const [bgColor, setBgColor] = useState("#FFFFFF");
+  >((savedParams?.targetFormat as "jpg" | "png" | "webp" | "bmp" | "ico") || "webp");
+  const [bgColor, setBgColor] = useState(
+    typeof savedParams?.bgColor === "string" ? savedParams.bgColor : "#FFFFFF",
+  );
 
   // Resize & Rotate params
-  const [resizeMode, setResizeMode] = useState<"percent" | "exact">("percent");
-  const [percent, setPercent] = useState(50);
-  const [targetWidth, setTargetWidth] = useState<string>("1920");
-  const [targetHeight, setTargetHeight] = useState<string>("");
-  const [keepAspect, setKeepAspect] = useState(true);
-  const [rotateAngle, setRotateAngle] = useState(0);
+  const [resizeMode, setResizeMode] = useState<"percent" | "exact">(
+    (savedParams?.resizeMode as "percent" | "exact") || "percent",
+  );
+  const [percent, setPercent] = useState(
+    typeof savedParams?.percent === "number" ? savedParams.percent : 50,
+  );
+  const [targetWidth, setTargetWidth] = useState<string>(
+    typeof savedParams?.targetWidth === "string" ? savedParams.targetWidth : "1920",
+  );
+  const [targetHeight, setTargetHeight] = useState<string>(
+    typeof savedParams?.targetHeight === "string" ? savedParams.targetHeight : "",
+  );
+  const [keepAspect, setKeepAspect] = useState(
+    typeof savedParams?.keepAspect === "boolean" ? savedParams.keepAspect : true,
+  );
+  const [rotateAngle, setRotateAngle] = useState(
+    typeof savedParams?.rotateAngle === "number" ? savedParams.rotateAngle : 0,
+  );
 
   // Watermark params
-  const [wmMode, setWmMode] = useState<"text" | "image">("text");
-  const [wmText, setWmText] = useState("OmniToolbox · 仅供内部使用");
+  const [wmMode, setWmMode] = useState<"text" | "image">(
+    (savedParams?.wmMode as "text" | "image") || "text",
+  );
+  const [wmText, setWmText] = useState(
+    typeof savedParams?.wmText === "string"
+      ? savedParams.wmText
+      : "OmniToolbox · 仅供内部使用",
+  );
   const [wmPosition, setWmPosition] = useState<
     "tile" | "center" | "top_left" | "top_right" | "bottom_left" | "bottom_right"
-  >("tile");
-  const [wmOpacity, setWmOpacity] = useState(0.28);
-  const [wmFontSize, setWmFontSize] = useState(32);
-  const [wmAngle, setWmAngle] = useState(-30);
-  const [wmColor, setWmColor] = useState("#1D1D1F");
-  const [wmLogoFile, setWmLogoFile] = useState<UploadedFile | null>(null);
+  >(
+    (savedParams?.wmPosition as
+      | "tile"
+      | "center"
+      | "top_left"
+      | "top_right"
+      | "bottom_left"
+      | "bottom_right") || "tile",
+  );
+  const [wmOpacity, setWmOpacity] = useState(
+    typeof savedParams?.wmOpacity === "number" ? savedParams.wmOpacity : 0.28,
+  );
+  const [wmFontSize, setWmFontSize] = useState(
+    typeof savedParams?.wmFontSize === "number" ? savedParams.wmFontSize : 32,
+  );
+  const [wmAngle, setWmAngle] = useState(
+    typeof savedParams?.wmAngle === "number" ? savedParams.wmAngle : -30,
+  );
+  const [wmColor, setWmColor] = useState(
+    typeof savedParams?.wmColor === "string" ? savedParams.wmColor : "#1D1D1F",
+  );
   const [logoUploading, setLogoUploading] = useState(false);
   const logoInputRef = useRef<HTMLInputElement>(null);
 
-  // Images -> PDF param
-  const [outputName, setOutputName] = useState("images_combined.pdf");
+  // Images -> PDF params
+  const [outputName, setOutputName] = useState(
+    typeof savedParams?.outputName === "string"
+      ? savedParams.outputName
+      : "images_combined.pdf",
+  );
+  const [pdfPageSize, setPdfPageSize] = useState<PdfPageSizeMode>(
+    (savedParams?.pdfPageSize as PdfPageSizeMode) || "a4",
+  );
+
+  // Save non-secret params back to session store so switching zones/studios preserves choices
+  useEffect(() => {
+    patchZoneParams(bucket, {
+      compressPreset,
+      quality,
+      stripExif,
+      targetFormat,
+      bgColor,
+      resizeMode,
+      percent,
+      targetWidth,
+      targetHeight,
+      keepAspect,
+      rotateAngle,
+      wmMode,
+      wmText,
+      wmPosition,
+      wmOpacity,
+      wmFontSize,
+      wmAngle,
+      wmColor,
+      outputName,
+      pdfPageSize,
+    });
+  }, [
+    bucket,
+    patchZoneParams,
+    compressPreset,
+    quality,
+    stripExif,
+    targetFormat,
+    bgColor,
+    resizeMode,
+    percent,
+    targetWidth,
+    targetHeight,
+    keepAspect,
+    rotateAngle,
+    wmMode,
+    wmText,
+    wmPosition,
+    wmOpacity,
+    wmFontSize,
+    wmAngle,
+    wmColor,
+    outputName,
+    pdfPageSize,
+  ]);
 
   useEffect(() => {
-    setFiles([]);
-    setRecentTaskIds([]);
     setErrMsg(null);
   }, [zone]);
 
@@ -84,7 +202,7 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
     setErrMsg(null);
     try {
       const uploaded = await uploadFiles([raw[0]]);
-      if (uploaded[0]) setWmLogoFile(uploaded[0]);
+      if (uploaded[0]) setZoneLogo("img:img-watermark:logo", uploaded[0]);
     } catch (err) {
       setErrMsg(err instanceof Error ? err.message : "上传 Logo 图片失败");
     } finally {
@@ -144,6 +262,7 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
         tasks = await imagesToPdf({
           file_ids: fileIds,
           output_name: outputName,
+          page_size: pdfPageSize,
         });
       }
       enqueueTasks(tasks);
@@ -182,7 +301,7 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
     },
     "img-pdf": {
       label: "点击或拖入多张图片合成 PDF",
-      hint: "支持拖拽调整页面先后顺序，按原图清晰度无损合成单份 PDF",
+      hint: "支持拖拽调整顺序与 Ctrl+V 粘贴，默认自动统一标准 A4 页面尺寸并居中适配",
       cta: `合成 PDF (${files.length})`,
       reorderable: true,
     },
@@ -192,8 +311,8 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
     <div className="space-y-5">
       <GlassStage className="p-5 sm:p-8">
         <FileDropzone
-          accept=".png,.jpg,.jpeg,.webp,.bmp,.gif"
-          extensions={["png", "jpg", "jpeg", "webp", "bmp", "gif"]}
+          accept=".png,.jpg,.jpeg,.jfif,.webp,.bmp,.gif"
+          extensions={["png", "jpg", "jpeg", "jfif", "webp", "bmp", "gif"]}
           multiple
           reorderable={dropCfg.reorderable}
           maxFiles={50}
@@ -490,15 +609,28 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
               )}
 
               {zone === "img-pdf" && (
-                <label className="inline-flex items-center gap-2 text-[13px]">
-                  <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
-                  <input
-                    type="text"
-                    value={outputName}
-                    onChange={(e) => setOutputName(e.target.value)}
-                    className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
+                <>
+                  <MacSelect
+                    label="页面排版"
+                    value={pdfPageSize}
+                    onChange={(v) => setPdfPageSize(v as PdfPageSizeMode)}
+                    options={[
+                      { value: "a4", label: "标准 A4 统一页面 (推荐)" },
+                      { value: "a4_auto", label: "A4 自动适配横竖屏" },
+                      { value: "fit_width", label: "统一页宽铺满 (适合长图)" },
+                      { value: "original", label: "保留原图像素尺寸" },
+                    ]}
                   />
-                </label>
+                  <label className="inline-flex items-center gap-2 text-[13px]">
+                    <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
+                    <input
+                      type="text"
+                      value={outputName}
+                      onChange={(e) => setOutputName(e.target.value)}
+                      className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
+                    />
+                  </label>
+                </>
               )}
             </div>
 

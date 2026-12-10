@@ -10,6 +10,7 @@
   --bg-glow-br: rgba(218, 206, 189, 0.46);
 
   --glass-sidebar: rgba(247, 244, 238, 0.64);
+  --glass-topbar: rgba(243, 239, 232, 0.86);
   --glass-stage: rgba(255, 253, 249, 0.72);
   --glass-elevated: rgba(255, 254, 251, 0.92);
   --glass-subsurface: rgba(250, 247, 241, 0.56);
@@ -94,6 +95,7 @@
   --bg-glow-br: rgba(44, 42, 40, 0.26);
 
   --glass-sidebar: rgba(28, 28, 30, 0.78);
+  --glass-topbar: rgba(28, 28, 30, 0.86);
   --glass-stage: rgba(36, 36, 39, 0.78);
   --glass-elevated: rgba(48, 48, 52, 0.92);
   --glass-subsurface: rgba(26, 26, 29, 0.56);
@@ -249,6 +251,13 @@ body::before {
   backdrop-filter: blur(28px) saturate(145%);
   -webkit-backdrop-filter: blur(28px) saturate(145%);
   border-right: 1px solid var(--hairline);
+}
+
+.glass-topbar {
+  background: var(--glass-topbar);
+  backdrop-filter: blur(22px) saturate(145%);
+  -webkit-backdrop-filter: blur(22px) saturate(145%);
+  border-bottom: 1px solid var(--hairline);
 }
 
 .glass-stage {

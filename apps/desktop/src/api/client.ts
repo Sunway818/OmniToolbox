@@ -1,4 +1,4 @@
-/** Dual-mode API client: works seamlessly against local Python sidecar or Phase 2 cloud API. */
+/** Dual-mode API client: trusted desktop session auth + resilient SSE/poll task observation. */
 
 export interface DependencyStatus {
   available: boolean;
@@ -28,6 +28,10 @@ export interface UploadedFile {
     ext: string;
     pages?: number;
     encrypted?: boolean;
+    needs_password?: boolean;
+    permissions_locked?: boolean;
+    animated?: boolean;
+    frames?: number;
     width?: number;
     height?: number;
     media?: {
@@ -63,20 +67,206 @@ export interface TaskRecord {
   updated_at: number;
 }
 
-const DEFAULT_LOCAL_API = "http://127.0.0.1:18765";
+export class ApiHttpError extends Error {
+  status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = "ApiHttpError";
+    this.status = status;
+  }
+}
+
+let trustedEngineOrigin = "http://127.0.0.1:18765";
+export const SESSION_HEADER_NAME = "X-Omni-Session";
+
+// Strictly in-memory session token (NEVER persisted to localStorage, URLs, logs, or workflow saves)
+let _inMemorySessionToken: string | null = null;
+let _sessionInitPromise: Promise<void> | null = null;
+
+/** Test/runtime helper to set the in-memory session token without touching storage. */
+export function setInMemorySessionToken(token: string | null): void {
+  _inMemorySessionToken = token && token.trim() ? token.trim() : null;
+  _sessionInitPromise = null;
+}
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+function isLocalViteOrigin(): boolean {
+  if (typeof window === "undefined" || isTauriRuntime()) return false;
+  const { hostname, protocol } = window.location;
+  return protocol === "http:" && (hostname === "localhost" || hostname === "127.0.0.1");
+}
 
 export function getApiBase(): string {
-  return localStorage.getItem("omni_api_base") || DEFAULT_LOCAL_API;
+  const saved =
+    typeof localStorage !== "undefined" ? localStorage.getItem("omni_api_base") : null;
+  if (saved && saved.trim()) {
+    return saved.trim().replace(/\/+$/, "");
+  }
+  // On Vite dev/preview (localhost:1420), use same-origin /api proxy so HttpOnly SameSite=Strict
+  // cookies work seamlessly for EventSource, <img>/<audio>/<video> Range, and downloads.
+  if (isLocalViteOrigin()) {
+    return "";
+  }
+  return trustedEngineOrigin;
 }
 
 export function setApiBase(url: string): void {
-  localStorage.setItem("omni_api_base", url.replace(/\/+$/, ""));
+  const cleaned = url.trim().replace(/\/+$/, "");
+  if (typeof localStorage !== "undefined") {
+    if (cleaned) {
+      localStorage.setItem("omni_api_base", cleaned);
+    } else {
+      localStorage.removeItem("omni_api_base");
+    }
+  }
+  _sessionInitPromise = null;
+}
+
+async function resolveSessionToken(): Promise<string | null> {
+  if (_inMemorySessionToken) return _inMemorySessionToken;
+  if (isTauriRuntime()) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const session = await invoke<[string, number] | null>("get_engine_session");
+      const token = session?.[0];
+      if (session && token && token.trim()) {
+        trustedEngineOrigin = `http://127.0.0.1:${session[1]}`;
+        _inMemorySessionToken = token.trim();
+        return _inMemorySessionToken;
+      }
+    } catch {
+      // ignore if command unavailable
+    }
+  }
+  return null;
+}
+
+/**
+ * Establish an HttpOnly desktop session cookie on the engine for native EventSource,
+ * <img>/<audio>/<video> Range requests, and downloads (zero secrets in URLs).
+ */
+export async function ensureDesktopSession(): Promise<void> {
+  if (getApiBase() !== trustedEngineOrigin) return;
+  if (_sessionInitPromise) return _sessionInitPromise;
+  const handshake = async () => {
+    const token = await resolveSessionToken();
+    if (!token) return;
+    try {
+      const status = await fetch(trustedEngineOrigin + "/api/v1/auth/status", {
+        credentials: "include", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
+      });
+      if (status.ok) return;
+      if (status.status === 401) {
+        await fetch(trustedEngineOrigin + "/api/v1/auth/session", {
+          method: "POST", credentials: "include", redirect: "error", signal: AbortSignal.timeout(5000),
+          headers: { [SESSION_HEADER_NAME]: token },
+        });
+      }
+    } catch {
+      // The engine may be restarting. The next call probes the real cookie again.
+    }
+  };
+  const pending = handshake();
+  _sessionInitPromise = pending;
+  try { await pending; } finally {
+    if (_sessionInitPromise === pending) _sessionInitPromise = null;
+  }
+}
+
+async function buildAuthHeaders(base: string, extra?: HeadersInit): Promise<Headers> {
+  const headers = new Headers(extra);
+  headers.delete(SESSION_HEADER_NAME);
+  if (base === trustedEngineOrigin) {
+    const token = await resolveSessionToken();
+    if (token) headers.set(SESSION_HEADER_NAME, token);
+  } else if (base === "" && isLocalViteOrigin()) {
+    headers.set("X-Omni-Preview", "1");
+  }
+  return headers;
+}
+
+export async function initializeDesktopAccess(): Promise<void> {
+  if (isLocalViteOrigin()) {
+    const code = new URLSearchParams(location.hash.slice(1)).get("omni-pair");
+    if (code) {
+      history.replaceState(null, "", location.pathname + location.search);
+      await fetch("/api/browser-pair", {
+        method: "POST", credentials: "same-origin", redirect: "error",
+        headers: { "X-Omni-Pair": code },
+      }).catch(() => undefined);
+    }
+  }
+  if (!isTauriRuntime()) return;
+  await resolveSessionToken();
+  await ensureDesktopSession();
+  window.addEventListener("focus", () => { void ensureDesktopSession(); });
+  window.addEventListener("online", () => { void ensureDesktopSession(); });
+
+  // Native elements cannot attach a request header. If cookies are expired or
+  // WebView policy blocks cross-site cookies, retry the exact resource by ticket.
+  const ticketFor = async (url: URL) => {
+    if (getApiBase() !== trustedEngineOrigin || url.origin !== trustedEngineOrigin ||
+        !url.pathname.startsWith("/api/v1/")) return null;
+    const response = await fetch(trustedEngineOrigin + "/api/v1/auth/ticket", {
+      method: "POST", redirect: "error",
+      headers: await buildAuthHeaders(trustedEngineOrigin, { "Content-Type": "application/json" }),
+      body: JSON.stringify({ path_prefix: url.pathname }),
+    });
+    if (!response.ok) return null;
+    const { ticket } = await response.json();
+    url.searchParams.set("ticket", ticket);
+    return url.href;
+  };
+  document.addEventListener("error", (event) => {
+    const element = event.target;
+    if (!(element instanceof HTMLImageElement || element instanceof HTMLMediaElement) || !element.src) return;
+    const url = new URL(element.src);
+    if (url.origin !== trustedEngineOrigin || (url.searchParams.has("ticket") && Date.now() < Number(element.dataset.omniExpiry || 0)) ||
+        getApiBase() !== trustedEngineOrigin || element.dataset.omniRetry === element.src) return;
+    const original = element.src;
+    element.dataset.omniRetry = original;
+    event.stopImmediatePropagation();
+    void ticketFor(url).catch(() => null).then((href) => {
+      if (!element.isConnected || element.src !== original) return;
+      if (href) {
+        element.dataset.omniExpiry = String(Date.now() + 285_000);
+        element.src = href;
+      }
+      else element.dispatchEvent(new Event("error"));
+    });
+  }, true);
+  document.addEventListener("click", (event) => {
+    const link = event.target instanceof Element ? event.target.closest<HTMLAnchorElement>("a[download]") : null;
+    if (!link || getApiBase() !== trustedEngineOrigin) return;
+    const url = new URL(link.href);
+    if (url.origin !== trustedEngineOrigin || !url.pathname.startsWith("/api/v1/") || url.searchParams.has("ticket")) return;
+    event.preventDefault();
+    void ticketFor(url).catch(() => null).then((href) => {
+      if (!href) { window.alert("下载授权失败，请检查本地引擎连接并重试"); return; }
+      const download = document.createElement("a");
+      download.href = href;
+      download.download = link.download;
+      download.click();
+    });
+  }, true);
 }
 
 async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`${getApiBase()}${path}`, {
-    headers: { "Content-Type": "application/json", ...(init?.headers || {}) },
+  const base = getApiBase();
+  await ensureDesktopSession();
+  const headers = await buildAuthHeaders(base, init?.headers);
+  if (!headers.has("Content-Type") && !(init?.body instanceof FormData)) {
+    headers.set("Content-Type", "application/json");
+  }
+  const res = await fetch(`${base}${path}`, {
     ...init,
+    redirect: "error",
+    credentials: base === trustedEngineOrigin || base === "" ? "include" : "omit",
+    headers,
   });
   if (!res.ok) {
     let detail = `请求失败 (${res.status})`;
@@ -86,7 +276,7 @@ async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore json parse error
     }
-    throw new Error(detail);
+    throw new ApiHttpError(res.status, detail);
   }
   return res.json() as Promise<T>;
 }
@@ -109,14 +299,27 @@ export async function updateEngineSettings(payload: {
 }
 
 export async function uploadFiles(files: File[]): Promise<UploadedFile[]> {
+  const base = getApiBase();
+  await ensureDesktopSession();
   const form = new FormData();
   files.forEach((f) => form.append("files", f));
-  const res = await fetch(`${getApiBase()}/api/v1/files/upload`, {
+  const headers = await buildAuthHeaders(base);
+  const res = await fetch(`${base}/api/v1/files/upload`, {
     method: "POST",
+    redirect: "error",
+    credentials: base === trustedEngineOrigin || base === "" ? "include" : "omit",
+    headers,
     body: form,
   });
   if (!res.ok) {
-    throw new Error(`上传文件失败 (${res.status})`);
+    let detail = `上传文件失败 (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // ignore
+    }
+    throw new ApiHttpError(res.status, detail);
   }
   const data = (await res.json()) as { files: UploadedFile[] };
   return data.files;
@@ -128,6 +331,16 @@ export async function registerLocalPaths(paths: string[]): Promise<UploadedFile[
     body: JSON.stringify({ paths }),
   });
   return data.files;
+}
+
+export async function verifyFiles(
+  fileIds: string[],
+): Promise<{ existing: string[]; missing: string[] }> {
+  if (fileIds.length === 0) return { existing: [], missing: [] };
+  return requestJson<{ existing: string[]; missing: string[] }>("/api/v1/files/verify", {
+    method: "POST",
+    body: JSON.stringify({ file_ids: fileIds }),
+  });
 }
 
 // Document endpoints
@@ -145,9 +358,12 @@ export async function batchConvertDocs(payload: {
   return data.tasks;
 }
 
+export type PdfPageSizeMode = "a4" | "a4_auto" | "fit_width" | "original";
+
 export async function imagesToPdf(payload: {
   file_ids: string[];
   output_name?: string;
+  page_size?: PdfPageSizeMode;
 }): Promise<TaskRecord[]> {
   const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/doc/images-to-pdf", {
     method: "POST",
@@ -160,6 +376,7 @@ export async function imagesToPdf(payload: {
 export async function mergePdfs(payload: {
   file_ids: string[];
   output_name?: string;
+  normalize_a4?: boolean;
 }): Promise<TaskRecord[]> {
   const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/pdf/merge", {
     method: "POST",
@@ -428,6 +645,10 @@ export async function listTasks(): Promise<TaskRecord[]> {
   return data.tasks;
 }
 
+export async function getTask(taskId: string): Promise<TaskRecord> {
+  return requestJson<TaskRecord>(`/api/v1/tasks/${taskId}`);
+}
+
 export async function cancelTask(taskId: string): Promise<void> {
   await requestJson(`/api/v1/tasks/${taskId}/cancel`, { method: "POST" });
 }
@@ -436,8 +657,20 @@ export async function clearFinishedTasks(): Promise<void> {
   await requestJson("/api/v1/tasks/clear-finished", { method: "POST" });
 }
 
-export function getDownloadUrl(taskId: string): string {
-  return `${getApiBase()}/api/v1/tasks/${taskId}/download`;
+export function getDownloadUrl(taskId: string, filename?: string): string {
+  const base = `${getApiBase()}/api/v1/tasks/${taskId}/download`;
+  if (filename && filename.trim()) {
+    return `${base}?filename=${encodeURIComponent(filename.trim())}`;
+  }
+  return base;
+}
+
+export function getFileDownloadUrl(fileId: string, filename?: string): string {
+  const base = `${getApiBase()}/api/v1/files/${fileId}/download`;
+  if (filename && filename.trim()) {
+    return `${base}?filename=${encodeURIComponent(filename.trim())}`;
+  }
+  return base;
 }
 
 export function getTaskRawUrl(taskId: string): string {
@@ -483,30 +716,165 @@ export function getThumbnailUrl(fileId: string, width = 220): string {
   return `${getApiBase()}/api/v1/files/${fileId}/thumbnail?width=${width}`;
 }
 
+export interface TaskEventSubscriptionOptions {
+  onNotFound?: (taskId: string) => void;
+  onError?: (err: Error) => void;
+  pollIntervalMs?: number;
+  maxReconnects?: number;
+  maxConsecutivePollErrors?: number;
+}
+
+export function isTerminalTaskStatus(status: TaskRecord["status"]): boolean {
+  return status === "done" || status === "error" || status === "cancelled";
+}
+
+/**
+ * Subscribe to a task's real-time SSE stream with automatic poll fallback + bounded reconnects.
+ * Cleans up EventSource, reconnect timers, poll timers, and unload listeners on terminal state,
+ * 404 (engine restart / vanished task), or explicit unsubscribe.
+ */
 export function subscribeTaskEvents(
   taskId: string,
   onUpdate: (task: TaskRecord) => void,
+  options?: TaskEventSubscriptionOptions,
 ): () => void {
-  const es = new EventSource(`${getApiBase()}/api/v1/tasks/${taskId}/events`);
-  es.onmessage = (evt) => {
-    try {
-      const parsed = JSON.parse(evt.data) as TaskRecord;
-      if (parsed.task_id) {
-        onUpdate(parsed);
-        if (["done", "error", "cancelled"].includes(parsed.status)) {
-          es.close();
-        }
-      }
-    } catch {
-      // ignore malformed event
+  const pollIntervalMs = options?.pollIntervalMs ?? 1200;
+  const maxReconnects = options?.maxReconnects ?? 3;
+  const maxConsecutivePollErrors = options?.maxConsecutivePollErrors ?? 8;
+
+  let closed = false;
+  let es: EventSource | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let reconnectAttempts = 0;
+  let consecutivePollErrors = 0;
+  let pollInFlight = false;
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    if (es) {
+      es.onmessage = null;
+      es.onerror = null;
+      es.close();
+      es = null;
+    }
+    if (pollTimer !== null) {
+      clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (reconnectTimer !== null) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("beforeunload", cleanup);
     }
   };
-  es.onerror = () => {
-    es.close();
-  };
-  return () => es.close();
-}
 
-export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  if (typeof window !== "undefined") {
+    window.addEventListener("beforeunload", cleanup);
+  }
+
+  const handleRecord = (record: TaskRecord) => {
+    if (closed) return;
+    consecutivePollErrors = 0;
+    onUpdate(record);
+    if (isTerminalTaskStatus(record.status)) {
+      cleanup();
+    }
+  };
+
+  const pollOnce = async () => {
+    if (closed || pollInFlight) return;
+    pollInFlight = true;
+    try {
+      const rec = await getTask(taskId);
+      handleRecord(rec);
+    } catch (err) {
+      if (closed) return;
+      if (err instanceof ApiHttpError && err.status === 404) {
+        cleanup();
+        options?.onNotFound?.(taskId);
+        return;
+      }
+      consecutivePollErrors += 1;
+      if (consecutivePollErrors >= maxConsecutivePollErrors) {
+        cleanup();
+        options?.onError?.(
+          err instanceof Error ? err : new Error("任务状态同步中断，请检查本地引擎连接"),
+        );
+      }
+    } finally {
+      pollInFlight = false;
+    }
+  };
+
+  const ensureFallbackPolling = () => {
+    if (closed || pollTimer !== null) return;
+    void pollOnce();
+    pollTimer = setInterval(() => {
+      void pollOnce();
+    }, pollIntervalMs);
+  };
+
+  const openStream = () => {
+    if (closed) return;
+    if (typeof EventSource === "undefined") {
+      ensureFallbackPolling();
+      return;
+    }
+    try {
+      es = new EventSource(`${getApiBase()}/api/v1/tasks/${taskId}/events`, {
+        withCredentials: getApiBase() === trustedEngineOrigin || getApiBase() === "",
+      });
+    } catch {
+      ensureFallbackPolling();
+      return;
+    }
+
+    es.onmessage = (evt) => {
+      if (closed) return;
+      try {
+        const parsed = JSON.parse(evt.data) as TaskRecord & { error?: string };
+        if (parsed.error === "not_found" && !parsed.task_id) {
+          cleanup();
+          options?.onNotFound?.(taskId);
+          return;
+        }
+        if (parsed.task_id) {
+          reconnectAttempts = 0;
+          handleRecord(parsed);
+        }
+      } catch {
+        // ignore malformed event frames
+      }
+    };
+
+    es.onerror = () => {
+      if (closed) return;
+      if (es) {
+        es.onmessage = null;
+        es.onerror = null;
+        es.close();
+        es = null;
+      }
+      // Immediately start HTTP polling fallback so progress never stalls
+      ensureFallbackPolling();
+      if (reconnectAttempts < maxReconnects) {
+        const delay = 1500 * Math.pow(2, reconnectAttempts);
+        reconnectAttempts += 1;
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (!closed) openStream();
+        }, delay);
+      }
+    };
+  };
+
+  void ensureDesktopSession().finally(() => {
+    if (!closed) openStream();
+  });
+
+  return cleanup;
 }

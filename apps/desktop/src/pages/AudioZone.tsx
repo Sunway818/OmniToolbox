@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import {
   compressNormalizeAudio,
@@ -8,13 +8,16 @@ import {
   trimAudio,
   UploadedFile,
 } from "../api/client";
-import { FileDropzone } from "../components/FileDropzone";
+import { FileDropzone, type FilesStateUpdate } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { SegmentedControl, SegmentOption } from "../components/ui/SegmentedControl";
 import { useAppStore } from "../stores/useAppStore";
+
+const EMPTY_FILES: UploadedFile[] = [];
+const EMPTY_TASK_IDS: string[] = [];
 
 export type AudioZoneId =
   | "audio-extract"
@@ -43,35 +46,120 @@ interface AudioZoneProps {
 }
 
 export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
-  const { enqueueTasks, pendingAction, consumePendingAction } = useAppStore();
-  const [editMode, setEditMode] = useState<EditSubMode>("trim");
-  const [files, setFiles] = useState<UploadedFile[]>([]);
-  const [recentTaskIds, setRecentTaskIds] = useState<string[]>([]);
-  const [targetFormat, setTargetFormat] = useState("mp3");
-  const [bitrate, setBitrate] = useState("192k");
-  const [sampleRate, setSampleRate] = useState<string>("");
-  const [startTime, setStartTime] = useState("00:00:00");
-  const [endTime, setEndTime] = useState("");
-  const [normalizeLoudness, setNormalizeLoudness] = useState(true);
-  const [targetLufs, setTargetLufs] = useState(-16);
-  const [outputName, setOutputName] = useState("merged_audio");
+  const enqueueTasks = useAppStore((s) => s.enqueueTasks);
+  const pendingAction = useAppStore((s) => s.pendingAction);
+  const consumePendingAction = useAppStore((s) => s.consumePendingAction);
+  const savedSubMode = useAppStore((s) => s.zoneSubAction["audio-edit"]);
+  const setZoneSubAction = useAppStore((s) => s.setZoneSubAction);
+  const setZoneFiles = useAppStore((s) => s.setZoneFiles);
+  const setZoneRecentTaskIds = useAppStore((s) => s.setZoneRecentTaskIds);
+  const patchZoneParams = useAppStore((s) => s.patchZoneParams);
+
+  const editMode: EditSubMode =
+    savedSubMode === "concat" ? "concat" : "trim";
+  const bucket =
+    zone === "audio-edit" ? `audio:audio-edit:${editMode}` : `audio:${zone}`;
+
+  const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
+  const recentTaskIds = useAppStore(
+    (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
+  );
+  const savedParams = useAppStore((s) => s.zoneParams[bucket]);
+
+  const setFiles = useCallback(
+    (next: FilesStateUpdate) => setZoneFiles(bucket, next),
+    [bucket, setZoneFiles],
+  );
+  const setRecentTaskIds = useCallback(
+    (ids: string[]) => setZoneRecentTaskIds(bucket, ids),
+    [bucket, setZoneRecentTaskIds],
+  );
+
+  const [targetFormat, setTargetFormat] = useState(
+    typeof savedParams?.targetFormat === "string" ? savedParams.targetFormat : "mp3",
+  );
+  const [bitrate, setBitrate] = useState(
+    typeof savedParams?.bitrate === "string" ? savedParams.bitrate : "192k",
+  );
+  const [sampleRate, setSampleRate] = useState<string>(
+    typeof savedParams?.sampleRate === "string" ? savedParams.sampleRate : "",
+  );
+  const [startTime, setStartTime] = useState(
+    typeof savedParams?.startTime === "string" ? savedParams.startTime : "00:00:00",
+  );
+  const [endTime, setEndTime] = useState(
+    typeof savedParams?.endTime === "string" ? savedParams.endTime : "",
+  );
+  const [normalizeLoudness, setNormalizeLoudness] = useState(
+    typeof savedParams?.normalizeLoudness === "boolean"
+      ? savedParams.normalizeLoudness
+      : true,
+  );
+  const [targetLufs, setTargetLufs] = useState(
+    typeof savedParams?.targetLufs === "number" ? savedParams.targetLufs : -16,
+  );
+  const [outputName, setOutputName] = useState(
+    typeof savedParams?.outputName === "string"
+      ? savedParams.outputName
+      : "merged_audio",
+  );
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const lastTrimFileIdRef = useRef<string | null>(files[0]?.file_id ?? null);
+  const paramsBucketRef = useRef(bucket);
+
+  // Sync local params when switching trim <-> concat without overwriting the new bucket
+  useEffect(() => {
+    if (paramsBucketRef.current === bucket) return;
+    paramsBucketRef.current = bucket;
+    const p = useAppStore.getState().zoneParams[bucket];
+    setTargetFormat(typeof p?.targetFormat === "string" ? p.targetFormat : "mp3");
+    setBitrate(typeof p?.bitrate === "string" ? p.bitrate : "192k");
+    setSampleRate(typeof p?.sampleRate === "string" ? p.sampleRate : "");
+    setStartTime(typeof p?.startTime === "string" ? p.startTime : "00:00:00");
+    setEndTime(typeof p?.endTime === "string" ? p.endTime : "");
+    setNormalizeLoudness(
+      typeof p?.normalizeLoudness === "boolean" ? p.normalizeLoudness : true,
+    );
+    setTargetLufs(typeof p?.targetLufs === "number" ? p.targetLufs : -16);
+    setOutputName(typeof p?.outputName === "string" ? p.outputName : "merged_audio");
+  }, [bucket]);
 
   useEffect(() => {
     const target = consumePendingAction();
     if (zone === "audio-edit" && (target === "trim" || target === "concat")) {
-      setEditMode(target);
+      setZoneSubAction("audio-edit", target);
     }
-    setFiles([]);
-    setRecentTaskIds([]);
     setErrMsg(null);
-  }, [zone, pendingAction, consumePendingAction]);
+  }, [zone, pendingAction, consumePendingAction, setZoneSubAction]);
+
+  useEffect(() => {
+    if (paramsBucketRef.current !== bucket) return;
+    patchZoneParams(bucket, {
+      targetFormat,
+      bitrate,
+      sampleRate,
+      startTime,
+      endTime,
+      normalizeLoudness,
+      targetLufs,
+      outputName,
+    });
+  }, [
+    bucket,
+    patchZoneParams,
+    targetFormat,
+    bitrate,
+    sampleRate,
+    startTime,
+    endTime,
+    normalizeLoudness,
+    targetLufs,
+    outputName,
+  ]);
 
   const switchEditMode = (next: EditSubMode) => {
-    setEditMode(next);
-    setFiles([]);
-    setRecentTaskIds([]);
+    setZoneSubAction("audio-edit", next);
     setErrMsg(null);
   };
 
@@ -137,9 +225,13 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const isConcat = zone === "audio-edit" && editMode === "concat";
 
   useEffect(() => {
-    if (!isTrim || files.length === 0) return;
-    setStartTime("00:00:00");
-    setEndTime("");
+    if (!isTrim) return;
+    const currentId = files[0]?.file_id ?? null;
+    if (currentId && lastTrimFileIdRef.current && currentId !== lastTrimFileIdRef.current) {
+      setStartTime("00:00:00");
+      setEndTime("");
+    }
+    lastTrimFileIdRef.current = currentId;
   }, [files, isTrim]);
 
   const label = isExtract

@@ -6,6 +6,7 @@ import {
   Download,
   Eye,
   FolderOpen,
+  Lock,
   Play,
   RotateCcw,
   X,
@@ -110,9 +111,14 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
         const isActive = t.status === "queued" || t.status === "running";
         const hasRealProgress = t.status === "running" && t.progress > 0;
         const outExt = getExt(t.output_name);
+        const isEncryptedOutput = Boolean(
+          t.meta?.encrypted || t.meta?.needs_password,
+        );
         const isAudioOutput = t.status === "done" && AUDIO_OUTPUT_EXTS.has(outExt);
         const isQuickLookOutput =
-          t.status === "done" && PREVIEWABLE_OUTPUT_EXTS.has(outExt);
+          t.status === "done" &&
+          !isEncryptedOutput &&
+          PREVIEWABLE_OUTPUT_EXTS.has(outExt);
         const auditionOpen = isAudioOutput && auditionTaskId === t.task_id;
 
         const hasSizeStats =
@@ -262,6 +268,20 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           <Play size={11} fill="currentColor" strokeWidth={0} />
                           {auditionOpen ? "收起试听" : "试听成品"}
                         </button>
+                      )}
+
+                      {isEncryptedOutput && (
+                        <span
+                          className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-medium"
+                          style={{
+                            background: "var(--zone-accent-soft)",
+                            color: "var(--zone-accent)",
+                          }}
+                          title="已启用打开密码保护，需解密后预览"
+                        >
+                          <Lock size={11} />
+                          AES-256 已加密
+                        </span>
                       )}
 
                       {isQuickLookOutput && (
