@@ -1,6 +1,6 @@
 # OmniToolbox 项目状态与接续开发指南 (`PROJECT_STATUS.md`)
 
-> **最后更新**：2026-12-09  
+> **最后更新**：2026-12-10  
 > **项目根目录**：`D:\万能工具箱`  
 > **文档用途**：为新的 Agent 会话提供完整、准确的上下文交接，确保无需回溯历史即可直接续接开发，且不破坏现有架构与用户偏好。
 
@@ -18,7 +18,8 @@ OmniToolbox 是一款本地优先、macOS 桌面应用风格的跨媒体文件�
 | 后端安全与稳定性加固 | 仅本机回环访问限制、上传体积/文件名校验、静默子进程、真实任务耗时与体积统计、健康检查缓存 | 已完成（已提交 `3aae86b`） |
 | Workflow Studio V3–V5 | 默认**竖向（TB）**流向与自动排版、五区 macOS 视觉体系、确定性 `Fit to View`、8 态节点状态、IDE 底部控制台、真实多格式预览、可点击拖拽小地图、`TrimTimelineModal` | 已完成（已提交 `59a8076`） |
 | 四大工作室与 10 项新工具 | 顶栏升级为 **文档 / 图片 / 音视频 / 工作流** 四大工作室；新增图片工作室（5 专区）、视频处理（4 专区）、PDF 水印与 AES-256 加密解密；工作流 23 节点 + 4 竖向模板 | 已完成并端到端实测（已提交 `3aae86b` / `59a8076` / `0623ccc`） |
-| **P0 · 工程收口与交付基线（最新）** | 前端 `React.lazy` + Vite `manualChunks` 路由级分包（入口 `838 kB → 45.4 kB`，零构建警告）、`TrimTimelineModal` 解耦、消除全部 `pytest` 警告（19/19 通过 0 警告）、修复 `favicon.ico` 404、分模块整理 Git 提交 | **已完成并实机生产预览验证（已提交 `0623ccc`）** |
+| P0 · 工程收口与交付基线 | 前端 `React.lazy` + Vite `manualChunks` 路由级分包、消除 `pytest` 警告、分模块整理 Git 提交 | 已完成（已提交 `0623ccc` / `807cdc2`） |
+| **安全审查修复、体验打磨与全功能验收（最新）** | 本机可信桌面会话鉴权与配对预览（支持活跃滑动续期）、流式上传 413 限流、Office/WPS 禁宏与 PID 回收、图片像素预算/格式统一、PDF 密码原样语义与视频裁剪校验；工作流逐文件交付/批量取消/`runId` 隔离/防旧产物混入/DAG 共享校验/重启恢复/存档白名单去密；全工作室文件与子专区状态持久保存、连续拖拽与 `Ctrl+V` 粘贴、图片转 PDF 统一 A4 排版与同类格式适配；后端 **38/38** + 前端 **15/15** + 40 份实机产物 + 原生 Tauri 文件框验收 | **已完成并验收通过** |
 
 ### Git 工作区现状
 - 最近代码提交：
@@ -38,19 +39,20 @@ OmniToolbox 是一款本地优先、macOS 桌面应用风格的跨媒体文件�
 ### 常用命令（Windows PowerShell）
 
 ```powershell
-# 1. 启动后端本地引擎（注意 reload=False；修改后端路由/服务后必须重启该进程！）
-& "D:\万能工具箱\services\engine\.venv\Scripts\python.exe" -m uvicorn app.main:app --app-dir "D:\万能工具箱\services\engine" --host 127.0.0.1 --port 18765
-
-# 2. 启动前端 Web 开发预览
-pnpm --dir "D:\万能工具箱\apps\desktop" run dev
-
-# 3. 一键启动桌面端（静默拉起 Python 引擎 + Tauri 2.0 桌面窗口）
+# 桌面开发：启动器为本次引擎和 Tauri 进程创建会话，凭据通过原生 IPC 交付
 .\start-dev.ps1
+
+# 浏览器开发预览（与上面二选一）：使用启动器自动打开的一次性配对标签页
+.\start-dev.ps1 -BrowserPreview
+# 配对链接 2 分钟内有效，浏览器会话支持 2 小时空闲滑动续期（最长 12 小时）；到期后在终端按 p 回车或重启启动器。
 
 # 4. 前端 TypeScript 类型检查 + 生产构建（零报错要求）
 pnpm --dir "D:\万能工具箱\apps\desktop" run build
 
-# 5. 后端 Pytest 全套自动化测试（当前 19/19 通过）
+# 5. 前端回归测试（当前 15/15 通过）
+pnpm --dir "D:\万能工具箱\apps\desktop" run test
+
+# 6. 后端 Pytest 全套自动化测试（当前 38/38 通过）
 & "D:\万能工具箱\services\engine\.venv\Scripts\python.exe" -m pytest "D:\万能工具箱\services\engine\tests" -v
 ```
 
