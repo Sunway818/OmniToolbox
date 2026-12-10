@@ -1,40 +1,74 @@
 import React, { useEffect, useRef, useState } from "react";
 import { useAppStore } from "../stores/useAppStore";
+import {
+  DEFAULT_WAVEFORM_LIMITS,
+  evaluateWaveformBudget,
+} from "./waveformBudget";
 
 interface MiniWaveformBarProps {
   src: string;
   sizeBytes?: number;
+  durationSec?: number;
+  sampleRate?: number;
+  channels?: number;
 }
 
-const MAX_DECODE_BYTES = 30 * 1024 * 1024;
 const BARS = 64;
 
 /**
  * Lightweight, real Web Audio API waveform bar preview for Inspector audio outputs.
- * Gracefully hides if the file exceeds 30 MB or cannot be decoded by AudioContext.
+ * Enforces compressed size, duration, and decoded PCM sample budgets BEFORE decoding
+ * and cleanly releases AudioContext & in-flight requests on unmount or file switch.
  */
 export const MiniWaveformBar: React.FC<MiniWaveformBarProps> = ({
   src,
   sizeBytes = 0,
+  durationSec = 0,
+  sampleRate = 0,
+  channels = 0,
 }) => {
   const isDark = useAppStore((s) => s.darkMode);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [peaks, setPeaks] = useState<number[] | null>(null);
 
   useEffect(() => {
-    if (!src || sizeBytes > MAX_DECODE_BYTES) {
+    const budget = evaluateWaveformBudget({
+      sizeBytes,
+      durationSec,
+      sampleRate,
+      channels,
+    });
+    if (!src || !budget.allowed) {
       setPeaks(null);
       return;
     }
+
     const controller = new AbortController();
     let ctx: AudioContext | null = null;
+    const closeCtx = () => {
+      if (ctx) {
+        const toClose = ctx;
+        ctx = null;
+        void toClose.close().catch(() => {});
+      }
+    };
 
     (async () => {
       try {
-        const res = await fetch(src, { signal: controller.signal });
+        const res = await fetch(src, {
+          signal: controller.signal,
+          credentials: "include",
+        });
         if (!res.ok) return;
+        const contentLen = Number(res.headers.get("content-length") || "0");
+        if (contentLen > DEFAULT_WAVEFORM_LIMITS.maxCompressedBytes) return;
         const buf = await res.arrayBuffer();
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          buf.byteLength > DEFAULT_WAVEFORM_LIMITS.maxCompressedBytes
+        ) {
+          return;
+        }
         const Ctor =
           window.AudioContext ||
           (window as unknown as { webkitAudioContext?: typeof AudioContext })
@@ -62,15 +96,15 @@ export const MiniWaveformBar: React.FC<MiniWaveformBarProps> = ({
       } catch {
         if (!controller.signal.aborted) setPeaks(null);
       } finally {
-        if (ctx) void ctx.close().catch(() => {});
+        closeCtx();
       }
     })();
 
     return () => {
       controller.abort();
-      if (ctx) void ctx.close().catch(() => {});
+      closeCtx();
     };
-  }, [src, sizeBytes]);
+  }, [src, sizeBytes, durationSec, sampleRate, channels]);
 
   useEffect(() => {
     const canvas = canvasRef.current;

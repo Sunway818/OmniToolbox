@@ -457,6 +457,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     multiInput: true,
     defaultParams: {
       outputName: "merged_document",
+      normalizeA4: false,
     },
     fields: [
       {
@@ -465,8 +466,14 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         type: "text",
         placeholder: "merged_document",
       },
+      {
+        key: "normalizeA4",
+        label: "统一缩放至 A4 页面",
+        type: "toggle",
+      },
     ],
-    summarizeInline: (p) => `${String(p.outputName || "merged_document")}.pdf`,
+    summarizeInline: (p) =>
+      `${String(p.outputName || "merged_document")}.pdf${p.normalizeA4 ? " · 统一A4" : ""}`,
     summarizeKv: (p) => [
       { label: "文件", value: `${String(p.outputName || "merged_document")}.pdf` },
       { label: "模式", value: "多路汇入" },
@@ -1173,8 +1180,20 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     multiInput: true,
     defaultParams: {
       outputName: "images_combined",
+      pageSize: "a4",
     },
     fields: [
+      {
+        key: "pageSize",
+        label: "页面排版",
+        type: "select",
+        options: [
+          { value: "a4", label: "标准 A4 统一页面 (推荐)" },
+          { value: "a4_auto", label: "A4 自动适配横竖屏" },
+          { value: "fit_width", label: "统一页宽铺满 (适合长图)" },
+          { value: "original", label: "保留原图像素尺寸" },
+        ],
+      },
       {
         key: "outputName",
         label: "合成文件名",
@@ -1182,10 +1201,18 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         placeholder: "images_combined",
       },
     ],
-    summarizeInline: (p) => `${String(p.outputName || "images_combined")}.pdf`,
+    summarizeInline: (p) => {
+      const szMap: Record<string, string> = {
+        a4: "标准A4",
+        a4_auto: "A4自适应",
+        fit_width: "统一页宽",
+        original: "原图尺寸",
+      };
+      return `${String(p.outputName || "images_combined")}.pdf · ${szMap[String(p.pageSize || "a4")] || "标准A4"}`;
+    },
     summarizeKv: (p) => [
       { label: "文件", value: `${String(p.outputName || "images_combined")}.pdf` },
-      { label: "模式", value: "多图按序" },
+      { label: "排版", value: String(p.pageSize || "a4").toUpperCase() },
     ],
   },
 ];

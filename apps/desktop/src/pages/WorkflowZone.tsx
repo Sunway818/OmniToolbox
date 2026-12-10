@@ -70,7 +70,6 @@ import {
   NodeActionsContext,
 } from "../workflow/NodeActionsContext";
 import {
-  BUILTIN_WORKFLOWS,
   CATEGORY_STYLES,
   createWorkflowNode,
   getEffectiveOutputType,
@@ -97,19 +96,23 @@ import {
 import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
 import { getAncestorNodeIds } from "../workflow/upstreamMedia";
 import { computeFitViewport } from "../workflow/viewportFit";
+import {
+  analyzeWorkflowGraph,
+  getDescendantNodeIds,
+  getOrderedIncomingEdges,
+} from "../workflow/workflowGraph";
 import { WorkflowInspector } from "../workflow/WorkflowInspector";
 import { WorkflowPalette } from "../workflow/WorkflowPalette";
 import {
   executeSingleNode,
+  reconcileWorkflowFiles,
+  RunExecutionContext,
   runWorkflowPipeline,
 } from "../workflow/workflowRunner";
-
-const STORAGE_KEY = "omni_saved_workflows_v7";
-const LEGACY_KEYS = [
-  "omni_saved_workflows_v6",
-  "omni_saved_workflows_v5",
-  "omni_saved_workflows_v4",
-];
+import {
+  loadAndMigrateWorkflows,
+  saveWorkflowsToStorage,
+} from "../workflow/workflowStorage";
 
 const NODE_TYPES = {
   atelier: AtelierNode,
@@ -146,35 +149,7 @@ function cloneSnapshot(
 }
 
 function loadSavedWorkflows(): SavedWorkflow[] {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as SavedWorkflow[];
-      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-    }
-    // Preserve custom user workflows created in previous versions
-    for (const legacyKey of LEGACY_KEYS) {
-      const legacyRaw = localStorage.getItem(legacyKey);
-      if (legacyRaw) {
-        const legacyParsed = JSON.parse(legacyRaw) as SavedWorkflow[];
-        const customOnly = legacyParsed
-          .filter((w) => !w.builtIn)
-          .map((w) => ({
-            ...w,
-            layoutDirection: (w.layoutDirection || "TB") as LayoutDirection,
-            nodes: w.layoutDirection
-              ? w.nodes
-              : computeAutoLayout(w.nodes, w.edges, "TB"),
-          }));
-        if (customOnly.length > 0) {
-          return [...BUILTIN_WORKFLOWS, ...customOnly];
-        }
-      }
-    }
-  } catch {
-    // fallback to built-ins
-  }
-  return BUILTIN_WORKFLOWS;
+  return loadAndMigrateWorkflows(localStorage);
 }
 
 function wouldCreateCycle(
@@ -262,26 +237,36 @@ const WorkflowCanvasInner: React.FC = () => {
   } = useAppStore();
 
   const initialList = useMemo(() => loadSavedWorkflows(), []);
-  const initialWf = initialList[0];
+  const initialDraft = useMemo(() => useAppStore.getState().workflowSessionDraft, []);
+  const initialWf =
+    (initialDraft &&
+      initialList.find((w) => w.id === initialDraft.activeWorkflowId)) ||
+    initialList[0];
 
   const [savedList, setSavedList] = useState<SavedWorkflow[]>(initialList);
   const [activeWorkflowId, setActiveWorkflowId] = useState<string>(
-    initialWf.id,
+    initialDraft?.activeWorkflowId || initialWf.id,
   );
-  const [workflowName, setWorkflowName] = useState<string>(initialWf.name);
+  const [workflowName, setWorkflowName] = useState<string>(
+    initialDraft?.workflowName || initialWf.name,
+  );
   const [workflowDesc, setWorkflowDesc] = useState<string>(
     initialWf.description || "",
   );
   const [layoutDirection, setLayoutDirection] = useState<LayoutDirection>(
-    initialWf.layoutDirection || "TB",
+    initialDraft?.layoutDirection || initialWf.layoutDirection || "TB",
   );
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirty] = useState(Boolean(initialDraft?.dirty));
 
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(
-    initialWf.nodes.map((n, idx) => (idx === 2 ? { ...n, selected: true } : n)),
+    initialDraft && Array.isArray(initialDraft.nodes) && initialDraft.nodes.length > 0
+      ? (initialDraft.nodes as WorkflowNode[])
+      : initialWf.nodes.map((n, idx) => (idx === 2 ? { ...n, selected: true } : n)),
   );
   const [edges, setEdges, onEdgesChange] = useEdgesState<WorkflowEdge>(
-    initialWf.edges.map((e) => makeNeutralEdge(e)),
+    initialDraft && Array.isArray(initialDraft.edges)
+      ? (initialDraft.edges as WorkflowEdge[]).map((e) => makeNeutralEdge(e))
+      : initialWf.edges.map((e) => makeNeutralEdge(e)),
   );
 
   const [leftOpen, setLeftOpen] = useState(
@@ -295,7 +280,7 @@ const WorkflowCanvasInner: React.FC = () => {
   const [wfDropdownOpen, setWfDropdownOpen] = useState(false);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
-    initialWf.nodes[2]?.id || null,
+    initialDraft ? initialDraft.selectedNodeId : initialWf.nodes[2]?.id || null,
   );
   const [zoomPct, setZoomPct] = useState(100);
   const [banner, setBanner] = useState<StatusBanner | null>(null);
@@ -329,7 +314,13 @@ const WorkflowCanvasInner: React.FC = () => {
   const [artifacts, setArtifacts] = useState<WorkflowOutputArtifact[]>([]);
   const [showValidationOnNodes, setShowValidationOnNodes] = useState(false);
 
-  const abortRef = useRef<AbortController | null>(null);
+  const activeRunRef = useRef<{
+    runId: number;
+    workflowId: string;
+    ctx: RunExecutionContext;
+  } | null>(null);
+  const runSeqRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const [past, setPast] = useState<HistorySnapshot[]>([]);
   const [future, setFuture] = useState<HistorySnapshot[]>([]);
@@ -338,10 +329,45 @@ const WorkflowCanvasInner: React.FC = () => {
   const edgesRef = useRef(edges);
   const dirRef = useRef(layoutDirection);
   const runtimeRef = useRef(runtimeMap);
+  const savedListRef = useRef(savedList);
+  const activeWorkflowIdRef = useRef(activeWorkflowId);
+  const workflowNameRef = useRef(workflowName);
+  const dirtyRef = useRef(dirty);
+  const selectedNodeIdRef = useRef(selectedNodeId);
+  const pastRef = useRef(past);
+  const futureRef = useRef(future);
+
   nodesRef.current = nodes;
   edgesRef.current = edges;
   dirRef.current = layoutDirection;
   runtimeRef.current = runtimeMap;
+  savedListRef.current = savedList;
+  activeWorkflowIdRef.current = activeWorkflowId;
+  workflowNameRef.current = workflowName;
+  dirtyRef.current = dirty;
+  selectedNodeIdRef.current = selectedNodeId;
+  pastRef.current = past;
+  futureRef.current = future;
+
+  // Cancel any active run, guard late callbacks, and keep in-memory canvas draft when leaving Workflow Studio
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      const running = activeRunRef.current;
+      activeRunRef.current = null;
+      running?.ctx.abort();
+      useAppStore.getState().setWorkflowSessionDraft({
+        activeWorkflowId: activeWorkflowIdRef.current,
+        workflowName: workflowNameRef.current,
+        layoutDirection: dirRef.current,
+        dirty: dirtyRef.current,
+        selectedNodeId: selectedNodeIdRef.current,
+        nodes: nodesRef.current,
+        edges: edgesRef.current.map((e) => ({ ...e, animated: false })),
+      });
+    };
+  }, []);
 
   // Live pre-execution validation (non-destructive) & unified 8-state status model
   const validationIssues = useMemo(
@@ -445,47 +471,94 @@ const WorkflowCanvasInner: React.FC = () => {
     [],
   );
 
+  const invalidateNodesAndDescendants = useCallback(
+    (seedIds: Iterable<string>, edgesOverride?: WorkflowEdge[]) => {
+      const seeds = Array.from(seedIds).filter(Boolean);
+      if (seeds.length === 0) return;
+      const edgeList = edgesOverride ?? edgesRef.current;
+      const desc = getDescendantNodeIds(seeds, edgeList);
+      const affected = new Set<string>([...seeds, ...desc]);
+      setRuntimeMap((prev) => {
+        let changed = false;
+        const next: Record<string, NodeExecutionRuntime> = {};
+        for (const [nid, rt] of Object.entries(prev)) {
+          if (affected.has(nid)) {
+            changed = true;
+          } else {
+            next[nid] = rt;
+          }
+        }
+        return changed ? next : prev;
+      });
+      setArtifacts((prev) => {
+        const next = prev.filter((a) => !affected.has(a.nodeId));
+        return next.length === prev.length ? prev : next;
+      });
+    },
+    [],
+  );
+
   const pushHistory = useCallback(() => {
-    setPast((prev) => [
-      ...prev.slice(-39),
-      cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
-    ]);
+    const snap = cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current);
+    const nextPast = [...pastRef.current.slice(-39), snap];
+    pastRef.current = nextPast;
+    futureRef.current = [];
+    setPast(nextPast);
     setFuture([]);
     setDirty(true);
   }, []);
 
   const handleUndo = useCallback(() => {
-    setPast((prev) => {
-      if (prev.length === 0) return prev;
-      const last = prev[prev.length - 1];
-      setFuture((f) => [
-        ...f.slice(-39),
-        cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
-      ]);
-      setLayoutDirection(last.layoutDirection);
-      setNodes(last.nodes);
-      setEdges(last.edges.map((e) => makeNeutralEdge(e)));
-      setDirty(true);
-      showBanner("info", "已撤销上一步操作");
-      return prev.slice(0, -1);
-    });
+    const curPast = pastRef.current;
+    if (curPast.length === 0) return;
+    const last = curPast[curPast.length - 1];
+    const nextPast = curPast.slice(0, -1);
+    const nextFuture = [
+      ...futureRef.current.slice(-39),
+      cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
+    ];
+    pastRef.current = nextPast;
+    futureRef.current = nextFuture;
+
+    setPast(nextPast);
+    setFuture(nextFuture);
+    setLayoutDirection(last.layoutDirection);
+    setNodes(last.nodes);
+    setEdges(last.edges.map((e) => makeNeutralEdge(e)));
+    // Graph/parameter rollback invalidates prior execution outputs to prevent stale artifact reuse
+    setRuntimeMap({});
+    setArtifacts([]);
+    if (!activeRunRef.current) {
+      setRunSummary({ status: "idle", completed: 0, failed: 0, skipped: 0 });
+    }
+    setDirty(true);
+    showBanner("info", "已撤销上一步操作");
   }, [setEdges, setNodes, showBanner]);
 
   const handleRedo = useCallback(() => {
-    setFuture((prev) => {
-      if (prev.length === 0) return prev;
-      const next = prev[prev.length - 1];
-      setPast((p) => [
-        ...p.slice(-39),
-        cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
-      ]);
-      setLayoutDirection(next.layoutDirection);
-      setNodes(next.nodes);
-      setEdges(next.edges.map((e) => makeNeutralEdge(e)));
-      setDirty(true);
-      showBanner("info", "已重做操作");
-      return prev.slice(0, -1);
-    });
+    const curFuture = futureRef.current;
+    if (curFuture.length === 0) return;
+    const next = curFuture[curFuture.length - 1];
+    const nextFuture = curFuture.slice(0, -1);
+    const nextPast = [
+      ...pastRef.current.slice(-39),
+      cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
+    ];
+    pastRef.current = nextPast;
+    futureRef.current = nextFuture;
+
+    setFuture(nextFuture);
+    setPast(nextPast);
+    setLayoutDirection(next.layoutDirection);
+    setNodes(next.nodes);
+    setEdges(next.edges.map((e) => makeNeutralEdge(e)));
+    setRuntimeMap({});
+    setArtifacts([]);
+    if (!activeRunRef.current) {
+      setRunSummary({ status: "idle", completed: 0, failed: 0, skipped: 0 });
+    }
+    setDirty(true);
+    showBanner("info", "已重做操作");
   }, [setEdges, setNodes, showBanner]);
 
   // Automatic Layout & Layout Direction Switching
@@ -553,6 +626,7 @@ const WorkflowCanvasInner: React.FC = () => {
   const handleToggleDisable = useCallback(
     (nodeId: string) => {
       pushHistory();
+      invalidateNodesAndDescendants([nodeId]);
       setNodes((curr) =>
         curr.map((n) =>
           n.id === nodeId
@@ -561,19 +635,20 @@ const WorkflowCanvasInner: React.FC = () => {
         ),
       );
     },
-    [pushHistory, setNodes],
+    [invalidateNodesAndDescendants, pushHistory, setNodes],
   );
 
   const handleDeleteNode = useCallback(
     (nodeId: string) => {
       pushHistory();
+      invalidateNodesAndDescendants([nodeId], edgesRef.current);
       setNodes((curr) => curr.filter((n) => n.id !== nodeId));
       setEdges((curr) =>
         curr.filter((e) => e.source !== nodeId && e.target !== nodeId),
       );
       if (selectedNodeId === nodeId) setSelectedNodeId(null);
     },
-    [pushHistory, selectedNodeId, setEdges, setNodes],
+    [invalidateNodesAndDescendants, pushHistory, selectedNodeId, setEdges, setNodes],
   );
 
   // Global Keyboard Shortcuts
@@ -630,6 +705,11 @@ const WorkflowCanvasInner: React.FC = () => {
         pushHistory();
         const delIds = new Set(selNodes.map((n) => n.id));
         const delEdgeIds = new Set(selEdges.map((ed) => ed.id));
+        const affectedSeeds = new Set<string>(delIds);
+        for (const ed of selEdges) {
+          affectedSeeds.add(ed.target);
+        }
+        invalidateNodesAndDescendants(affectedSeeds, edgesRef.current);
         setNodes((curr) => curr.filter((n) => !delIds.has(n.id)));
         setEdges((curr) =>
           curr.filter(
@@ -651,6 +731,7 @@ const WorkflowCanvasInner: React.FC = () => {
     handleDuplicate,
     handleRedo,
     handleUndo,
+    invalidateNodesAndDescendants,
     pushHistory,
     selectedNodeId,
     setEdges,
@@ -686,6 +767,7 @@ const WorkflowCanvasInner: React.FC = () => {
       }
 
       pushHistory();
+      invalidateNodesAndDescendants([conn.target], edgesRef.current);
       setEdges((curr) => {
         const cleaned = tgtDef.multiInput
           ? curr
@@ -706,7 +788,7 @@ const WorkflowCanvasInner: React.FC = () => {
         );
       });
     },
-    [pushHistory, setEdges, showBanner],
+    [invalidateNodesAndDescendants, pushHistory, setEdges, showBanner],
   );
 
   // Allow dragging existing edge endpoints to rewire connections cleanly
@@ -736,11 +818,12 @@ const WorkflowCanvasInner: React.FC = () => {
       }
 
       pushHistory();
+      invalidateNodesAndDescendants([oldEdge.target, newConn.target], edgesRef.current);
       setEdges((curr) =>
         reconnectEdge(oldEdge, newConn, curr).map((e) => makeNeutralEdge(e)),
       );
     },
-    [pushHistory, setEdges, showBanner],
+    [invalidateNodesAndDescendants, pushHistory, setEdges, showBanner],
   );
 
   const onConnectStart = useCallback(
@@ -860,6 +943,7 @@ const WorkflowCanvasInner: React.FC = () => {
   const handleUpdateParam = useCallback(
     (nodeId: string, key: string, value: unknown) => {
       pushHistory();
+      invalidateNodesAndDescendants([nodeId]);
       setNodes((curr) =>
         curr.map((n) =>
           n.id === nodeId
@@ -874,12 +958,13 @@ const WorkflowCanvasInner: React.FC = () => {
         ),
       );
     },
-    [pushHistory, setNodes],
+    [invalidateNodesAndDescendants, pushHistory, setNodes],
   );
 
   const handleUpdateParamsBatch = useCallback(
     (nodeId: string, patch: Record<string, unknown>) => {
       pushHistory();
+      invalidateNodesAndDescendants([nodeId]);
       setNodes((curr) =>
         curr.map((n) =>
           n.id === nodeId
@@ -894,7 +979,7 @@ const WorkflowCanvasInner: React.FC = () => {
         ),
       );
     },
-    [pushHistory, setNodes],
+    [invalidateNodesAndDescendants, pushHistory, setNodes],
   );
 
   const handleUpdateNotes = useCallback(
@@ -912,6 +997,7 @@ const WorkflowCanvasInner: React.FC = () => {
   const handleReorderIncomingEdge = useCallback(
     (targetId: string, edgeId: string, dir: -1 | 1) => {
       pushHistory();
+      invalidateNodesAndDescendants([targetId]);
       setEdges((curr) => {
         const incoming = curr.filter((e) => e.target === targetId);
         const others = curr.filter((e) => e.target !== targetId);
@@ -924,10 +1010,10 @@ const WorkflowCanvasInner: React.FC = () => {
         return [...others, ...copy];
       });
     },
-    [pushHistory, setEdges],
+    [invalidateNodesAndDescendants, pushHistory, setEdges],
   );
 
-  // Save / Switch / Create / Delete Saved Workflows (preserves layoutDirection!)
+  // Save / Switch / Create / Delete Saved Workflows (strips secrets on persist, keeps live session intact)
   const handleSaveWorkflow = useCallback(() => {
     const cleanName = workflowName.trim() || "未命名工作流";
     const snapshot = cloneSnapshot(
@@ -944,21 +1030,30 @@ const WorkflowCanvasInner: React.FC = () => {
       nodes: snapshot.nodes,
       edges: snapshot.edges,
     };
-    setSavedList((prev) => {
-      const exists = prev.some((w) => w.id === activeWorkflowId);
-      const next = exists
-        ? prev.map((w) => (w.id === activeWorkflowId ? updated : w))
-        : [updated, ...prev];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
+    const prev = savedListRef.current;
+    const exists = prev.some((w) => w.id === activeWorkflowId);
+    const next = exists
+      ? prev.map((w) => (w.id === activeWorkflowId ? updated : w))
+      : [updated, ...prev];
+    const sanitized = saveWorkflowsToStorage(localStorage, next);
+    setSavedList(sanitized);
     setDirty(false);
-    showBanner("success", `已保存「${cleanName}」`);
+    showBanner("success", `已保存「${cleanName}」（密码仅保留在本次会话内存）`);
   }, [activeWorkflowId, showBanner, workflowDesc, workflowName]);
+
+  const stopActiveRun = useCallback(() => {
+    const running = activeRunRef.current;
+    if (!running) return;
+    running.ctx.abort();
+  }, []);
 
   const handleSwitchWorkflow = useCallback(
     (wf: SavedWorkflow) => {
-      abortRef.current?.abort();
+      const prevRun = activeRunRef.current;
+      activeRunRef.current = null;
+      prevRun?.ctx.abort();
+      runSeqRef.current += 1;
+
       setActiveWorkflowId(wf.id);
       setWorkflowName(wf.name);
       setWorkflowDesc(wf.description || "");
@@ -966,6 +1061,8 @@ const WorkflowCanvasInner: React.FC = () => {
       setLayoutDirection(dir);
       setNodes(wf.nodes);
       setEdges(wf.edges.map((e) => makeNeutralEdge(e)));
+      pastRef.current = [];
+      futureRef.current = [];
       setPast([]);
       setFuture([]);
       setDirty(false);
@@ -976,6 +1073,8 @@ const WorkflowCanvasInner: React.FC = () => {
       setRuntimeMap({});
       setRunSummary({ status: "idle", completed: 0, failed: 0, skipped: 0 });
       setArtifacts([]);
+      setQuickLookFile(null);
+      setTrimModalTarget(null);
       window.setTimeout(() => fitGraphToCanvas(200, wf.nodes), 60);
     },
     [fitGraphToCanvas, setEdges, setNodes],
@@ -993,35 +1092,31 @@ const WorkflowCanvasInner: React.FC = () => {
     );
     const blank: SavedWorkflow = {
       id: newId,
-      name: `未命名工作流 ${savedList.length + 1}`,
+      name: `未命名工作流 ${savedListRef.current.length + 1}`,
       description: "",
       layoutDirection: "TB",
       updatedAt: Date.now(),
       nodes: starterNodes,
       edges: [],
     };
-    setSavedList((prev) => {
-      const next = [blank, ...prev];
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-      return next;
-    });
+    const sanitized = saveWorkflowsToStorage(localStorage, [blank, ...savedListRef.current]);
+    setSavedList(sanitized);
     handleSwitchWorkflow(blank);
     showBanner("info", "已新建空白竖向工作流");
-  }, [handleSwitchWorkflow, savedList.length, showBanner]);
+  }, [handleSwitchWorkflow, showBanner]);
 
   const handleDeleteWorkflow = useCallback(
     (id: string) => {
-      setSavedList((prev) => {
-        if (prev.length <= 1) return prev;
-        const next = prev.filter((w) => w.id !== id);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
-        if (id === activeWorkflowId && next[0]) {
-          handleSwitchWorkflow(next[0]);
-        }
-        return next;
-      });
+      const prev = savedListRef.current;
+      if (prev.length <= 1) return;
+      const next = prev.filter((w) => w.id !== id);
+      const sanitized = saveWorkflowsToStorage(localStorage, next);
+      setSavedList(sanitized);
+      if (id === activeWorkflowIdRef.current && sanitized[0]) {
+        handleSwitchWorkflow(sanitized[0]);
+      }
     },
-    [activeWorkflowId, handleSwitchWorkflow],
+    [handleSwitchWorkflow],
   );
 
   const focusNode = useCallback(
@@ -1042,19 +1137,90 @@ const WorkflowCanvasInner: React.FC = () => {
     [rf, setNodes],
   );
 
-  // Real Workflow Execution (with Pre-Execution Validation + Real Backend Engine Calls)
+  const isCurrentRun = useCallback((runId: number) => {
+    return (
+      mountedRef.current &&
+      activeRunRef.current !== null &&
+      activeRunRef.current.runId === runId &&
+      activeRunRef.current.workflowId === activeWorkflowIdRef.current
+    );
+  }, []);
+
+  const prepareTargetFilesOrFail = useCallback(
+    async (
+      runId: number,
+      targetIds: Set<string>,
+    ): Promise<WorkflowNode[] | null> => {
+      const currentNodes = nodesRef.current;
+      try {
+        const reconciled = await reconcileWorkflowFiles(currentNodes, targetIds);
+        if (!isCurrentRun(runId)) return null;
+        if (reconciled.recoveredCount > 0) {
+          nodesRef.current = reconciled.updatedNodes;
+          setNodes(reconciled.updatedNodes);
+          appendLog({
+            level: "info",
+            message: `已自动重新注册 ${reconciled.recoveredCount} 个本地文件（适配后端重启恢复）`,
+          });
+        }
+        if (!reconciled.ok) {
+          const first = reconciled.missingEntries[0];
+          for (const item of reconciled.missingEntries) {
+            setRuntimeMap((prev) => ({
+              ...prev,
+              [item.nodeId]: {
+                ...(prev[item.nodeId] || { state: "idle" }),
+                state: "failed",
+                error: `${item.fileName}：${item.reason}`,
+                message: `${item.fileName}：${item.reason}`,
+              },
+            }));
+            appendLog({
+              level: "error",
+              nodeId: item.nodeId,
+              nodeLabel: item.nodeLabel,
+              message: `文件校验失败（${item.fileName}）：${item.reason}`,
+            });
+          }
+          setConsoleOpen(true);
+          setConsoleTab("errors");
+          if (first) {
+            focusNode(first.nodeId);
+            showBanner(
+              "error",
+              `「${first.nodeLabel}」文件「${first.fileName}」已失效，请重新选择`,
+            );
+          }
+          return null;
+        }
+        return reconciled.updatedNodes;
+      } catch (err) {
+        if (!isCurrentRun(runId)) return null;
+        const msg = err instanceof Error ? err.message : "无法校验输入文件状态";
+        setConsoleOpen(true);
+        setConsoleTab("errors");
+        showBanner("error", msg);
+        appendLog({ level: "error", message: `运行前文件校验失败：${msg}` });
+        return null;
+      }
+    },
+    [appendLog, focusNode, isCurrentRun, setNodes, showBanner],
+  );
+
+  // Real Workflow Execution (with Pre-Execution Validation, Restart Recovery & Strict Run Isolation)
   const executePipeline = useCallback(
     async (startFromNodeId?: string) => {
-      if (runSummary.status === "running") {
-        abortRef.current?.abort();
+      if (activeRunRef.current) {
+        stopActiveRun();
         return;
       }
 
       setShowValidationOnNodes(true);
-      const issues = validateWorkflow(nodesRef.current, edgesRef.current);
+      const runOptions = startFromNodeId ? { startFromNodeId } : undefined;
+      const issues = validateWorkflow(nodesRef.current, edgesRef.current, runOptions);
       const errors = issues.filter((i) => i.severity === "error");
 
-      if (!startFromNodeId && errors.length > 0) {
+      if (errors.length > 0) {
         setConsoleOpen(true);
         setConsoleTab("errors");
         if (errors[0].nodeId) focusNode(errors[0].nodeId);
@@ -1081,21 +1247,35 @@ const WorkflowCanvasInner: React.FC = () => {
         return;
       }
 
-      const controller = new AbortController();
-      abortRef.current = controller;
+      const runId = ++runSeqRef.current;
+      const runCtx = new RunExecutionContext(runId);
+      activeRunRef.current = {
+        runId,
+        workflowId: activeWorkflowIdRef.current,
+        ctx: runCtx,
+      };
 
       setConsoleOpen(true);
       setConsoleTab("logs");
       setBanner(null);
 
-      // Prepare existing outputs when retrying from a failed node
+      const graphAnalysis = analyzeWorkflowGraph(
+        nodesRef.current,
+        edgesRef.current,
+        runOptions,
+      );
+
+      // Prepare untouched upstream outputs/taskMaps for retry, while strictly purging target subgraph stale state
       const existingOutputs = new Map<string, UploadedFile[]>();
+      const existingTaskMaps = new Map<string, Record<string, string>>();
       if (startFromNodeId) {
         for (const [nid, rt] of Object.entries(runtimeRef.current)) {
-          if (rt.outputs && rt.outputs.length > 0) {
+          if (!graphAnalysis.targetNodeIds.has(nid) && rt.outputs && rt.outputs.length > 0) {
             existingOutputs.set(nid, rt.outputs);
+            if (rt.outputTaskMap) existingTaskMaps.set(nid, { ...rt.outputTaskMap });
           }
         }
+        invalidateNodesAndDescendants(graphAnalysis.targetNodeIds, edgesRef.current);
       } else {
         setRuntimeMap({});
         setArtifacts([]);
@@ -1107,138 +1287,265 @@ const WorkflowCanvasInner: React.FC = () => {
         failed: 0,
         skipped: 0,
       });
-      appendLog({
-        level: "info",
-        message: startFromNodeId
-          ? "开始从失败节点重试执行工作流"
-          : `开始执行工作流「${workflowName}」`,
-      });
 
-      const result = await runWorkflowPipeline(
-        nodesRef.current,
-        edgesRef.current,
-        {
-          onNodeUpdate: (nodeId, patch) => {
-            setRuntimeMap((prev) => ({
-              ...prev,
-              [nodeId]: { ...(prev[nodeId] || { state: "idle" }), ...patch },
-            }));
-            if (patch.state === "running") {
-              setEdges((curr) =>
-                curr.map((e) => makeNeutralEdge(e, e.target === nodeId)),
-              );
+      try {
+        const verifiedNodes = await prepareTargetFilesOrFail(
+          runId,
+          graphAnalysis.targetNodeIds,
+        );
+        if (!verifiedNodes) {
+          if (isCurrentRun(runId)) {
+            setRunSummary({ status: "failed", completed: 0, failed: 1, skipped: 0 });
+          }
+          return;
+        }
+
+        appendLog({
+          level: "info",
+          message: startFromNodeId
+            ? "开始从失败节点重试执行工作流"
+            : `开始执行工作流「${workflowName}」`,
+        });
+
+        const result = await runWorkflowPipeline(
+          verifiedNodes,
+          edgesRef.current,
+          {
+            onNodeUpdate: (nodeId, patch) => {
+              if (!isCurrentRun(runId)) return;
+              setRuntimeMap((prev) => ({
+                ...prev,
+                [nodeId]: { ...(prev[nodeId] || { state: "idle" }), ...patch },
+              }));
+              if (patch.state === "running") {
+                setEdges((curr) =>
+                  curr.map((e) => makeNeutralEdge(e, e.target === nodeId)),
+                );
+              }
+            },
+            onLog: (entry) => {
+              if (!isCurrentRun(runId)) return;
+              appendLog(entry);
+            },
+            onArtifact: (art) => {
+              if (!isCurrentRun(runId)) return;
+              setArtifacts((prev) => {
+                const filtered = prev.filter((a) => a.id !== art.id);
+                return [...filtered, art];
+              });
+            },
+          },
+          runCtx,
+          startFromNodeId ? existingOutputs : undefined,
+          startFromNodeId,
+          undefined,
+          startFromNodeId ? { existingTaskMaps } : undefined,
+        );
+
+        if (!isCurrentRun(runId)) return;
+        setEdges((curr) => curr.map((e) => makeNeutralEdge(e, false)));
+        setRunSummary({
+          status: result.status,
+          completed: result.completed,
+          failed: result.failed,
+          skipped: result.skipped,
+          totalElapsedSec: result.totalElapsedSec,
+        });
+
+        if (result.status === "success") {
+          setConsoleTab("outputs");
+          showBanner(
+            "success",
+            `工作流执行完成：成功 ${result.completed} 个节点，总耗时 ${result.totalElapsedSec}s`,
+          );
+          // Honor file_output autoPreview setting cleanly
+          const autoArt = result.autoPreviewArtifact;
+          if (autoArt) {
+            const ext = autoArt.file.meta.ext.toLowerCase();
+            const isEncrypted =
+              ext === ".pdf" &&
+              Boolean(autoArt.file.meta.encrypted || autoArt.file.meta.needs_password);
+            const isAudio = [".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"].includes(ext);
+            if (isAudio) {
+              focusNode(autoArt.nodeId);
+            } else if (!isEncrypted) {
+              setQuickLookFile(autoArt.file);
             }
-          },
-          onLog: appendLog,
-          onArtifact: (art) => {
-            setArtifacts((prev) => {
-              const filtered = prev.filter((a) => a.id !== art.id);
-              return [...filtered, art];
-            });
-          },
-        },
-        controller.signal,
-        startFromNodeId ? existingOutputs : undefined,
-        startFromNodeId,
-      );
-
-      setEdges((curr) => curr.map((e) => makeNeutralEdge(e, false)));
-      abortRef.current = null;
-      setRunSummary(result);
-
-      if (result.status === "success") {
-        setConsoleTab("outputs");
-        showBanner(
-          "success",
-          `工作流执行完成：成功 ${result.completed} 个节点，总耗时 ${result.totalElapsedSec}s`,
-        );
-      } else if (result.status === "failed") {
-        setConsoleTab("errors");
-        showBanner(
-          "error",
-          `工作流执行中断：${result.failed} 个节点失败，请在底部控制台查看详情或重试`,
-        );
-      } else {
-        showBanner("warning", "已停止工作流执行");
+          }
+        } else if (result.status === "failed") {
+          setConsoleTab("errors");
+          showBanner(
+            "error",
+            `工作流执行中断：${result.failed} 个节点失败，请在底部控制台查看详情或重试`,
+          );
+        } else {
+          showBanner("warning", runCtx.pendingCount ? `已停止提交，仍有 ${runCtx.pendingCount} 项后台任务待确认` : "已停止工作流执行");
+        }
+      } finally {
+        if (activeRunRef.current?.runId === runId) {
+          activeRunRef.current = null;
+        }
       }
     },
     [
       appendLog,
       focusNode,
       health,
-      runSummary.status,
+      invalidateNodesAndDescendants,
+      isCurrentRun,
+      prepareTargetFilesOrFail,
       setEdges,
       showBanner,
+      stopActiveRun,
       workflowName,
     ],
   );
 
-  // Single-Node Real Test Execution
+  // Single-Node Real Test Execution (Unified Run Coordinator + Strict Mutual Exclusion)
   const handleTestSingleNode = useCallback(
     async (nodeId: string) => {
       const node = nodesRef.current.find((n) => n.id === nodeId);
-      if (!node || runSummary.status === "running") return;
+      if (!node || activeRunRef.current) return;
+      if (node.data.disabled) {
+        showBanner("warning", `节点「${node.data.label}」已禁用，请先启用后再测试`);
+        return;
+      }
       if (!health) {
         showBanner("error", "本地处理引擎未连接，无法测试节点");
         return;
       }
 
-      const incoming = edgesRef.current.filter((e) => e.target === nodeId);
+      const analysis = analyzeWorkflowGraph(nodesRef.current, edgesRef.current);
+      const incoming = getOrderedIncomingEdges(nodeId, analysis.validEdges, analysis.nodeMap);
+
+      // Enforce consistent dependency semantics with full pipeline
+      const disabledUpstream = incoming.find((e) => analysis.disabledNodeIds.has(e.source));
+      if (disabledUpstream) {
+        const label = analysis.nodeMap.get(disabledUpstream.source)?.data.label || disabledUpstream.source;
+        showBanner("error", `上游节点「${label}」已禁用，请启用或断开连接后再测试`);
+        return;
+      }
+
       const upstreamFiles: UploadedFile[] = [];
+      const upstreamTaskMap: Record<string, string> = {};
       for (const e of incoming) {
-        const rtOuts = runtimeRef.current[e.source]?.outputs;
-        if (rtOuts && rtOuts.length > 0) {
-          upstreamFiles.push(...rtOuts);
+        const rt = runtimeRef.current[e.source];
+        if (rt?.state === "failed" || rt?.state === "skipped") {
+          const label = analysis.nodeMap.get(e.source)?.data.label || e.source;
+          showBanner("error", `上游分支「${label}」尚未成功，请先修复上游后再单步测试`);
+          return;
+        }
+        if (rt?.outputs && rt.outputs.length > 0) {
+          upstreamFiles.push(...rt.outputs);
+          if (rt.outputTaskMap) Object.assign(upstreamTaskMap, rt.outputTaskMap);
         } else {
-          const srcNode = nodesRef.current.find((n) => n.id === e.source);
+          const srcNode = analysis.nodeMap.get(e.source);
           if (srcNode && srcNode.data.kind === "file_input") {
-            upstreamFiles.push(...getUploadedFilesFromNode(srcNode));
+            const uploaded = getUploadedFilesFromNode(srcNode);
+            if (uploaded.length === 0) {
+              focusNode(srcNode.id);
+              showBanner("error", `上游「${srcNode.data.label}」尚未上传文件`);
+              return;
+            }
+            upstreamFiles.push(...uploaded);
+          } else {
+            const label = srcNode?.data.label || e.source;
+            showBanner("error", `上游「${label}」暂无输出，请先运行上游链路`);
+            return;
           }
         }
       }
 
-      const controller = new AbortController();
-      abortRef.current = controller;
+      const runId = ++runSeqRef.current;
+      const runCtx = new RunExecutionContext(runId);
+      activeRunRef.current = {
+        runId,
+        workflowId: activeWorkflowIdRef.current,
+        ctx: runCtx,
+      };
+
+      // Purge stale outputs for this node & its descendants before running
+      invalidateNodesAndDescendants([nodeId], edgesRef.current);
       setConsoleOpen(true);
       setConsoleTab("logs");
+      setRunSummary({ status: "running", completed: 0, failed: 0, skipped: 0 });
 
       const t0 = performance.now();
-      setRuntimeMap((prev) => ({
-        ...prev,
-        [nodeId]: {
-          ...(prev[nodeId] || { state: "idle" }),
-          state: "running",
-          progress: 5,
-          message: "正在单步测试...",
-          error: undefined,
-          inputs: upstreamFiles,
-        },
-      }));
-      appendLog({
-        level: "info",
-        nodeId,
-        nodeLabel: node.data.label,
-        message: `单步测试节点「${node.data.label}」`,
-      });
-
       try {
+        const reconcileIds = new Set<string>([
+          nodeId,
+          ...incoming.map((e) => e.source),
+        ]);
+        const verifiedNodes = await prepareTargetFilesOrFail(runId, reconcileIds);
+        if (!verifiedNodes) {
+          if (isCurrentRun(runId)) {
+            setRunSummary({ status: "failed", completed: 0, failed: 1, skipped: 0 });
+          }
+          return;
+        }
+
+        const freshNode = verifiedNodes.find((n) => n.id === nodeId) || node;
+        // Refresh direct file_input upstream files if reconcile updated file_ids
+        const freshUpstreamFiles: UploadedFile[] = [];
+        for (const e of incoming) {
+          const rt = runtimeRef.current[e.source];
+          if (rt?.outputs && rt.outputs.length > 0) {
+            freshUpstreamFiles.push(...rt.outputs);
+          } else {
+            const srcNode = verifiedNodes.find((n) => n.id === e.source);
+            if (srcNode && srcNode.data.kind === "file_input") {
+              freshUpstreamFiles.push(...getUploadedFilesFromNode(srcNode));
+            }
+          }
+        }
+
+        if (!isCurrentRun(runId)) return;
+        setRuntimeMap((prev) => ({
+          ...prev,
+          [nodeId]: {
+            ...(prev[nodeId] || { state: "idle" }),
+            state: "running",
+            progress: 5,
+            message: "正在单步测试...",
+            error: undefined,
+            inputs: freshUpstreamFiles,
+          },
+        }));
+        appendLog({
+          level: "info",
+          nodeId,
+          nodeLabel: freshNode.data.label,
+          message: `单步测试节点「${freshNode.data.label}」`,
+        });
+
         const res = await executeSingleNode(
-          node,
-          upstreamFiles,
+          freshNode,
+          freshUpstreamFiles,
           {
-            onNodeUpdate: (id, patch) =>
+            onNodeUpdate: (id, patch) => {
+              if (!isCurrentRun(runId)) return;
               setRuntimeMap((prev) => ({
                 ...prev,
                 [id]: { ...(prev[id] || { state: "idle" }), ...patch },
-              })),
-            onLog: appendLog,
+              }));
+            },
+            onLog: (entry) => {
+              if (!isCurrentRun(runId)) return;
+              appendLog(entry);
+            },
             onArtifact: () => {},
           },
-          controller.signal,
+          runCtx,
+          { upstreamTaskMap },
         );
+
+        if (!isCurrentRun(runId)) return;
         const elapsedSec = Number(
           Math.max(0.01, (performance.now() - t0) / 1000).toFixed(2),
         );
+        const firstTaskId =
+          res.outputs.length === 1 ? res.outputTaskMap[res.outputs[0].file_id] : undefined;
+
         setRuntimeMap((prev) => ({
           ...prev,
           [nodeId]: {
@@ -1246,59 +1553,112 @@ const WorkflowCanvasInner: React.FC = () => {
             state: "success",
             progress: 100,
             elapsedSec,
+            taskIds: res.taskIds,
             outputs: res.outputs,
-            downloadTaskId: res.taskId,
+            outputTaskMap: res.outputTaskMap,
+            outputNameMap: res.outputNameMap,
+            downloadTaskId: firstTaskId,
           },
         }));
-        for (const f of res.outputs) {
-          setArtifacts((prev) => [
-            ...prev.filter((a) => a.id !== `${nodeId}_${f.file_id}`),
-            {
-              id: `${nodeId}_${f.file_id}`,
-              nodeId,
-              nodeLabel: node.data.label,
-              file: f,
-              taskId: res.taskId,
-              isFinalOutput: node.data.kind === "file_output",
-            },
-          ]);
-        }
+        setArtifacts((prev) => {
+          const cleaned = prev.filter((a) => a.nodeId !== nodeId);
+          const added: WorkflowOutputArtifact[] = res.outputs.map((f) => ({
+            id: `${nodeId}_${f.file_id}`,
+            nodeId,
+            nodeLabel: freshNode.data.label,
+            file: f,
+            taskId: res.outputTaskMap[f.file_id],
+            downloadName: res.outputNameMap[f.file_id] || f.name,
+            isFinalOutput: freshNode.data.kind === "file_output",
+          }));
+          return [...cleaned, ...added];
+        });
+        setRunSummary({
+          status: "success",
+          completed: 1,
+          failed: 0,
+          skipped: 0,
+          totalElapsedSec: elapsedSec,
+        });
         appendLog({
           level: "success",
           nodeId,
-          nodeLabel: node.data.label,
+          nodeLabel: freshNode.data.label,
           message: `单步测试成功（${elapsedSec}s），产出 ${res.outputs.length} 个文件`,
         });
-        showBanner("success", `「${node.data.label}」测试成功（${elapsedSec}s）`);
+        showBanner("success", `「${freshNode.data.label}」测试成功（${elapsedSec}s）`);
       } catch (err) {
+        if (!isCurrentRun(runId)) return;
+        const elapsedSec = Number(
+          Math.max(0.01, (performance.now() - t0) / 1000).toFixed(2),
+        );
         const msg = err instanceof Error ? err.message : String(err);
-        setRuntimeMap((prev) => ({
-          ...prev,
-          [nodeId]: {
-            ...(prev[nodeId] || { state: "idle" }),
-            state: "failed",
-            error: msg,
-          },
-        }));
-        appendLog({
-          level: "error",
-          nodeId,
-          nodeLabel: node.data.label,
-          message: `单步测试失败：${msg}`,
-        });
-        showBanner("error", `「${node.data.label}」测试失败：${msg}`);
+        if (runCtx.aborted) {
+          setRuntimeMap((prev) => ({
+            ...prev,
+            [nodeId]: {
+              ...(prev[nodeId] || { state: "idle" }),
+              state: "skipped",
+              message: msg || "已停止",
+              elapsedSec,
+            },
+          }));
+          setRunSummary({
+            status: "cancelled",
+            completed: 0,
+            failed: 0,
+            skipped: 1,
+            totalElapsedSec: elapsedSec,
+          });
+          showBanner("warning", msg);
+        } else {
+          setRuntimeMap((prev) => ({
+            ...prev,
+            [nodeId]: {
+              ...(prev[nodeId] || { state: "idle" }),
+              state: "failed",
+              error: msg,
+              message: msg,
+              elapsedSec,
+            },
+          }));
+          setRunSummary({
+            status: "failed",
+            completed: 0,
+            failed: 1,
+            skipped: 0,
+            totalElapsedSec: elapsedSec,
+          });
+          appendLog({
+            level: "error",
+            nodeId,
+            nodeLabel: node.data.label,
+            message: `单步测试失败：${msg}`,
+          });
+          showBanner("error", `「${node.data.label}」测试失败：${msg}`);
+        }
       } finally {
-        abortRef.current = null;
+        if (activeRunRef.current?.runId === runId) {
+          activeRunRef.current = null;
+        }
       }
     },
-    [appendLog, health, runSummary.status, showBanner],
+    [
+      appendLog,
+      focusNode,
+      health,
+      invalidateNodesAndDescendants,
+      isCurrentRun,
+      prepareTargetFilesOrFail,
+      showBanner,
+    ],
   );
 
-  // Pre-Run Strict Upstream Ancestor Subgraph (for accurate timeline trimming)
+  // Pre-Run Strict Upstream Ancestor Subgraph (Unified Run Coordinator + Shared DAG Validation)
   const handleRunUpstream = useCallback(
     async (targetNodeId: string) => {
       const targetNode = nodesRef.current.find((n) => n.id === targetNodeId);
-      if (!targetNode || runSummary.status === "running") return;
+      if (!targetNode || activeRunRef.current) return;
       if (!health) {
         setConsoleOpen(true);
         setConsoleTab("errors");
@@ -1309,31 +1669,40 @@ const WorkflowCanvasInner: React.FC = () => {
       const ancestors = getAncestorNodeIds(targetNodeId, edgesRef.current);
       if (ancestors.size === 0) return;
 
-      // Ensure every active upstream file_input has uploaded files
-      for (const aid of ancestors) {
-        const an = nodesRef.current.find((n) => n.id === aid);
-        if (an && !an.data.disabled && an.data.kind === "file_input") {
-          if (getUploadedFilesFromNode(an).length === 0) {
-            focusNode(an.id);
-            showBanner(
-              "error",
-              `上游「${an.data.label}」尚未上传源文件，请先导入文件`,
-            );
-            return;
-          }
-        }
+      const subIssues = validateWorkflow(nodesRef.current, edgesRef.current, {
+        onlyNodeIds: ancestors,
+      });
+      const subErrors = subIssues.filter((i) => i.severity === "error");
+      if (subErrors.length > 0) {
+        setShowValidationOnNodes(true);
+        setConsoleOpen(true);
+        setConsoleTab("errors");
+        if (subErrors[0].nodeId) focusNode(subErrors[0].nodeId);
+        showBanner("error", `上游校验未通过：${subErrors[0].message}`);
+        return;
       }
 
-      const controller = new AbortController();
-      abortRef.current = controller;
+      const runId = ++runSeqRef.current;
+      const runCtx = new RunExecutionContext(runId);
+      activeRunRef.current = {
+        runId,
+        workflowId: activeWorkflowIdRef.current,
+        ctx: runCtx,
+      };
+
+      // Invalidate ancestors, targetNode, and targetNode's descendants before pre-running upstream
+      invalidateNodesAndDescendants([...ancestors, targetNodeId], edgesRef.current);
+
       setConsoleOpen(true);
       setConsoleTab("logs");
       setBanner(null);
 
       const existingOutputs = new Map<string, UploadedFile[]>();
+      const existingTaskMaps = new Map<string, Record<string, string>>();
       for (const [nid, rt] of Object.entries(runtimeRef.current)) {
-        if (!ancestors.has(nid) && rt.outputs && rt.outputs.length > 0) {
+        if (!ancestors.has(nid) && nid !== targetNodeId && rt.outputs && rt.outputs.length > 0) {
           existingOutputs.set(nid, rt.outputs);
+          if (rt.outputTaskMap) existingTaskMaps.set(nid, { ...rt.outputTaskMap });
         }
       }
 
@@ -1343,59 +1712,95 @@ const WorkflowCanvasInner: React.FC = () => {
         failed: 0,
         skipped: 0,
       });
-      appendLog({
-        level: "info",
-        nodeId: targetNodeId,
-        nodeLabel: targetNode.data.label,
-        message: `为「${targetNode.data.label}」预执行 ${ancestors.size} 个上游节点以获取准确音频`,
-      });
 
-      const result = await runWorkflowPipeline(
-        nodesRef.current,
-        edgesRef.current,
-        {
-          onNodeUpdate: (nodeId, patch) => {
-            setRuntimeMap((prev) => ({
-              ...prev,
-              [nodeId]: { ...(prev[nodeId] || { state: "idle" }), ...patch },
-            }));
-            if (patch.state === "running") {
-              setEdges((curr) =>
-                curr.map((e) => makeNeutralEdge(e, e.target === nodeId)),
-              );
-            }
+      try {
+        const verifiedNodes = await prepareTargetFilesOrFail(runId, ancestors);
+        if (!verifiedNodes) {
+          if (isCurrentRun(runId)) {
+            setRunSummary({ status: "failed", completed: 0, failed: 1, skipped: 0 });
+          }
+          return;
+        }
+
+        appendLog({
+          level: "info",
+          nodeId: targetNodeId,
+          nodeLabel: targetNode.data.label,
+          message: `为「${targetNode.data.label}」预执行 ${ancestors.size} 个上游节点以获取准确音频`,
+        });
+
+        const result = await runWorkflowPipeline(
+          verifiedNodes,
+          edgesRef.current,
+          {
+            onNodeUpdate: (nodeId, patch) => {
+              if (!isCurrentRun(runId)) return;
+              setRuntimeMap((prev) => ({
+                ...prev,
+                [nodeId]: { ...(prev[nodeId] || { state: "idle" }), ...patch },
+              }));
+              if (patch.state === "running") {
+                setEdges((curr) =>
+                  curr.map((e) => makeNeutralEdge(e, e.target === nodeId)),
+                );
+              }
+            },
+            onLog: (entry) => {
+              if (!isCurrentRun(runId)) return;
+              appendLog(entry);
+            },
+            onArtifact: (art) => {
+              if (!isCurrentRun(runId)) return;
+              setArtifacts((prev) => [
+                ...prev.filter((a) => a.id !== art.id),
+                art,
+              ]);
+            },
           },
-          onLog: appendLog,
-          onArtifact: (art) => {
-            setArtifacts((prev) => [
-              ...prev.filter((a) => a.id !== art.id),
-              art,
-            ]);
-          },
-        },
-        controller.signal,
-        existingOutputs,
-        undefined,
-        ancestors,
-      );
-
-      setEdges((curr) => curr.map((e) => makeNeutralEdge(e, false)));
-      abortRef.current = null;
-      setRunSummary(result);
-
-      if (result.status === "success") {
-        showBanner(
-          "success",
-          `上游节点执行完成（${result.totalElapsedSec}s），已加载准确音频供精准裁剪`,
+          runCtx,
+          existingOutputs,
+          undefined,
+          ancestors,
+          { existingTaskMaps },
         );
-      } else if (result.status === "failed") {
-        setConsoleTab("errors");
-        showBanner("error", "上游预执行失败，请在控制台查看具体错误");
-      } else {
-        showBanner("warning", "已停止上游预执行");
+
+        if (!isCurrentRun(runId)) return;
+        setEdges((curr) => curr.map((e) => makeNeutralEdge(e, false)));
+        setRunSummary({
+          status: result.status,
+          completed: result.completed,
+          failed: result.failed,
+          skipped: result.skipped,
+          totalElapsedSec: result.totalElapsedSec,
+        });
+
+        if (result.status === "success") {
+          showBanner(
+            "success",
+            `上游节点执行完成（${result.totalElapsedSec}s），已加载准确音频供精准裁剪`,
+          );
+        } else if (result.status === "failed") {
+          setConsoleTab("errors");
+          showBanner("error", "上游预执行失败，请在控制台查看具体错误");
+        } else {
+          showBanner("warning", runCtx.pendingCount ? `已停止提交，仍有 ${runCtx.pendingCount} 项后台任务待确认` : "已停止上游预执行");
+        }
+      } finally {
+        if (activeRunRef.current?.runId === runId) {
+          activeRunRef.current = null;
+        }
       }
     },
-    [appendLog, focusNode, health, runSummary.status, setEdges, showBanner],
+    [
+      appendLog,
+      focusNode,
+      health,
+      invalidateNodesAndDescendants,
+      isCurrentRun,
+      prepareTargetFilesOrFail,
+      setEdges,
+      showBanner,
+    ],
   );
 
   const selectedNode = useMemo(
@@ -2202,8 +2607,24 @@ const WorkflowCanvasInner: React.FC = () => {
                 nodes={nodes}
                 edges={displayEdges}
                 nodeTypes={NODE_TYPES}
-                onNodesChange={onNodesChange}
-                onEdgesChange={onEdgesChange}
+                onNodesChange={(changes) => {
+                  const removed = changes.getByType("remove").map((c) => c.id);
+                  if (removed.length > 0) {
+                    invalidateNodesAndDescendants(removed, edgesRef.current);
+                  }
+                  onNodesChange(changes);
+                }}
+                onEdgesChange={(changes) => {
+                  const removedTargets: string[] = [];
+                  for (const c of changes.getByType("remove")) {
+                    const edge = edgesRef.current.find((e) => e.id === c.id);
+                    if (edge) removedTargets.push(edge.target);
+                  }
+                  if (removedTargets.length > 0) {
+                    invalidateNodesAndDescendants(removedTargets, edgesRef.current);
+                  }
+                  onEdgesChange(changes);
+                }}
                 onConnect={onConnect}
                 onReconnect={onReconnect}
                 edgesReconnectable

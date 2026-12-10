@@ -20,6 +20,10 @@ import {
 } from "../components/preview/InlineAudioPlayer";
 import { useAppStore } from "../stores/useAppStore";
 import { isVideoFile } from "./mediaTypes";
+import {
+  DEFAULT_WAVEFORM_LIMITS,
+  evaluateWaveformBudget,
+} from "./waveformBudget";
 
 interface TrimTimelineModalProps {
   open: boolean;
@@ -34,7 +38,6 @@ interface TrimTimelineModalProps {
 
 const RATES = [0.75, 1, 1.25, 1.5, 2];
 const ZOOM_LEVELS = [1, 2, 4, 8];
-const MAX_WAVEFORM_BYTES = 60 * 1024 * 1024; // 60 MB guard for browser Web Audio decoding
 const WAVEFORM_BARS = 320;
 const MIN_SLICE_GAP = 0.1;
 
@@ -78,6 +81,8 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
   const mediaRef = useRef<HTMLMediaElement | null>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -125,7 +130,24 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
     setZoom(1);
   }, [open, file, initialStartTime, initialEndTime]);
 
-  // Decode real audio waveform peaks via Web Audio API (with size guard & AbortController)
+  // Focus restoration & deterministic media element cleanup on close / file switch / unmount
+  useEffect(() => {
+    if (!open || !file) return;
+    prevFocusRef.current = document.activeElement as HTMLElement | null;
+    requestAnimationFrame(() => dialogRef.current?.focus());
+    return () => {
+      const el = mediaRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      }
+      prevFocusRef.current?.focus?.();
+      prevFocusRef.current = null;
+    };
+  }, [open, file?.file_id]);
+
+  // Decode real audio waveform peaks via Web Audio API (with size + duration + PCM sample budget guard)
   useEffect(() => {
     if (!open || !file || !src) {
       setPeaks(null);
@@ -133,7 +155,13 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
       return;
     }
 
-    if ((file.meta?.size_bytes || 0) > MAX_WAVEFORM_BYTES) {
+    const budget = evaluateWaveformBudget({
+      sizeBytes: file.meta?.size_bytes,
+      durationSec: file.meta?.media?.duration,
+      sampleRate: file.meta?.media?.sample_rate,
+      channels: file.meta?.media?.channels,
+    });
+    if (!budget.allowed) {
       setPeaks(null);
       setWaveformState("fallback");
       return;
@@ -141,15 +169,34 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
 
     const controller = new AbortController();
     let audioCtx: AudioContext | null = null;
+    const closeCtx = () => {
+      if (audioCtx) {
+        const toClose = audioCtx;
+        audioCtx = null;
+        void toClose.close().catch(() => {});
+      }
+    };
     setWaveformState("loading");
     setPeaks(null);
 
     (async () => {
       try {
-        const res = await fetch(src, { signal: controller.signal });
+        const res = await fetch(src, {
+          signal: controller.signal,
+          credentials: "include",
+        });
         if (!res.ok) throw new Error("fetch failed");
+        const contentLen = Number(res.headers.get("content-length") || "0");
+        if (contentLen > DEFAULT_WAVEFORM_LIMITS.maxCompressedBytes) {
+          throw new Error("waveform byte budget exceeded");
+        }
         const buf = await res.arrayBuffer();
-        if (controller.signal.aborted) return;
+        if (
+          controller.signal.aborted ||
+          buf.byteLength > DEFAULT_WAVEFORM_LIMITS.maxCompressedBytes
+        ) {
+          throw new Error("waveform aborted or oversized");
+        }
 
         const Ctor =
           window.AudioContext ||
@@ -195,15 +242,13 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
           setWaveformState("fallback");
         }
       } finally {
-        if (audioCtx) {
-          void audioCtx.close().catch(() => {});
-        }
+        closeCtx();
       }
     })();
 
     return () => {
       controller.abort();
-      if (audioCtx) void audioCtx.close().catch(() => {});
+      closeCtx();
     };
   }, [open, file, src]);
 
@@ -457,10 +502,12 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-label={`精准裁剪时间轴 - ${nodeLabel}`}
-        className="flex max-h-[92vh] w-[min(860px,94vw)] flex-col overflow-hidden rounded-[12px]"
+        tabIndex={-1}
+        className="flex max-h-[92vh] w-[min(860px,94vw)] flex-col overflow-hidden rounded-[12px] focus:outline-none"
         style={{
           background: "var(--mac-surface)",
           border: "1px solid var(--mac-border)",

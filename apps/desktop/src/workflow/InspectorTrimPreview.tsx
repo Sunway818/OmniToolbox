@@ -86,7 +86,15 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
     setAuditioning(false);
     setCurrentTime(0);
     setDuration(activeFile?.meta?.media?.duration || 0);
-  }, [activeFile?.file_id, activeFile?.meta?.media?.duration]);
+    return () => {
+      const el = mediaRef.current;
+      if (el) {
+        el.pause();
+        el.removeAttribute("src");
+        el.load();
+      }
+    };
+  }, [activeFile?.file_id, activeFile?.meta?.media?.duration, nodeId]);
 
   // Empty state: no playable files uploaded anywhere upstream
   if (resolution.mode === "none" || !activeFile) {

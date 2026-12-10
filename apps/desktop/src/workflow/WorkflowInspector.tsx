@@ -20,7 +20,7 @@ import {
   X,
 } from "lucide-react";
 import {
-  getDownloadUrl,
+  getFileDownloadUrl,
   getPreviewPageUrl,
   getRawFileUrl,
   getThumbnailUrl,
@@ -50,6 +50,10 @@ import type {
 } from "./types";
 import { resolveUpstreamPlayableMedia } from "./upstreamMedia";
 import { getUploadedFilesFromNode } from "./validation";
+import {
+  extractFilesFromDataTransfer,
+  normalizeDroppedFile,
+} from "../utils/fileDropHelpers";
 
 const AUDIO_EXTS = new Set([".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"]);
 const VIDEO_EXTS = new Set([".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"]);
@@ -57,6 +61,7 @@ const IMAGE_EXTS = new Set([
   ".png",
   ".jpg",
   ".jpeg",
+  ".jfif",
   ".webp",
   ".bmp",
   ".gif",
@@ -125,14 +130,14 @@ const InspectorSection: React.FC<InspectorSectionProps> = ({
 
 interface FilePreviewBlockProps {
   file: UploadedFile;
-  taskId?: string;
+  downloadName?: string;
   compareBeforeImage?: UploadedFile;
   onQuickLook: (file: UploadedFile) => void;
 }
 
 const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
   file,
-  taskId,
+  downloadName,
   compareBeforeImage,
   onQuickLook,
 }) => {
@@ -145,8 +150,9 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
   const isImage = IMAGE_EXTS.has(ext);
   const isGif = ext === ".gif";
   const isPdf = ext === ".pdf";
-  const isEncryptedPdf = isPdf && Boolean(file.meta.encrypted);
+  const isEncryptedPdf = isPdf && Boolean(file.meta.encrypted || file.meta.needs_password);
   const isDoc = DOC_EXTS.has(ext);
+  const resolvedName = downloadName || file.name;
 
   const imgW = file.meta.width;
   const imgH = file.meta.height;
@@ -185,9 +191,9 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
           <div
             className="truncate text-[12px] font-medium"
             style={{ color: "var(--mac-ink-1)" }}
-            title={file.name}
+            title={resolvedName}
           >
-            {file.name}
+            {resolvedName}
           </div>
           <div
             className="tabular-nums mt-0.5 text-[10.5px]"
@@ -217,10 +223,8 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
             </button>
           )}
           <a
-            href={
-              taskId ? getDownloadUrl(taskId) : getRawFileUrl(file.file_id)
-            }
-            download={file.name}
+            href={getFileDownloadUrl(file.file_id, resolvedName)}
+            download={resolvedName}
             className="mac-icon-btn flex h-6 w-6 items-center justify-center"
             title="下载文件"
           >
@@ -235,6 +239,9 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
           <MiniWaveformBar
             src={getRawFileUrl(file.file_id)}
             sizeBytes={file.meta.size_bytes}
+            durationSec={file.meta.media?.duration}
+            sampleRate={file.meta.media?.sample_rate}
+            channels={file.meta.media?.channels}
           />
           <InlineAudioPlayer
             src={getRawFileUrl(file.file_id)}
@@ -560,24 +567,40 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   const activeCount = allNodes.filter((n) => !n.data.disabled).length;
   const errorIssues = validationIssues.filter((i) => i.severity === "error");
 
-  const handleUploadRealFiles = async (rawFiles: FileList | null) => {
-    if (!node || !rawFiles || rawFiles.length === 0) return;
+  const [draggingFiles, setDraggingFiles] = useState(false);
+  const uploadedFilesRef = useRef(uploadedFiles);
+  const uploadingCountRef = useRef(0);
+  uploadedFilesRef.current = uploadedFiles;
+
+  const handleUploadFileArray = async (incoming: File[]) => {
+    if (!node || incoming.length === 0) return;
+    const targetNodeId = node.id;
+    const normalized = incoming.map((f, idx) => normalizeDroppedFile(f, idx));
+    uploadingCountRef.current += 1;
     setUploading(true);
     setUploadErr(null);
     try {
-      const uploaded = await uploadFiles(Array.from(rawFiles));
-      const merged = [...uploadedFiles, ...uploaded];
-      onUpdateParam(node.id, "uploadedFiles", merged);
+      const uploaded = await uploadFiles(normalized);
+      const latest = uploadedFilesRef.current;
+      const merged = [...latest, ...uploaded];
+      uploadedFilesRef.current = merged;
+      onUpdateParam(targetNodeId, "uploadedFiles", merged);
       onUpdateParam(
-        node.id,
+        targetNodeId,
         "sampleFiles",
         merged.map((f) => f.name).join(", "),
       );
     } catch (err) {
       setUploadErr(err instanceof Error ? err.message : "上传文件失败");
     } finally {
-      setUploading(false);
+      uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
+      if (uploadingCountRef.current === 0) setUploading(false);
     }
+  };
+
+  const handleUploadRealFiles = async (rawFiles: FileList | null) => {
+    if (!rawFiles || rawFiles.length === 0) return;
+    await handleUploadFileArray(Array.from(rawFiles));
   };
 
   const handlePickFilesClick = async () => {
@@ -1223,7 +1246,46 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
                   if (field.type === "files") {
                     return (
-                      <div key={field.key} className="space-y-2">
+                      <div
+                        key={field.key}
+                        className="space-y-2 rounded-[7px] p-1.5 transition-colors"
+                        style={{
+                          border: draggingFiles
+                            ? "1px dashed var(--mac-blue)"
+                            : "1px dashed transparent",
+                          background: draggingFiles
+                            ? "var(--mac-blue-soft)"
+                            : "transparent",
+                        }}
+                        onDragEnter={(e) => {
+                          if (!e.dataTransfer.types.includes("Files")) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = "copy";
+                          setDraggingFiles(true);
+                        }}
+                        onDragOver={(e) => {
+                          if (!e.dataTransfer.types.includes("Files")) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = "copy";
+                          if (!draggingFiles) setDraggingFiles(true);
+                        }}
+                        onDragLeave={(e) => {
+                          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                            setDraggingFiles(false);
+                          }
+                        }}
+                        onDrop={(e) => {
+                          if (!e.dataTransfer.types.includes("Files")) return;
+                          e.preventDefault();
+                          e.stopPropagation();
+                          e.dataTransfer.dropEffect = "copy";
+                          setDraggingFiles(false);
+                          const dropped = extractFilesFromDataTransfer(e.dataTransfer);
+                          void handleUploadFileArray(dropped);
+                        }}
+                      >
                         <div className="flex items-center justify-between">
                           <label
                             className="text-[11px]"
@@ -1267,39 +1329,50 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
                         {uploadedFiles.length === 0 ? (
                           <div
-                            className="text-[11px]"
-                            style={{ color: "var(--mac-ink-3)" }}
+                            className="rounded-[5px] border border-dashed px-2 py-2.5 text-center text-[11px]"
+                            style={{
+                              borderColor: "var(--mac-border)",
+                              color: "var(--mac-ink-3)",
+                            }}
                           >
-                            尚未上传文件，点击上方按钮从本地选择文件。
+                            拖入文件到此处，或点击上方按钮上传（支持连续拖入）
                           </div>
                         ) : (
-                          <ul className="space-y-1">
-                            {uploadedFiles.map((uf) => (
-                              <li
-                                key={uf.file_id}
-                                className="flex items-center justify-between gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px]"
-                                style={{ background: "var(--mac-control-bg)" }}
-                              >
-                                <span
-                                  className="truncate"
-                                  style={{ color: "var(--mac-ink-1)" }}
-                                  title={uf.name}
+                          <>
+                            <ul className="space-y-1">
+                              {uploadedFiles.map((uf) => (
+                                <li
+                                  key={uf.file_id}
+                                  className="flex items-center justify-between gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px]"
+                                  style={{ background: "var(--mac-control-bg)" }}
                                 >
-                                  {uf.name}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleRemoveUploaded(uf.file_id)
-                                  }
-                                  className="mac-tb-btn flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
-                                  title="移除文件"
-                                >
-                                  <X size={11} />
-                                </button>
-                              </li>
-                            ))}
-                          </ul>
+                                  <span
+                                    className="truncate"
+                                    style={{ color: "var(--mac-ink-1)" }}
+                                    title={uf.name}
+                                  >
+                                    {uf.name}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      handleRemoveUploaded(uf.file_id)
+                                    }
+                                    className="mac-tb-btn flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
+                                    title="移除文件"
+                                  >
+                                    <X size={11} />
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                            <div
+                              className="text-[10.5px]"
+                              style={{ color: "var(--mac-ink-3)" }}
+                            >
+                              可继续拖入更多文件到此区域追加
+                            </div>
+                          </>
                         )}
                       </div>
                     );
@@ -1498,7 +1571,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                           <FilePreviewBlock
                             key={f.file_id}
                             file={f}
-                            taskId={runtime?.downloadTaskId}
+                            downloadName={runtime?.outputNameMap?.[f.file_id] || f.name}
                             compareBeforeImage={inputImg}
                             onQuickLook={onQuickLookFile}
                           />

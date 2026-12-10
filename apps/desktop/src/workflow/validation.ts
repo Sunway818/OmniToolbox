@@ -13,6 +13,11 @@ import type {
   WorkflowEdge,
   WorkflowNode,
 } from "./types";
+import {
+  analyzeWorkflowGraph,
+  getOrderedIncomingEdges,
+  type GraphAnalysisOptions,
+} from "./workflowGraph";
 
 export function getUploadedFilesFromNode(node: WorkflowNode): UploadedFile[] {
   const raw = node.data.params?.uploadedFiles;
@@ -30,54 +35,30 @@ export function detectCycleNodeIds(
   nodes: WorkflowNode[],
   edges: WorkflowEdge[],
 ): string[] {
-  const activeIds = new Set(
-    nodes.filter((n) => !n.data.disabled).map((n) => n.id),
-  );
-  const inDeg = new Map<string, number>();
-  const adj = new Map<string, string[]>();
-  for (const id of activeIds) {
-    inDeg.set(id, 0);
-    adj.set(id, []);
-  }
-  for (const e of edges) {
-    if (activeIds.has(e.source) && activeIds.has(e.target)) {
-      adj.get(e.source)!.push(e.target);
-      inDeg.set(e.target, (inDeg.get(e.target) || 0) + 1);
-    }
-  }
-  const queue: string[] = [];
-  for (const [id, deg] of inDeg.entries()) {
-    if (deg === 0) queue.push(id);
-  }
-  let visited = 0;
-  while (queue.length > 0) {
-    const u = queue.shift()!;
-    visited++;
-    for (const v of adj.get(u) || []) {
-      const next = (inDeg.get(v) || 1) - 1;
-      inDeg.set(v, next);
-      if (next === 0) queue.push(v);
-    }
-  }
-  if (visited === activeIds.size) return [];
-  return Array.from(inDeg.entries())
-    .filter(([, deg]) => deg > 0)
-    .map(([id]) => id);
+  return analyzeWorkflowGraph(nodes, edges).cycleNodeIds;
 }
 
 /**
  * Comprehensive non-destructive pre-execution workflow validator.
- * Checks types, required ports, cycles, missing source files, invalid parameters,
- * disabled blockers, and unreachable outputs without modifying user edges.
+ * Shares the exact same active-subgraph & topological rules (`analyzeWorkflowGraph`)
+ * as `workflowRunner.ts` so validation and execution semantics never diverge.
  */
 export function validateWorkflow(
   nodes: WorkflowNode[],
   edges: WorkflowEdge[],
+  options?: GraphAnalysisOptions,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
-  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-  const activeNodes = nodes.filter((n) => !n.data.disabled);
-  const activeIds = new Set(activeNodes.map((n) => n.id));
+  const analysis = analyzeWorkflowGraph(nodes, edges, options);
+  const {
+    nodeMap,
+    danglingEdges,
+    validEdges,
+    activeNodeIds,
+    targetNodeIds,
+    targetActiveNodeIds,
+    uncoveredNodeIds,
+  } = analysis;
 
   if (nodes.length === 0) {
     issues.push({
@@ -89,21 +70,33 @@ export function validateWorkflow(
     return issues;
   }
 
-  if (activeNodes.length === 0) {
+  if (targetActiveNodeIds.size === 0) {
     issues.push({
       id: "all-disabled",
       severity: "error",
       code: "ALL_DISABLED",
-      message: "所有节点均已禁用，请至少启用一条处理链",
+      message: "当前目标范围内所有节点均已禁用，请至少启用一条处理链",
     });
     return issues;
   }
 
-  // 1. Edge port compatibility
-  for (const e of edges) {
-    const src = nodeMap.get(e.source);
-    const tgt = nodeMap.get(e.target);
-    if (!src || !tgt) continue;
+  // 0. Dangling edges (source or target node missing)
+  for (const e of danglingEdges) {
+    issues.push({
+      id: `dangling-${e?.id || Math.random().toString(36).slice(2)}`,
+      severity: "error",
+      edgeId: e?.id,
+      nodeId: nodeMap.has(e?.target) ? e.target : nodeMap.has(e?.source) ? e.source : undefined,
+      code: "DANGLING_EDGE",
+      message: `检测到悬空连线（端点节点不存在）：${e?.source || "?"} → ${e?.target || "?"}`,
+    });
+  }
+
+  // 1. Edge port compatibility (within valid edges touching target nodes)
+  for (const e of validEdges) {
+    if (!targetNodeIds.has(e.source) && !targetNodeIds.has(e.target)) continue;
+    const src = nodeMap.get(e.source)!;
+    const tgt = nodeMap.get(e.target)!;
     const srcDef = NODE_DEF_MAP[src.data.kind];
     const tgtDef = NODE_DEF_MAP[tgt.data.kind];
     if (!srcDef || !tgtDef) continue;
@@ -121,23 +114,24 @@ export function validateWorkflow(
     }
   }
 
-  // 2. Circular dependency check
-  const cycleIds = detectCycleNodeIds(nodes, edges);
-  for (const cid of cycleIds) {
+  // 2. Circular dependency / incomplete topological coverage check
+  const cycleSet = new Set([...analysis.cycleNodeIds, ...uncoveredNodeIds]);
+  for (const cid of cycleSet) {
+    if (!targetNodeIds.has(cid)) continue;
     const n = nodeMap.get(cid);
     issues.push({
       id: `cycle-${cid}`,
       severity: "error",
       nodeId: cid,
       code: "CIRCULAR_DEPENDENCY",
-      message: `节点「${n?.data.label || cid}」存在循环依赖连线`,
+      message: `节点「${n?.data.label || cid}」存在循环依赖连线，无法确定拓扑执行顺序`,
     });
   }
 
   // 3. Disabled nodes warning when connected in a chain
   for (const n of nodes) {
-    if (!n.data.disabled) continue;
-    const hasEdges = edges.some((e) => e.source === n.id || e.target === n.id);
+    if (!n.data.disabled || !targetNodeIds.has(n.id)) continue;
+    const hasEdges = validEdges.some((e) => e.source === n.id || e.target === n.id);
     if (hasEdges) {
       issues.push({
         id: `disabled-${n.id}`,
@@ -149,30 +143,47 @@ export function validateWorkflow(
     }
   }
 
-  // 4. Per-node port & parameter checks
-  for (const n of activeNodes) {
+  // 4. Per-node port & parameter checks (for active target nodes)
+  for (const nid of targetActiveNodeIds) {
+    const n = nodeMap.get(nid)!;
     const def = NODE_DEF_MAP[n.data.kind];
     if (!def) continue;
     const params = n.data.params || {};
 
-    const activeIncoming = edges.filter(
-      (e) => e.target === n.id && activeIds.has(e.source),
-    );
-    const activeOutgoing = edges.filter(
-      (e) => e.source === n.id && activeIds.has(e.target),
+    const allIncoming = getOrderedIncomingEdges(n.id, validEdges, nodeMap);
+    const activeIncoming = allIncoming.filter((e) => activeNodeIds.has(e.source));
+    const disabledIncoming = allIncoming.filter((e) => !activeNodeIds.has(e.source));
+    const activeOutgoing = validEdges.filter(
+      (e) => e.source === n.id && activeNodeIds.has(e.target),
     );
 
-    if (def.inputType && activeIncoming.length === 0) {
-      issues.push({
-        id: `no-input-${n.id}`,
-        severity: "error",
-        nodeId: n.id,
-        code: "MISSING_INPUT_CONNECTION",
-        message: `节点「${n.data.label}」缺少已启用的上游输入连接`,
-      });
+    if (def.inputType) {
+      if (activeIncoming.length === 0) {
+        issues.push({
+          id: `no-input-${n.id}`,
+          severity: "error",
+          nodeId: n.id,
+          code: "MISSING_INPUT_CONNECTION",
+          message:
+            disabledIncoming.length > 0
+              ? `节点「${n.data.label}」的所有上游节点均已禁用`
+              : `节点「${n.data.label}」缺少已启用的上游输入连接`,
+        });
+      } else if (disabledIncoming.length > 0) {
+        const disabledNames = disabledIncoming
+          .map((e) => nodeMap.get(e.source)?.data.label || e.source)
+          .join("、");
+        issues.push({
+          id: `disabled-branch-${n.id}`,
+          severity: "error",
+          nodeId: n.id,
+          code: "DISABLED_UPSTREAM_BRANCH",
+          message: `节点「${n.data.label}」的上游分支「${disabledNames}」已禁用，请启用或移除该连线后再运行`,
+        });
+      }
     }
 
-    if (def.outputType && activeOutgoing.length === 0) {
+    if (def.outputType && activeOutgoing.length === 0 && !options?.onlyNodeIds) {
       issues.push({
         id: `no-output-${n.id}`,
         severity: "warning",
@@ -234,15 +245,23 @@ export function validateWorkflow(
 
     if (n.data.kind === "pdf_security") {
       const mode = String(params.mode || "encrypt");
-      const pwd = String(params.password || "").trim();
-      const ownerPwd = String(params.ownerPassword || "").trim();
-      if (mode === "encrypt" && !pwd && !ownerPwd) {
+      const rawPwd = String(params.password || "");
+      const rawOwnerPwd = String(params.ownerPassword || "");
+      if (mode === "encrypt" && !rawPwd.trim() && !rawOwnerPwd.trim()) {
         issues.push({
           id: `pdf-enc-pwd-${n.id}`,
           severity: "error",
           nodeId: n.id,
           code: "INVALID_CONFIG",
           message: `「${n.data.label}」加密模式请先在右侧设置打开密码或权限密码`,
+        });
+      } else if (mode === "decrypt" && !rawPwd.trim()) {
+        issues.push({
+          id: `pdf-dec-pwd-${n.id}`,
+          severity: "error",
+          nodeId: n.id,
+          code: "INVALID_CONFIG",
+          message: `「${n.data.label}」解密模式请先输入文档密码或权限密码`,
         });
       }
     }
@@ -302,31 +321,38 @@ export function validateWorkflow(
   }
 
   // 5. Unreachable output nodes (BFS forward from active file_input roots)
-  const reachableFromInput = new Set<string>();
-  const bfsQueue = activeNodes
-    .filter((n) => n.data.kind === "file_input")
-    .map((n) => n.id);
-  for (const id of bfsQueue) reachableFromInput.add(id);
+  if (!options?.onlyNodeIds) {
+    const reachableFromInput = new Set<string>();
+    const bfsQueue = nodes
+      .filter((n) => !n.data.disabled && n.data.kind === "file_input")
+      .map((n) => n.id);
+    for (const id of bfsQueue) reachableFromInput.add(id);
 
-  while (bfsQueue.length > 0) {
-    const u = bfsQueue.shift()!;
-    for (const e of edges) {
-      if (e.source === u && activeIds.has(e.target) && !reachableFromInput.has(e.target)) {
-        reachableFromInput.add(e.target);
-        bfsQueue.push(e.target);
+    while (bfsQueue.length > 0) {
+      const u = bfsQueue.shift()!;
+      for (const e of validEdges) {
+        if (
+          e.source === u &&
+          activeNodeIds.has(e.target) &&
+          !reachableFromInput.has(e.target)
+        ) {
+          reachableFromInput.add(e.target);
+          bfsQueue.push(e.target);
+        }
       }
     }
-  }
 
-  for (const n of activeNodes) {
-    if (n.data.kind === "file_output" && !reachableFromInput.has(n.id)) {
-      issues.push({
-        id: `unreachable-${n.id}`,
-        severity: "error",
-        nodeId: n.id,
-        code: "UNREACHABLE_OUTPUT",
-        message: `输出节点「${n.data.label}」不可达（上游没有已启用的文件导入源）`,
-      });
+    for (const nid of targetActiveNodeIds) {
+      const n = nodeMap.get(nid)!;
+      if (n.data.kind === "file_output" && !reachableFromInput.has(n.id)) {
+        issues.push({
+          id: `unreachable-${n.id}`,
+          severity: "error",
+          nodeId: n.id,
+          code: "UNREACHABLE_OUTPUT",
+          message: `输出节点「${n.data.label}」不可达（上游没有已启用的文件导入源）`,
+        });
+      }
     }
   }
 

@@ -18,8 +18,7 @@ import {
   Trash2,
 } from "lucide-react";
 import {
-  getDownloadUrl,
-  getRawFileUrl,
+  getFileDownloadUrl,
   type UploadedFile,
 } from "../api/client";
 import type {
@@ -711,7 +710,12 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                 </div>
               ) : (
                 <div className="space-y-1.5">
-                  {artifacts.map((art) => (
+                  {artifacts.map((art) => {
+                    const deliveryName = art.downloadName || art.file.name;
+                    const isEncryptedPdf =
+                      art.file.meta.ext.toLowerCase() === ".pdf" &&
+                      Boolean(art.file.meta.encrypted || art.file.meta.needs_password);
+                    return (
                     <div
                       key={art.id}
                       className="flex items-center justify-between gap-3 rounded-[7px] px-2.5 py-2"
@@ -737,8 +741,9 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                         <span
                           className="truncate font-medium"
                           style={{ color: "var(--mac-ink-1)" }}
+                          title={deliveryName}
                         >
-                          {art.file.name}
+                          {deliveryName}
                         </span>
                         <span
                           className="tabular-nums shrink-0 text-[11px]"
@@ -746,6 +751,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                         >
                           {[
                             fmtBytes(art.file.meta.size_bytes),
+                            isEncryptedPdf ? "AES-256 已加密" : "",
                             art.file.meta.pages
                               ? `${art.file.meta.pages} 页`
                               : "",
@@ -759,21 +765,19 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onPreviewFile(art.file)}
-                          className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium"
-                        >
-                          <Eye size={12} />
-                          预览
-                        </button>
+                        {!isEncryptedPdf && (
+                          <button
+                            type="button"
+                            onClick={() => onPreviewFile(art.file)}
+                            className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium"
+                          >
+                            <Eye size={12} />
+                            预览
+                          </button>
+                        )}
                         <a
-                          href={
-                            art.taskId
-                              ? getDownloadUrl(art.taskId)
-                              : getRawFileUrl(art.file.file_id)
-                          }
-                          download={art.file.name}
+                          href={getFileDownloadUrl(art.file.file_id, deliveryName)}
+                          download={deliveryName}
                           className="mac-primary-btn inline-flex h-[26px] items-center gap-1 px-2.5 text-[11px] font-medium"
                         >
                           <Download size={11.5} />
@@ -781,7 +785,8 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                         </a>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>

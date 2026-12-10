@@ -50,6 +50,10 @@ export interface NodeExecutionRuntime {
   taskIds?: string[];
   inputs?: UploadedFile[];
   outputs?: UploadedFile[];
+  /** Exact 1-to-1 mapping from output file_id to the backend task_id that produced it. */
+  outputTaskMap?: Record<string, string>;
+  /** Exact 1-to-1 mapping from output file_id to its resolved delivery filename. */
+  outputNameMap?: Record<string, string>;
   downloadTaskId?: string;
 }
 
@@ -77,6 +81,7 @@ export interface WorkflowOutputArtifact {
   nodeLabel: string;
   file: UploadedFile;
   taskId?: string;
+  downloadName?: string;
   isFinalOutput: boolean;
 }
 
