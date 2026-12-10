@@ -688,7 +688,10 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                     options={[
                       { value: "txt", label: "纯文本 (.txt · 推荐)" },
                       { value: "docx", label: "可编辑 Word (.docx)" },
-                      { value: "searchable_pdf", label: "双层可搜索 PDF (.pdf)" },
+                      {
+                        value: "searchable_pdf",
+                        label: "双层可搜索 PDF（保留原画面+透明文字层）",
+                      },
                     ]}
                   />
                   {files.length > 1 && (

@@ -129,7 +129,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       : false,
   );
   const [ocrFormat, setOcrFormat] = useState<OcrOutputFormat>(
-    (savedParams?.ocrFormat as OcrOutputFormat) || "searchable_pdf",
+    (savedParams?.ocrFormat as OcrOutputFormat) || "txt",
   );
   const [ocrPdfMode, setOcrPdfMode] = useState<OcrPdfMode>(
     (savedParams?.ocrPdfMode as OcrPdfMode) || "auto",
@@ -222,7 +222,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     setNormalizeMergeA4(
       typeof p?.normalizeMergeA4 === "boolean" ? p.normalizeMergeA4 : false,
     );
-    setOcrFormat((p?.ocrFormat as OcrOutputFormat) || "searchable_pdf");
+    setOcrFormat((p?.ocrFormat as OcrOutputFormat) || "txt");
     setOcrPdfMode((p?.ocrPdfMode as OcrPdfMode) || "auto");
     setOrgMode(
       (p?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
@@ -520,7 +520,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       maxFiles: 10,
       maxFileSizeMB: 200,
       label: "点击或拖入扫描版 PDF 文档",
-      hint: "纯本地离线 OCR，支持转双层可搜索 PDF（保留原画面）或提取纯文本 / Word，支持卡片内一键复制",
+      hint: "纯本地离线 OCR，默认提取为纯文本 (.txt)，也可导出可编辑 Word 或保留原画面的双层可搜索 PDF",
       tags: ["PDF", "OCR"],
       cta: `开始 OCR 识别 (${files.length})`,
     },
@@ -933,9 +933,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                     value={ocrFormat}
                     onChange={(v) => setOcrFormat(v as OcrOutputFormat)}
                     options={[
-                      { value: "searchable_pdf", label: "双层可搜索 PDF (推荐)" },
-                      { value: "txt", label: "纯文本 (.txt)" },
+                      { value: "txt", label: "纯文本 (.txt · 推荐)" },
                       { value: "docx", label: "可编辑 Word (.docx)" },
+                      {
+                        value: "searchable_pdf",
+                        label: "双层可搜索 PDF（保留原画面+透明文字层）",
+                      },
                     ]}
                   />
                   <MacSelect
