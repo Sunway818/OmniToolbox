@@ -17,7 +17,7 @@ from app.core.auth import SESSION_COOKIE_NAME, SESSION_HEADER_NAME, auth_manager
 from app.core.config import InvalidFilenameError, config, is_loopback_host
 from app.core.env_check import get_environment_status, invalidate_env_cache
 from app.core.pdf_input import DocumentInputError
-from app.routers import audio, documents, files, image, pdf, tasks, video
+from app.routers import audio, documents, files, image, ocr, pdf, tasks, video
 
 _DESKTOP_ORIGINS = (
     "http://localhost:1420",
@@ -246,6 +246,7 @@ app.include_router(pdf.router)
 app.include_router(image.router)
 app.include_router(audio.router)
 app.include_router(video.router)
+app.include_router(ocr.router)
 app.include_router(tasks.router)
 
 

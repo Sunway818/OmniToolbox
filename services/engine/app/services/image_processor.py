@@ -45,6 +45,7 @@ MEDIA_TYPE_MAP = {
     ".zip": "application/zip",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    ".txt": "text/plain; charset=utf-8",
 }
 
 _CJK_FONT_CANDIDATES = [

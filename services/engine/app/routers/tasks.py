@@ -17,8 +17,9 @@ from app.services.image_processor import guess_media_type
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
 
 _AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"}
-_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".ico"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif", ".ico"}
 _VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv"}
+_TEXT_EXTS = {".txt"}
 
 
 def _resolve_done_output(task_id: str) -> tuple[Path, str]:
@@ -90,6 +91,8 @@ def preview_output_info(task_id: str):
         return {"kind": "video", "ext": ext, "name": name}
     if ext in _IMAGE_EXTS:
         return {"kind": "image", "ext": ext, "name": name}
+    if ext in _TEXT_EXTS:
+        return {"kind": "text", "ext": ext, "name": name}
     if ext == ".pdf":
         with open_pdf(path) as doc:
             return {"kind": "document", "ext": ext, "name": name, "page_count": len(doc)}

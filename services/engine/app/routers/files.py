@@ -262,7 +262,7 @@ def register_local_files(req: LocalRegisterReq):
 def stream_raw_file(file_id: str):
     """Stream raw audio/video/image file with HTTP Range support for smooth seeking."""
     src = resolve_file(file_id)
-    if src.suffix.lower() in MEDIA_EXTS | IMAGE_EXTS | {".pdf"}:
+    if src.suffix.lower() in MEDIA_EXTS | IMAGE_EXTS | {".pdf", ".txt"}:
         return FileResponse(src, media_type=guess_media_type(src))
     return FileResponse(src, media_type="application/octet-stream", filename=src.name)
 
@@ -291,6 +291,8 @@ def get_preview_info(file_id: str):
         return {"kind": "video", "ext": ext, "name": clean_stem(src, file_id) + ext}
     if ext in IMAGE_EXTS:
         return {"kind": "image", "ext": ext, "name": clean_stem(src, file_id) + ext}
+    if ext == ".txt":
+        return {"kind": "text", "ext": ext, "name": clean_stem(src, file_id) + ext}
     if ext == ".pdf" or ext in OFFICE_EXTS:
         pdf_path = _ensure_preview_pdf(file_id, src)
         with open_pdf(pdf_path) as doc:

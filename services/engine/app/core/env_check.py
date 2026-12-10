@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import configparser
+import importlib.metadata
+import importlib.util
 import os
 import platform
 import shutil
@@ -144,10 +146,27 @@ def _get_libreoffice_version(soffice_path: Optional[str]) -> Optional[str]:
     return _get_cli_version(soffice_path, ["--version"])
 
 
+def find_ocr_engine() -> Dict[str, Any]:
+    """Fast spec-only probe for offline RapidOCR ONNX (never imports or loads models)."""
+    spec = importlib.util.find_spec("rapidocr_onnxruntime")
+    if spec is None:
+        return {"available": False, "engine": "RapidOCR (ONNX)", "version": None}
+    try:
+        ver = importlib.metadata.version("rapidocr-onnxruntime")
+    except importlib.metadata.PackageNotFoundError:
+        ver = "installed"
+    return {
+        "available": True,
+        "engine": "RapidOCR (ONNX)",
+        "version": f"RapidOCR {ver}",
+    }
+
+
 def _probe_dependencies() -> Dict[str, Any]:
     ffmpeg = find_ffmpeg()
     ffprobe = find_ffprobe()
     soffice = find_libreoffice()
+    ocr = find_ocr_engine()
 
     return {
         "ffmpeg": {
@@ -164,6 +183,7 @@ def _probe_dependencies() -> Dict[str, Any]:
             "path": soffice,
             "version": _get_libreoffice_version(soffice),
         },
+        "ocr": ocr,
     }
 
 
