@@ -15,6 +15,16 @@ from app.services import audio_processor
 router = APIRouter(prefix="/api/v1/audio", tags=["audio"])
 
 
+@router.get("/adapters")
+def list_audio_adapters():
+    """Return currently registered audio format recognition & custom adapter extensions."""
+    from app.plugins.audio_ext import audio_adapter_registry
+    from app.plugins.manager import plugin_manager
+
+    plugin_manager.discover_and_load_all()
+    return {"adapters": audio_adapter_registry.list_adapters()}
+
+
 def _audio_format(value: str) -> str:
     fmt = value.lower().lstrip(".")
     if fmt not in audio_processor.AUDIO_CODEC_MAP:

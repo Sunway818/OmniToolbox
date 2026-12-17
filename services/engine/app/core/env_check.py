@@ -212,5 +212,6 @@ def get_environment_status(force_refresh: bool = False) -> dict:
         "platform": platform.system(),
         "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "output_dir": str(config.outputs_dir),
+        "settings": config.settings_snapshot(),
         "dependencies": deps,
     }

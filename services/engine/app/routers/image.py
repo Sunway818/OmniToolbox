@@ -34,6 +34,7 @@ def compress_images(req: CompressImageReq):
         out_name = derived_filename(stem, f"_compressed.{ext}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("image_compress", f"图片压缩: {stem}", out_path, out_name, src.stat().st_size)
+        task.meta["source_file_id"] = fid
 
         def _job(t: TaskRecord, o, s=src, out_fmt=ext):
             image_processor.compress_image(
@@ -169,6 +170,7 @@ def watermark_images(req: WatermarkImageReq):
         out_name = derived_filename(stem, f"_watermarked.{ext}")
         out_path = config.output_file(out_name)
         task = task_queue.prepare_task("image_watermark", f"图片加水印: {stem}", out_path, out_name, src.stat().st_size)
+        task.meta["source_file_id"] = fid
 
         def _job(t: TaskRecord, o, s=src, wp=wm_path, out_fmt=ext):
             image_processor.watermark_image(
@@ -185,6 +187,51 @@ def watermark_images(req: WatermarkImageReq):
                 angle=req.angle,
                 color=req.color,
                 scale_ratio=req.scale_ratio,
+                output_format=out_fmt,
+            )
+
+        jobs.append((task, _job))
+    return {"tasks": task_queue.submit_batch(jobs)}
+
+
+class CropImageReq(BaseModel):
+    file_ids: List[str]
+    x: float = Field(default=0.0, ge=0.0)
+    y: float = Field(default=0.0, ge=0.0)
+    width: float = Field(..., gt=0.0)
+    height: float = Field(..., gt=0.0)
+    normalized: bool = False
+    quality: int = Field(default=92, ge=10, le=100)
+
+
+@router.post("/crop")
+def crop_images(req: CropImageReq):
+    if not req.file_ids:
+        raise HTTPException(status_code=400, detail="请至少选择 1 张图片")
+    if req.normalized and (req.x >= 1.0 or req.y >= 1.0 or req.width > 1.0001 or req.height > 1.0001):
+        raise HTTPException(status_code=422, detail="归一化裁剪坐标超出范围 (0~1)")
+    jobs = []
+    for fid in req.file_ids:
+        src = resolve_file(fid)
+        stem = clean_stem(src, fid)
+        ext, _ = image_processor.resolve_output_format("crop", src.suffix)
+        out_name = derived_filename(stem, f"_cropped.{ext}")
+        out_path = config.output_file(out_name)
+        task = task_queue.prepare_task("image_crop", f"图片裁剪: {stem}", out_path, out_name, src.stat().st_size)
+        task.meta["source_file_id"] = fid
+
+        def _job(t: TaskRecord, o, s=src, out_fmt=ext):
+            image_processor.crop_image(
+                task_queue,
+                t,
+                s,
+                o,
+                x=req.x,
+                y=req.y,
+                width=req.width,
+                height=req.height,
+                normalized=req.normalized,
+                quality=req.quality,
                 output_format=out_fmt,
             )
 

@@ -71,12 +71,141 @@ def _get_ocr_engine():
     return _OCR_ENGINE
 
 
+_CJK_NO_SPACE_AFTER = set("：、，。；！？（【《「『“‘")
+_CJK_NO_SPACE_BEFORE = set("：、，。；！？）】》」』”’")
+
+
+def _recover_spaces_from_word_boxes(
+    arr_rgb: np.ndarray,
+    box: Any,
+    text: str,
+    word_boxes: Any,
+) -> str:
+    """Recover visual word spaces dropped by PP-OCRv4 CJK recognizer using ink-column gaps."""
+    if not text or not word_boxes or len(word_boxes) != len(text) or len(text) < 2:
+        return text
+    try:
+        h_img, w_img = arr_rgb.shape[:2]
+        xs = [float(pt[0]) for pt in box]
+        ys = [float(pt[1]) for pt in box]
+        x0, x1 = max(0, int(min(xs))), min(w_img, int(max(xs)))
+        y0, y1 = max(0, int(min(ys))), min(h_img, int(max(ys)))
+        if x1 - x0 < 6 or y1 - y0 < 6:
+            return text
+        crop = arr_rgb[y0:y1, x0:x1]
+        gray = crop.mean(axis=2)
+        bg = float(np.percentile(gray, 85))
+        fg = float(np.percentile(gray, 10))
+        if abs(bg - fg) < 18.0:
+            return text
+        dark_on_light = bg > fg
+        thresh = fg + 0.65 * (bg - fg) if dark_on_light else bg + 0.35 * (fg - bg)
+        ink = (gray < thresh) if dark_on_light else (gray > thresh)
+        col_ink = ink.any(axis=0)
+        line_h = max(8.0, float(y1 - y0))
+        out = [text[0]]
+        for idx in range(len(text) - 1):
+            c1, c2 = text[idx], text[idx + 1]
+            if c1.isspace() or c2.isspace() or c1 in _CJK_NO_SPACE_AFTER or c2 in _CJK_NO_SPACE_BEFORE:
+                out.append(c2)
+                continue
+            b1, b2 = word_boxes[idx], word_boxes[idx + 1]
+            cx1 = int(round(((float(b1[0][0]) + float(b1[1][0])) / 2.0) - x0))
+            cx2 = int(round(((float(b2[0][0]) + float(b2[1][0])) / 2.0) - x0))
+            lo = max(0, min(cx1, cx2))
+            hi = min(len(col_ink), max(cx1, cx2) + 1)
+            max_blank = 0
+            cur = 0
+            for has_ink in col_ink[lo:hi]:
+                if not has_ink:
+                    cur += 1
+                    if cur > max_blank:
+                        max_blank = cur
+                else:
+                    cur = 0
+            has_ascii = (c1.isascii() and c1.isalnum()) or (c2.isascii() and c2.isalnum())
+            min_gap = max(5.0, line_h * (0.26 if has_ascii else 0.50))
+            if max_blank >= min_gap:
+                out.append(" ")
+            out.append(c2)
+        return "".join(out)
+    except Exception:  # noqa: BLE001
+        return text
+
+
+def _page_has_significant_images(page: pymupdf.Page) -> bool:
+    """Detect embedded scanned/photo images covering a meaningful region of a PDF page."""
+    try:
+        page_area = max(1.0, float(page.rect.width) * float(page.rect.height))
+        img_infos = page.get_image_info(xrefs=True)
+    except Exception:  # noqa: BLE001
+        return False
+
+    total_area = 0.0
+    for info in img_infos or []:
+        bbox = info.get("bbox")
+        if not bbox or len(bbox) != 4:
+            continue
+        bw = max(0.0, float(bbox[2]) - float(bbox[0]))
+        bh = max(0.0, float(bbox[3]) - float(bbox[1]))
+        if bw < 64.0 or bh < 32.0:
+            continue
+        area = bw * bh
+        total_area += area
+        if area / page_area >= 0.07:
+            return True
+    return total_area / page_area >= 0.08
+
+
+def _parse_ocr_page_range(page_range: str, total_pages: int) -> List[int]:
+    """Parse 1-based page range string like '1-3, 5' into sorted unique 0-based indices."""
+    raw = (page_range or "").strip()
+    if not raw:
+        return list(range(total_pages))
+    selected: list[int] = []
+    seen: set[int] = set()
+    for part in raw.replace("，", ",").split(","):
+        token = part.strip()
+        if not token:
+            continue
+        if "-" in token:
+            left_s, right_s = token.split("-", 1)
+            try:
+                start_p = int(left_s.strip())
+                end_p = int(right_s.strip())
+            except ValueError as exc:
+                raise DocumentInputError(f"页码范围格式无效：「{token}」，请输入如 1-3, 5") from exc
+            if start_p > end_p:
+                start_p, end_p = end_p, start_p
+            for p in range(max(1, start_p), min(total_pages, end_p) + 1):
+                idx = p - 1
+                if idx not in seen:
+                    seen.add(idx)
+                    selected.append(idx)
+        else:
+            try:
+                p = int(token)
+            except ValueError as exc:
+                raise DocumentInputError(f"页码格式无效：「{token}」，请输入如 1-3, 5") from exc
+            if 1 <= p <= total_pages:
+                idx = p - 1
+                if idx not in seen:
+                    seen.add(idx)
+                    selected.append(idx)
+    if not selected:
+        raise DocumentInputError(f"页码范围「{raw}」超出了文档总页数（共 {total_pages} 页）")
+    return selected
+
+
 def _run_ocr_on_rgb(rgb: Image.Image) -> List[OcrBoxItem]:
     """Run RapidOCR on a Pillow RGB image and return normalized bounding box items."""
     engine = _get_ocr_engine()
     arr = np.asarray(rgb, dtype=np.uint8)
     with _INFER_LOCK:
-        raw_result, _ = engine(arr)
+        try:
+            raw_result, _ = engine(arr, return_word_box=True)
+        except TypeError:
+            raw_result, _ = engine(arr)
 
     items: List[OcrBoxItem] = []
     for entry in raw_result or []:
@@ -84,9 +213,11 @@ def _run_ocr_on_rgb(rgb: Image.Image) -> List[OcrBoxItem]:
             continue
         box, raw_text = entry[0], entry[1]
         score = float(entry[2]) if len(entry) >= 3 and entry[2] is not None else 1.0
+        word_boxes = entry[3] if len(entry) >= 4 else None
         text = str(raw_text or "").strip()
         if not text:
             continue
+        text = _recover_spaces_from_word_boxes(arr, box, text, word_boxes)
         xs = [float(pt[0]) for pt in box]
         ys = [float(pt[1]) for pt in box]
         items.append(
@@ -224,6 +355,7 @@ class OcrPageDetail:
     page: int
     heading: str | None
     text: str
+    source: Literal["ocr", "hybrid_ocr", "native"] = "ocr"
 
     def to_dict(self, max_chars: int | None = None) -> dict[str, Any]:
         body = self.text
@@ -240,6 +372,7 @@ class OcrPageDetail:
             "text": body,
             "char_count": len(self.text),
             "truncated": truncated,
+            "source": self.source,
         }
 
 
@@ -248,6 +381,7 @@ def _record_ocr_meta(
     full_text: str,
     page_count: int,
     ocr_pages: int,
+    native_pages: int,
     output_format: str,
     page_details: Sequence[OcrPageDetail] | None = None,
 ) -> None:
@@ -268,13 +402,16 @@ def _record_ocr_meta(
         budget_left = max(0, budget_left - len(entry["text"]))
         compact_pages.append(entry)
 
+    no_text = len(trimmed) == 0
     task.ocr_detail = {
         "full_text": trimmed,
         "char_count": len(trimmed),
         "line_count": len(lines),
         "page_count": page_count,
         "ocr_pages": ocr_pages,
+        "native_pages": native_pages,
         "output_format": output_format,
+        "no_text": no_text,
         "pages": full_pages,
     }
     task.meta.update(
@@ -285,7 +422,9 @@ def _record_ocr_meta(
             "ocr_line_count": len(lines),
             "ocr_page_count": page_count,
             "ocr_ocr_pages": ocr_pages,
+            "ocr_native_pages": native_pages,
             "ocr_format": output_format,
+            "ocr_no_text": no_text,
             "ocr_pages": compact_pages,
         }
     )
@@ -295,11 +434,13 @@ def _write_text_output(output_path: Path, sections: Sequence[tuple[str | None, s
     blocks: List[str] = []
     for heading, body in sections:
         clean_body = body.strip()
+        if not clean_body:
+            continue
         if heading:
-            blocks.append(f"=== {heading} ===\n{clean_body}" if clean_body else f"=== {heading} ===\n（未识别到文字）")
+            blocks.append(f"=== {heading} ===\n{clean_body}")
         else:
             blocks.append(clean_body)
-    full_text = "\n\n".join(b for b in blocks if b is not None).strip()
+    full_text = "\n\n".join(blocks).strip()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(full_text + ("\n" if full_text else ""), encoding="utf-8")
     return full_text
@@ -313,11 +454,8 @@ def _write_docx_output(output_path: Path, sections: Sequence[tuple[str | None, s
         clean_body = body.strip()
         if heading:
             doc.add_heading(heading, level=2)
-            text_blocks.append(f"=== {heading} ===\n{clean_body}" if clean_body else f"=== {heading} ===")
-        elif clean_body:
-            text_blocks.append(clean_body)
-
         if clean_body:
+            text_blocks.append(f"=== {heading} ===\n{clean_body}" if heading else clean_body)
             for line in clean_body.splitlines():
                 stripped = line.strip()
                 if stripped:
@@ -343,6 +481,7 @@ def extract_ocr_files(
     dpi: int = 200,
     display_names: Sequence[str] | None = None,
     source_file_ids: Sequence[str] | None = None,
+    page_range: str = "",
 ) -> Path:
     """Run offline OCR on one or multiple images/PDFs and write .txt, .docx, or searchable .pdf."""
     if not input_paths:
@@ -353,19 +492,23 @@ def extract_ocr_files(
 
     # Validate file types & total PDF page budget up front before heavy work
     total_units = 0
+    pdf_selected_indices: list[list[int] | None] = []
     for src in input_paths:
         ext = src.suffix.lower()
         if ext not in OCR_SUPPORTED_EXTS:
             raise DocumentInputError(f"暂不支持对 {ext or '未知格式'} 文件执行 OCR 识别")
         if ext == ".pdf":
             with open_pdf(src) as pdf:
-                total_units += len(pdf)
+                indices = _parse_ocr_page_range(page_range, len(pdf))
+                pdf_selected_indices.append(indices)
+                total_units += len(indices)
         else:
+            pdf_selected_indices.append(None)
             total_units += 1
 
     if total_units > MAX_OCR_PAGES:
         raise DocumentInputError(
-            f"单次 OCR 页数超出安全上限（共 {total_units} 页，上限 {MAX_OCR_PAGES} 页），请先拆分 PDF 后分批识别"
+            f"单次 OCR 页数超出安全上限（共 {total_units} 页，上限 {MAX_OCR_PAGES} 页），请先拆分或指定页码范围后分批识别"
         )
 
     sections: List[tuple[str | None, str]] = []
@@ -373,6 +516,7 @@ def extract_ocr_files(
     searchable_doc: pymupdf.Document | None = pymupdf.open() if output_format == "searchable_pdf" else None
     done_units = 0
     ocr_pages_run = 0
+    native_pages_run = 0
     multi_source = len(input_paths) > 1
 
     try:
@@ -393,15 +537,20 @@ def extract_ocr_files(
             if ext == ".pdf":
                 with open_pdf(src) as pdf:
                     page_total = len(pdf)
-                    for p_idx in range(page_total):
+                    indices = pdf_selected_indices[file_idx] or list(range(page_total))
+                    for p_idx in indices:
                         queue.check_cancelled(task)
                         page = pdf[p_idx]
                         native_text = (page.get_text("text") or "").strip()
                         native_non_ws = "".join(native_text.split())
-                        use_native = pdf_mode == "auto" and len(native_non_ws) >= NATIVE_TEXT_SKIP_THRESHOLD
+                        has_native = len(native_non_ws) >= NATIVE_TEXT_SKIP_THRESHOLD
+                        has_sig_images = _page_has_significant_images(page)
+                        use_native = pdf_mode == "auto" and has_native and not has_sig_images
 
                         if use_native:
                             page_text = native_text
+                            native_pages_run += 1
+                            page_source: Literal["ocr", "hybrid_ocr", "native"] = "native"
                             if searchable_doc is not None:
                                 searchable_doc.insert_pdf(pdf, from_page=p_idx, to_page=p_idx)
                         else:
@@ -413,6 +562,7 @@ def extract_ocr_files(
                             finally:
                                 rgb.close()
                             ocr_pages_run += 1
+                            page_source = "hybrid_ocr" if (has_native and has_sig_images) else "ocr"
                             page_text = "\n".join(group_items_into_lines(items))
 
                             if searchable_doc is not None:
@@ -436,6 +586,7 @@ def extract_ocr_files(
                                 page=p_idx + 1,
                                 heading=heading or f"第 {p_idx + 1} 页",
                                 text=page_text.strip(),
+                                source=page_source,
                             )
                         )
 
@@ -467,6 +618,7 @@ def extract_ocr_files(
                         page=1,
                         heading=heading or src_label,
                         text=img_text.strip(),
+                        source="ocr",
                     )
                 )
 
@@ -494,15 +646,25 @@ def extract_ocr_files(
                 if b.strip()
             ).strip()
 
+        no_text = not bool(full_text)
         _record_ocr_meta(
             task,
             full_text=full_text,
             page_count=total_units,
             ocr_pages=ocr_pages_run,
+            native_pages=native_pages_run,
             output_format=output_format,
             page_details=page_details,
         )
-        queue.update(task.task_id, progress=98.0, message="离线 OCR 识别完成")
+        if output_format == "txt" and no_text and output_path.is_file():
+            queue.mark_empty_output_allowed(task)
+        done_message = "识别完成，未识别到文字" if no_text else "离线 OCR 识别完成"
+        queue.update(
+            task.task_id,
+            progress=98.0,
+            message=done_message,
+            completion_message="识别完成，未识别到文字" if no_text else None,
+        )
         return output_path
     finally:
         if searchable_doc is not None:

@@ -98,7 +98,7 @@ def resolve_output_format(
             out_ext = "png"
         return out_ext, MEDIA_TYPE_MAP[f".{out_ext}"]
 
-    if operation in {"resize", "watermark"}:
+    if operation in {"resize", "watermark", "crop"}:
         out_ext = src if src in {"jpg", "png", "webp", "bmp"} else "png"
         return out_ext, MEDIA_TYPE_MAP[f".{out_ext}"]
 
@@ -491,4 +491,52 @@ def watermark_image(
     ext = output_format or resolve_output_format("watermark", input_path.suffix)[0]
     _save_image_by_format(merged, output_path, ext, quality=quality)
     queue.update(task.task_id, progress=95.0, message="水印添加完成")
+    return output_path
+
+
+def crop_image(
+    queue: TaskQueue,
+    task: TaskRecord,
+    input_path: Path,
+    output_path: Path,
+    x: float,
+    y: float,
+    width: float,
+    height: float,
+    normalized: bool = False,
+    quality: int = 92,
+    output_format: Optional[str] = None,
+) -> Path:
+    """Crop an image using either pixel coordinates or normalized 0..1 coordinates."""
+    queue.check_cancelled(task)
+    queue.update(task.task_id, progress=20.0, message="正在读取图片并计算裁剪区域...")
+    im = _open_image(input_path)
+    img_w, img_h = im.size
+
+    if normalized:
+        left = round(float(x) * img_w)
+        top = round(float(y) * img_h)
+        crop_w = round(float(width) * img_w)
+        crop_h = round(float(height) * img_h)
+    else:
+        left = round(float(x))
+        top = round(float(y))
+        crop_w = round(float(width))
+        crop_h = round(float(height))
+
+    left = max(0, min(img_w - 1, left))
+    top = max(0, min(img_h - 1, top))
+    right = max(left + 1, min(img_w, left + max(1, crop_w)))
+    bottom = max(top + 1, min(img_h, top + max(1, crop_h)))
+    final_w, final_h = right - left, bottom - top
+    check_pixel_budget(final_w, final_h, MAX_CANVAS_PIXELS, "裁剪目标画布")
+
+    queue.check_cancelled(task)
+    queue.update(task.task_id, progress=60.0, message=f"正在裁剪至 {final_w}×{final_h}...")
+    cropped = im.crop((left, top, right, bottom))
+    ext = output_format or resolve_output_format("crop", input_path.suffix)[0]
+    _save_image_by_format(cropped, output_path, ext, quality=quality)
+    task.meta["output_width"] = final_w
+    task.meta["output_height"] = final_h
+    queue.update(task.task_id, progress=95.0, message="图片裁剪完成")
     return output_path

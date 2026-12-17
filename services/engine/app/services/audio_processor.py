@@ -76,9 +76,9 @@ def probe_media(path: Path) -> Dict:
     try:
         rc, stdout, _ = run_silent(cmd, timeout=15.0)
     except Exception:  # noqa: BLE001
-        return {}
+        return _probe_via_audio_adapters(path)
     if rc != 0 or not stdout.strip():
-        return {}
+        return _probe_via_audio_adapters(path)
     data = json.loads(stdout)
     fmt = data.get("format", {})
     audio_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
@@ -111,6 +111,29 @@ def probe_media(path: Path) -> Dict:
         if fps is not None:
             res["fps"] = fps
     return res
+
+
+def _probe_via_audio_adapters(path: Path) -> Dict:
+    """Isolated fallback to registered audio format adapters for custom/extended containers."""
+    try:
+        from app.plugins.audio_ext import audio_adapter_registry
+
+        probe_res = audio_adapter_registry.probe_file(path)
+        if not probe_res or not probe_res.recognized:
+            return {}
+        return {
+            "duration": probe_res.duration,
+            "bitrate": probe_res.bitrate,
+            "format": probe_res.container or probe_res.format_id,
+            "audio_codec": probe_res.codec,
+            "sample_rate": probe_res.sample_rate,
+            "channels": probe_res.channels,
+            "has_video": False,
+            "adapter_id": probe_res.adapter_id,
+            "requires_authorized_decoder": probe_res.requires_authorized_decoder,
+        }
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _run_ffmpeg_with_progress(

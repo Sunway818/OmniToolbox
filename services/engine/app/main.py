@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from contextlib import asynccontextmanager
@@ -11,13 +12,16 @@ from urllib.parse import parse_qs, urlparse
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from app.core.auth import SESSION_COOKIE_NAME, SESSION_HEADER_NAME, auth_manager
 from app.core.config import InvalidFilenameError, config, is_loopback_host
 from app.core.env_check import get_environment_status, invalidate_env_cache
 from app.core.pdf_input import DocumentInputError
-from app.routers import audio, documents, files, image, ocr, pdf, tasks, video
+from app.core.storage_gc import run_auto_gc
+from app.core.task_queue import task_queue
+from app.plugins.manager import plugin_manager
+from app.routers import audio, documents, files, image, ocr, pdf, plugins, scan, storage, tasks, video
 
 _DESKTOP_ORIGINS = (
     "http://localhost:1420",
@@ -204,11 +208,48 @@ class DesktopAccessMiddleware:
         return await self.app(scope, receive, send)
 
 
+_AUTO_GC_INTERVAL_SECONDS = 1800.0
+
+
+async def _periodic_storage_gc_loop() -> None:
+    """Run startup TTL cleanup and repeat periodically without blocking the event loop."""
+    trigger = "startup"
+    while True:
+        try:
+            protected = [
+                *task_queue.active_protected_paths(),
+                *files.active_registered_paths(),
+            ]
+            await asyncio.to_thread(
+                run_auto_gc,
+                protected_paths=protected,
+                trigger=trigger,
+                on_cleanup_done=lambda _cleaned: files.prune_missing_registry_entries(),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+        trigger = "periodic"
+        await asyncio.sleep(_AUTO_GC_INTERVAL_SECONDS)
+
+
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    config.load_persisted_settings()
+    invalidate_env_cache()
+    task_queue.load_history()
+    plugin_manager.discover_and_load_all()
+    gc_task = asyncio.create_task(_periodic_storage_gc_loop())
     try:
         yield
     finally:
+        gc_task.cancel()
+        try:
+            await gc_task
+        except asyncio.CancelledError:
+            pass
+        plugin_manager.shutdown_all()
         auth_manager.clear_all()
 
 
@@ -247,7 +288,10 @@ app.include_router(image.router)
 app.include_router(audio.router)
 app.include_router(video.router)
 app.include_router(ocr.router)
+app.include_router(scan.router)
 app.include_router(tasks.router)
+app.include_router(plugins.router)
+app.include_router(storage.router)
 
 
 @app.get("/api/v1/auth/status")
@@ -310,19 +354,35 @@ def health(refresh: bool = Query(default=False)):
 
 
 class EngineSettingsReq(BaseModel):
-    custom_output_dir: str = ""
-    custom_libreoffice_path: str = ""
-    custom_ffmpeg_path: str = ""
+    custom_output_dir: str | None = None
+    custom_libreoffice_path: str | None = None
+    custom_ffmpeg_path: str | None = None
+    auto_cleanup_enabled: bool | None = None
+    upload_retention_hours: int | None = Field(default=None, ge=1, le=720)
+    temp_retention_hours: int | None = Field(default=None, ge=1, le=168)
+    output_retention_days: int | None = Field(default=None, ge=0, le=365)
+    task_history_limit: int | None = Field(default=None, ge=20, le=1000)
+
+
+@app.get("/api/v1/settings")
+def get_settings():
+    return config.settings_snapshot()
 
 
 @app.post("/api/v1/settings")
 def update_settings(req: EngineSettingsReq):
-    if req.custom_output_dir is not None:
-        config.custom_output_dir = req.custom_output_dir.strip()
-    if req.custom_libreoffice_path is not None:
-        config.custom_libreoffice_path = req.custom_libreoffice_path.strip()
-    if req.custom_ffmpeg_path is not None:
-        config.custom_ffmpeg_path = req.custom_ffmpeg_path.strip()
+    config.update_settings(
+        custom_output_dir=req.custom_output_dir,
+        custom_libreoffice_path=req.custom_libreoffice_path,
+        custom_ffmpeg_path=req.custom_ffmpeg_path,
+        auto_cleanup_enabled=req.auto_cleanup_enabled,
+        upload_retention_hours=req.upload_retention_hours,
+        temp_retention_hours=req.temp_retention_hours,
+        output_retention_days=req.output_retention_days,
+        task_history_limit=req.task_history_limit,
+        persist=True,
+    )
+    task_queue.enforce_history_limit()
     invalidate_env_cache()
     return get_environment_status(force_refresh=True)
 

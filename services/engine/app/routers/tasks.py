@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 import mimetypes
+import tempfile
+import zipfile
 from pathlib import Path
+from typing import List
 
 import pymupdf
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
 
-from app.core.config import validate_filename
+from app.core.config import config, validate_filename
 from app.core.pdf_input import bounded_preview_matrix, open_pdf, render_pdf_page
 from app.core.task_queue import task_queue
+from app.routers.files import register_managed_file
 from app.services.image_processor import guess_media_type
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["tasks"])
@@ -61,10 +66,85 @@ def cancel_task(task_id: str):
     return {"ok": True}
 
 
+@router.delete("/{task_id}")
+def delete_task_record(task_id: str):
+    if not task_queue.delete_task(task_id):
+        raise HTTPException(status_code=404, detail="任务不存在或仍在执行中，无法移除")
+    return {"ok": True}
+
+
 @router.post("/clear-finished")
 def clear_finished_tasks():
     removed = task_queue.clear_finished()
     return {"removed": removed}
+
+
+class BatchDownloadReq(BaseModel):
+    task_ids: List[str]
+
+
+@router.post("/batch-download")
+def batch_download_outputs(req: BatchDownloadReq, background_tasks: BackgroundTasks):
+    """Bundle multiple completed task outputs into a single downloadable ZIP archive."""
+    if not req.task_ids:
+        raise HTTPException(status_code=400, detail="请至少选择一个已完成任务")
+
+    items: list[tuple[Path, str]] = []
+    seen_ids: set[str] = set()
+    for tid in req.task_ids:
+        if tid in seen_ids:
+            continue
+        seen_ids.add(tid)
+        rec = task_queue.get_task(tid)
+        if not rec or rec.status != "done" or not rec.output_path:
+            continue
+        path = Path(rec.output_path)
+        if path.is_file():
+            items.append((path, rec.output_name or path.name))
+
+    if not items:
+        raise HTTPException(status_code=404, detail="没有可供打包下载的已完成文件")
+
+    tmp = tempfile.NamedTemporaryFile(
+        dir=config.temp_dir,
+        prefix="batch_",
+        suffix=".zip",
+        delete=False,
+    )
+    zip_path = Path(tmp.name)
+    tmp.close()
+
+    used_names: dict[str, int] = {}
+    try:
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for src_path, raw_name in items:
+                clean_name = raw_name.replace("\\", "/").rsplit("/", 1)[-1] or src_path.name
+                key = clean_name.lower()
+                count = used_names.get(key, 0)
+                used_names[key] = count + 1
+                if count > 0:
+                    p = Path(clean_name)
+                    arcname = f"{p.stem} ({count + 1}){p.suffix}"
+                else:
+                    arcname = clean_name
+                zf.write(src_path, arcname=arcname)
+    except Exception:
+        zip_path.unlink(missing_ok=True)
+        raise
+
+    background_tasks.add_task(zip_path.unlink, True)
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        filename=f"OmniToolbox_outputs_{len(items)}.zip",
+    )
+
+
+@router.post("/{task_id}/promote")
+def promote_task_output(task_id: str):
+    """Promote a finished task output into the shared file registry for instant cross-tool handoff."""
+    path, name = _resolve_done_output(task_id)
+    return {"file": register_managed_file(path, display_name=name)}
 
 
 @router.get("/{task_id}/download")

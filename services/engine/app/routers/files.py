@@ -34,10 +34,12 @@ from app.services.office_converter import convert_office_to_pdf_sync
 router = APIRouter(prefix="/api/v1/files", tags=["files"])
 
 _FILE_REGISTRY: Dict[str, Path] = {}
+_FILE_DISPLAY_NAMES: Dict[str, str] = {}
 _PREVIEW_LOCKS: Dict[str, threading.Lock] = {}
 _LOCK_GUARD = threading.Lock()
 _OFFICE_PREVIEW_SEM = threading.Semaphore(2)
 _FILE_ID = re.compile(r"[0-9a-f]{10}")
+_OUTPUT_HEX_PREFIX = re.compile(r"^(?:[0-9a-f]{12}_)+")
 _MAX_FILE_BYTES = 1024**3
 MAX_UPLOAD_BYTES = 2 * _MAX_FILE_BYTES
 MAX_MULTIPART_OVERHEAD_BYTES = 16 * 1024**2
@@ -52,6 +54,38 @@ VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"}
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif", ".ico"}
 OFFICE_EXTS = {".ppt", ".pptx", ".doc", ".docx", ".xls", ".xlsx"}
 MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
+
+
+def active_registered_paths() -> list[Path]:
+    """Return paths currently referenced in the live file registry (protected from auto-GC)."""
+    with _LOCK_GUARD:
+        return [p for p in _FILE_REGISTRY.values() if isinstance(p, Path)]
+
+
+def prune_missing_registry_entries() -> int:
+    """Drop stale in-memory file registry entries whose backing file was cleaned up."""
+    removed = 0
+    with _LOCK_GUARD:
+        dead_ids = [fid for fid, path in list(_FILE_REGISTRY.items()) if not path.is_file()]
+        for fid in dead_ids:
+            _FILE_REGISTRY.pop(fid, None)
+            _FILE_DISPLAY_NAMES.pop(fid, None)
+            removed += 1
+    return removed
+
+
+def register_managed_file(path: Path, display_name: str | None = None) -> dict:
+    """Register an existing engine-managed file (e.g. a completed task output) as an input file."""
+    resolved = path.resolve(strict=True)
+    if not resolved.is_file():
+        raise HTTPException(status_code=404, detail="输出文件不存在")
+    file_id = uuid.uuid4().hex[:10]
+    _FILE_REGISTRY[file_id] = resolved
+    meta = _inspect_file(resolved)
+    raw_name = validate_filename(display_name) if display_name else resolved.name
+    cleaned_name = _OUTPUT_HEX_PREFIX.sub("", raw_name) or raw_name
+    _FILE_DISPLAY_NAMES[file_id] = cleaned_name
+    return {"file_id": file_id, "name": cleaned_name, "meta": meta}
 
 
 def resolve_file(file_id: str) -> Path:
@@ -69,9 +103,17 @@ def resolve_file(file_id: str) -> Path:
 
 
 def clean_stem(path: Path, file_id: str) -> str:
+    registered_name = _FILE_DISPLAY_NAMES.get(file_id)
+    if registered_name:
+        cleaned = _OUTPUT_HEX_PREFIX.sub("", registered_name) or registered_name
+        return Path(cleaned).stem
     prefix = f"{file_id}_"
     if path.name.startswith(prefix) and path.parent == config.uploads_dir.resolve():
-        return Path(path.name[len(prefix):]).stem
+        stripped = path.name[len(prefix):]
+        return Path(_OUTPUT_HEX_PREFIX.sub("", stripped) or stripped).stem
+    if path.parent == config.outputs_dir.resolve():
+        stripped = _OUTPUT_HEX_PREFIX.sub("", path.name) or path.name
+        return Path(stripped).stem
     return path.stem
 
 

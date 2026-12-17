@@ -14,8 +14,31 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
-from app.core.config import config
+from app.core.config import atomic_write_json, config
 from app.core.proc_utils import kill_process_tree
+
+_TERMINAL_STATUSES = {"done", "error", "cancelled"}
+_SENSITIVE_KEY_MARKERS = ("password", "token", "secret", "cookie", "auth")
+_PERSISTED_OCR_TEXT_CAP = 4096
+
+
+def _sanitize_persisted_meta(meta: Dict[str, Any]) -> Dict[str, Any]:
+    """Strip secrets and bound oversized preview payloads before persisting task history."""
+    cleaned: Dict[str, Any] = {}
+    for k, v in (meta or {}).items():
+        key_l = str(k).lower()
+        if any(marker in key_l for marker in _SENSITIVE_KEY_MARKERS):
+            continue
+        if k == "ocr_pages":
+            continue
+        if k == "ocr_text" and isinstance(v, str):
+            cleaned[k] = v[:_PERSISTED_OCR_TEXT_CAP]
+            if len(v) > _PERSISTED_OCR_TEXT_CAP:
+                cleaned["ocr_truncated"] = True
+            continue
+        if isinstance(v, (str, int, float, bool)) or v is None:
+            cleaned[k] = v
+    return cleaned
 
 
 class TaskCancelledError(Exception):
@@ -46,11 +69,19 @@ class TaskRecord:
     active_process: Optional[subprocess.Popen] = field(default=None, repr=False)
     cancel_cleanup: Optional[Callable[[], None]] = field(default=None, repr=False)
     ocr_detail: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    allow_empty_output: bool = field(default=False, repr=False)
+    completion_message: Optional[str] = field(default=None, repr=False)
 
     def to_dict(self) -> Dict[str, Any]:
         elapsed_sec: Optional[float] = None
         if self.started_at is not None and self.finished_at is not None:
             elapsed_sec = round(max(0.01, self.finished_at - self.started_at), 2)
+        output_exists: Optional[bool] = None
+        if self.status == "done" and self.output_path:
+            try:
+                output_exists = Path(self.output_path).is_file()
+            except OSError:
+                output_exists = False
         return {
             "task_id": self.task_id,
             "kind": self.kind,
@@ -61,6 +92,7 @@ class TaskRecord:
             "output_path": self.output_path,
             "output_name": self.output_name,
             "output_dir": str(Path(self.output_path).parent) if self.output_path else None,
+            "output_exists": output_exists,
             "input_size_bytes": self.input_size_bytes,
             "output_size_bytes": self.output_size_bytes,
             "elapsed_sec": elapsed_sec,
@@ -70,9 +102,70 @@ class TaskRecord:
             "updated_at": self.updated_at,
         }
 
+    def to_persisted_dict(self) -> Dict[str, Any]:
+        return {
+            "task_id": self.task_id,
+            "kind": self.kind,
+            "title": self.title,
+            "status": self.status,
+            "progress": round(float(self.progress), 1),
+            "message": self.message,
+            "output_path": self.output_path,
+            "output_name": self.output_name,
+            "input_size_bytes": self.input_size_bytes,
+            "output_size_bytes": self.output_size_bytes,
+            "error": self.error,
+            "meta": _sanitize_persisted_meta(self.meta),
+            "created_at": self.created_at,
+            "started_at": self.started_at,
+            "finished_at": self.finished_at,
+            "updated_at": self.updated_at,
+        }
+
+    @classmethod
+    def from_persisted_dict(cls, raw: Dict[str, Any]) -> Optional["TaskRecord"]:
+        task_id = raw.get("task_id")
+        kind = raw.get("kind")
+        title = raw.get("title")
+        if not isinstance(task_id, str) or not task_id.strip():
+            return None
+        if not isinstance(kind, str) or not isinstance(title, str):
+            return None
+        status = str(raw.get("status") or "error")
+        error = raw.get("error") if isinstance(raw.get("error"), str) else None
+        message = str(raw.get("message") or "")
+        if status not in _TERMINAL_STATUSES:
+            status = "error"
+            error = error or "应用异常关闭，任务已中断"
+            message = error
+        now = time.time()
+        created_at = float(raw["created_at"]) if isinstance(raw.get("created_at"), (int, float)) else now
+        updated_at = float(raw["updated_at"]) if isinstance(raw.get("updated_at"), (int, float)) else created_at
+        started_at = float(raw["started_at"]) if isinstance(raw.get("started_at"), (int, float)) else None
+        finished_at = float(raw["finished_at"]) if isinstance(raw.get("finished_at"), (int, float)) else None
+        meta = raw.get("meta") if isinstance(raw.get("meta"), dict) else {}
+        return cls(
+            task_id=task_id.strip(),
+            kind=kind,
+            title=title,
+            status=status,
+            progress=float(raw.get("progress") or (100.0 if status == "done" else 0.0)),
+            message=message,
+            output_path=raw.get("output_path") if isinstance(raw.get("output_path"), str) else None,
+            output_name=raw.get("output_name") if isinstance(raw.get("output_name"), str) else None,
+            input_size_bytes=int(raw["input_size_bytes"]) if isinstance(raw.get("input_size_bytes"), int) else None,
+            output_size_bytes=int(raw["output_size_bytes"]) if isinstance(raw.get("output_size_bytes"), int) else None,
+            error=error,
+            meta=_sanitize_persisted_meta(meta),
+            created_at=created_at,
+            started_at=started_at,
+            finished_at=finished_at,
+            updated_at=updated_at,
+        )
+
 
 class TaskQueue:
-    def __init__(self, max_workers: int | None = None) -> None:
+    def __init__(self, max_workers: int | None = None, persist: bool = False) -> None:
         self._lock = threading.RLock()
         self._tasks: Dict[str, TaskRecord] = {}
         self._executor = ThreadPoolExecutor(
@@ -80,6 +173,7 @@ class TaskQueue:
             thread_name_prefix="omni-worker",
         )
         self._version = 0
+        self._persist = persist
 
     @staticmethod
     def prepare_task(
@@ -108,6 +202,85 @@ class TaskQueue:
             ordered = sorted(self._tasks.values(), key=lambda t: t.created_at, reverse=True)
             return [t.to_dict() for t in ordered]
 
+    def active_protected_paths(self) -> List[Path]:
+        """Return output paths belonging to queued/running tasks so GC never deletes them."""
+        paths: List[Path] = []
+        with self._lock:
+            for rec in self._tasks.values():
+                if rec.status not in _TERMINAL_STATUSES and rec.output_path:
+                    paths.append(Path(rec.output_path))
+        return paths
+
+    def _trim_terminal_history_locked(self) -> None:
+        limit = max(20, int(config.task_history_limit))
+        terminal = sorted(
+            (rec for rec in self._tasks.values() if rec.status in _TERMINAL_STATUSES),
+            key=lambda t: t.created_at,
+            reverse=True,
+        )
+        for overflow in terminal[limit:]:
+            self._tasks.pop(overflow.task_id, None)
+
+    def _save_history_locked(self) -> None:
+        if not self._persist:
+            return
+        self._trim_terminal_history_locked()
+        terminal = sorted(
+            (rec for rec in self._tasks.values() if rec.status in _TERMINAL_STATUSES),
+            key=lambda t: t.created_at,
+            reverse=True,
+        )
+        payload = {
+            "version": 1,
+            "saved_at": time.time(),
+            "tasks": [rec.to_persisted_dict() for rec in terminal],
+        }
+        try:
+            atomic_write_json(config.task_history_file, payload)
+        except OSError:
+            pass
+
+    def load_history(self, replace: bool = False) -> int:
+        """Restore persisted terminal task records from workspace_dir/tasks_history.json."""
+        path = config.task_history_file
+        if not path.is_file():
+            if replace:
+                with self._lock:
+                    self._tasks = {
+                        tid: rec for tid, rec in self._tasks.items() if rec.status not in _TERMINAL_STATUSES
+                    }
+            return 0
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001
+            return 0
+        raw_tasks = raw.get("tasks") if isinstance(raw, dict) else None
+        if not isinstance(raw_tasks, list):
+            return 0
+
+        loaded = 0
+        with self._lock:
+            if replace:
+                self._tasks = {
+                    tid: rec for tid, rec in self._tasks.items() if rec.status not in _TERMINAL_STATUSES
+                }
+            for item in raw_tasks:
+                if not isinstance(item, dict):
+                    continue
+                rec = TaskRecord.from_persisted_dict(item)
+                if rec is None or rec.task_id in self._tasks:
+                    continue
+                self._tasks[rec.task_id] = rec
+                loaded += 1
+            self._trim_terminal_history_locked()
+            self._version += 1
+        return loaded
+
+    def enforce_history_limit(self) -> None:
+        with self._lock:
+            self._trim_terminal_history_locked()
+            self._save_history_locked()
+
     def update(self, task_id: str, **kwargs: Any) -> Optional[TaskRecord]:
         with self._lock:
             rec = self._tasks.get(task_id)
@@ -115,16 +288,24 @@ class TaskQueue:
                 return None
             if rec.cancel_event.is_set() and "status" not in kwargs:
                 return rec
+            prev_status = rec.status
             for k, v in kwargs.items():
                 if hasattr(rec, k):
                     setattr(rec, k, v)
             rec.updated_at = time.time()
             self._version += 1
+            if rec.status in _TERMINAL_STATUSES and (prev_status not in _TERMINAL_STATUSES or "status" in kwargs):
+                self._save_history_locked()
             return rec
 
     def check_cancelled(self, task: TaskRecord) -> None:
         if task.cancel_event.is_set():
             raise TaskCancelledError("任务已被用户取消")
+
+    def mark_empty_output_allowed(self, task: TaskRecord) -> None:
+        """Explicitly allow a verified 0-byte output file for this specific task only."""
+        with self._lock:
+            task.allow_empty_output = True
 
     def attach_process(
         self,
@@ -171,6 +352,16 @@ class TaskQueue:
                 pass
         return True
 
+    def delete_task(self, task_id: str) -> bool:
+        with self._lock:
+            rec = self._tasks.get(task_id)
+            if not rec or rec.status not in {"done", "error", "cancelled"}:
+                return False
+            del self._tasks[task_id]
+            self._version += 1
+            self._save_history_locked()
+            return True
+
     def clear_finished(self) -> int:
         with self._lock:
             to_delete = [
@@ -181,6 +372,7 @@ class TaskQueue:
             for tid in to_delete:
                 del self._tasks[tid]
             self._version += 1
+            self._save_history_locked()
             return len(to_delete)
 
     def submit(self, task: TaskRecord, fn: Callable[[TaskRecord, Path], None]) -> None:
@@ -207,8 +399,12 @@ class TaskQueue:
                 ) as staged:
                     temporary = Path(staged.name)
                 fn(task, temporary)
+                if not temporary.is_file():
+                    raise ValueError("处理未生成有效文件")
                 output_size = temporary.stat().st_size
-                if not output_size:
+                with self._lock:
+                    allow_empty = task.allow_empty_output
+                if output_size == 0 and not allow_empty:
                     raise ValueError("处理未生成有效文件")
                 with self._lock:
                     self.check_cancelled(task)
@@ -217,7 +413,7 @@ class TaskQueue:
                         task.task_id,
                         status="done",
                         progress=100.0,
-                        message="处理完成",
+                        message=task.completion_message or "处理完成",
                         output_size_bytes=output_size,
                         finished_at=time.time(),
                     )
@@ -283,4 +479,4 @@ class TaskQueue:
             await asyncio.sleep(0.25)
 
 
-task_queue = TaskQueue()
+task_queue = TaskQueue(persist=True)

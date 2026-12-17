@@ -22,6 +22,7 @@ class OcrExtractReq(BaseModel):
     dpi: int = Field(default=200, ge=100, le=300)
     merge_output: bool = False
     output_name: str = "ocr_result"
+    page_range: str = ""
 
 
 _FORMAT_EXT = {
@@ -85,6 +86,7 @@ def ocr_extract(req: OcrExtractReq):
                 dpi=req.dpi,
                 display_names=names,
                 source_file_ids=fids,
+                page_range=req.page_range,
             )
 
         task_queue.submit(task, _merged_job)
@@ -95,15 +97,16 @@ def ocr_extract(req: OcrExtractReq):
     for fid, src, stem in resolved:
         out_name = derived_filename(stem, suffix)
         out_path = config.output_file(out_name)
+        display_name = f"{stem}{src.suffix.lower()}"
         task = task_queue.prepare_task(
             "ocr_extract",
-            f"OCR 识字: {stem}",
+            f"OCR 识字: {display_name}",
             out_path,
             out_name,
             src.stat().st_size,
         )
 
-        def _job(t: TaskRecord, o, s=src, src_fid=fid, display=f"{stem}{src.suffix.lower()}"):
+        def _job(t: TaskRecord, o, s=src, src_fid=fid, display=display_name):
             ocr_service.extract_ocr_files(
                 task_queue,
                 t,
@@ -114,6 +117,7 @@ def ocr_extract(req: OcrExtractReq):
                 dpi=req.dpi,
                 display_names=[display],
                 source_file_ids=[src_fid],
+                page_range=req.page_range,
             )
 
         jobs.append((task, _job))

@@ -1,13 +1,16 @@
-"""PDF toolkit routes: merge, split/delete/rotate, compress."""
+"""PDF toolkit routes: merge, split/delete/rotate, compress, watermark, security."""
 
 from __future__ import annotations
 
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, HTTPException
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
 from app.core.config import config, derived_filename
+from app.core.pdf_input import DocumentInputError
 from app.core.task_queue import TaskRecord, task_queue
 from app.routers.files import clean_stem, resolve_file
 from app.services import pdf_converter
@@ -151,6 +154,55 @@ def pdf_watermark(req: PdfWatermarkReq):
 
         jobs.append((task, _job))
     return {"tasks": task_queue.submit_batch(jobs)}
+
+
+class PdfWatermarkPreviewReq(BaseModel):
+    file_id: str
+    page: int = Field(default=1, ge=1)
+    mode: Literal["text", "image"] = "text"
+    text: str = "机密文档 · 仅供内部使用"
+    watermark_file_id: Optional[str] = None
+    position: Literal["tile", "center", "top_left", "top_right", "bottom_left", "bottom_right"] = "tile"
+    opacity: float = Field(default=0.22, ge=0.05, le=1.0)
+    font_size: int = Field(default=28, ge=10, le=140)
+    angle: float = Field(default=-35.0, ge=-180.0, le=180.0)
+    color: str = "#1D1D1F"
+    scale_ratio: float = Field(default=0.2, ge=0.04, le=0.8)
+
+
+@router.post("/watermark/preview")
+async def pdf_watermark_preview(req: PdfWatermarkPreviewReq):
+    src = resolve_file(req.file_id)
+    wm_path = None
+    if req.mode == "image":
+        if not req.watermark_file_id:
+            raise HTTPException(status_code=422, detail="请先上传水印 Logo 图片")
+        wm_path = resolve_file(req.watermark_file_id)
+    elif not req.text.strip():
+        raise HTTPException(status_code=422, detail="请输入水印文字")
+
+    try:
+        png_bytes = await run_in_threadpool(
+            pdf_converter.render_pdf_watermark_preview,
+            src,
+            page_num=req.page,
+            mode=req.mode,
+            text=req.text,
+            watermark_image_path=wm_path,
+            position=req.position,
+            opacity=req.opacity,
+            font_size=req.font_size,
+            angle=req.angle,
+            color=req.color,
+            scale_ratio=req.scale_ratio,
+        )
+    except DocumentInputError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 class PdfEncryptReq(BaseModel):

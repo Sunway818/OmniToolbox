@@ -17,7 +17,13 @@ from pptx.util import Emu, Pt
 from pypdf import PdfReader, PdfWriter
 from pypdf.errors import PdfReadError
 
-from app.core.pdf_input import DocumentInputError, open_pdf, raster_size, render_pdf_page
+from app.core.pdf_input import (
+    DocumentInputError,
+    bounded_preview_matrix,
+    open_pdf,
+    raster_size,
+    render_pdf_page,
+)
 from app.core.task_queue import TaskCancelledError, TaskQueue, TaskRecord
 from app.services.image_processor import (
     _flatten_alpha,
@@ -642,6 +648,50 @@ def watermark_pdf(
 
     queue.update(task.task_id, progress=96.0, message="PDF 水印添加完成")
     return output_path
+
+
+def render_pdf_watermark_preview(
+    input_path: Path,
+    *,
+    page_num: int = 1,
+    mode: str = "text",
+    text: str = "机密文档 · 仅供内部使用",
+    watermark_image_path: Path | None = None,
+    position: str = "tile",
+    opacity: float = 0.22,
+    font_size: int = 28,
+    angle: float = -35.0,
+    color: str = "#1D1D1F",
+    scale_ratio: float = 0.2,
+) -> bytes:
+    """Render a real single-page PDF watermark preview using the exact production overlay engine."""
+    with open_pdf(input_path) as doc:
+        total = len(doc)
+        if total == 0:
+            raise DocumentInputError("PDF 不包含任何页面")
+        idx = min(max(0, page_num - 1), total - 1)
+        page = doc[idx]
+        rect = page.rect
+        matrix = bounded_preview_matrix(page, dpi=144)
+        pix = render_pdf_page(page, matrix)
+        base = Image.open(io.BytesIO(pix.tobytes("png"))).convert("RGBA")
+        scale_factor = base.width / max(1.0, float(rect.width))
+        overlay = build_watermark_overlay(
+            base.size,
+            mode=mode,
+            text=text,
+            watermark_image_path=watermark_image_path,
+            position=position,
+            opacity=opacity,
+            font_size=max(8, int(round(font_size * scale_factor))),
+            angle=angle,
+            color=color,
+            scale_ratio=scale_ratio,
+        )
+        composited = Image.alpha_composite(base, overlay).convert("RGB")
+        buf = io.BytesIO()
+        composited.save(buf, format="PNG", optimize=True)
+        return buf.getvalue()
 
 
 # ---------------------------------------------------------------------------
