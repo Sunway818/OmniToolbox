@@ -13,6 +13,7 @@ import {
   VolumeX,
 } from "lucide-react";
 import { getRawFileUrl, type UploadedFile } from "../api/client";
+import { MacSelect } from "../components/ui/MacSelect";
 import {
   formatSecToHms,
   parseTimeToSec,
@@ -29,6 +30,7 @@ interface InspectorTrimPreviewProps {
   endTime: string;
   onSetStart: (hms: string) => void;
   onSetEnd: (hms: string) => void;
+  onSetRange?: (startHms: string, endHms: string) => void;
   onOpenTimelineModal: (file: UploadedFile) => void;
   onRunUpstream: (nodeId: string) => void;
   onSelectNode: (nodeId: string) => void;
@@ -58,6 +60,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
   endTime,
   onSetStart,
   onSetEnd,
+  onSetRange,
   onOpenTimelineModal,
   onRunUpstream,
   onSelectNode,
@@ -144,6 +147,21 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
   const sliceLen = hasValidRange
     ? Math.max(0, Math.round((endSec - startSec) * 10) / 10)
     : 0;
+  const startExceedsDuration = duration > 0 && startSec >= duration;
+  const endExceedsDuration =
+    duration > 0 && rawEndSec !== null && rawEndSec > duration + 0.25;
+
+  const handleFitToDuration = () => {
+    if (duration <= 0) return;
+    const nextStart = startExceedsDuration ? "00:00:00" : startTime || "00:00:00";
+    const nextEnd = formatSecToHms(duration, duration < 10);
+    if (onSetRange) {
+      onSetRange(nextStart, nextEnd);
+    } else {
+      if (startExceedsDuration) onSetStart(nextStart);
+      onSetEnd(nextEnd);
+    }
+  };
 
   const togglePlay = () => {
     const el = mediaRef.current;
@@ -276,6 +294,48 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
         </button>
       </div>
 
+      {/* Duration mismatch notice + 1-click fit */}
+      {(startExceedsDuration || endExceedsDuration) && (
+        <div
+          className="space-y-1.5 rounded-[5px] p-2 text-[10.5px]"
+          style={{
+            background: startExceedsDuration
+              ? "var(--mac-red-soft)"
+              : "var(--mac-orange-soft)",
+            border: startExceedsDuration
+              ? "1px solid rgba(180, 83, 60, 0.28)"
+              : "1px solid var(--mac-orange-border)",
+            color: "var(--mac-ink-1)",
+          }}
+        >
+          <div className="flex items-start gap-1.5 leading-snug">
+            <AlertTriangle
+              size={12}
+              className="mt-0.5 shrink-0"
+              style={{
+                color: startExceedsDuration
+                  ? "var(--mac-red)"
+                  : "var(--mac-orange)",
+              }}
+            />
+            <span>
+              {startExceedsDuration
+                ? `裁剪起点超出了原片总时长 (${formatSecToHms(duration, duration < 10)})，运行时会报错。`
+                : `裁剪终点超出了原片总时长 (${formatSecToHms(duration, duration < 10)})。`}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={handleFitToDuration}
+            className="mac-push-btn inline-flex h-[23px] w-full cursor-pointer items-center justify-center gap-1 px-2 text-[11px] font-medium"
+            style={{ color: "var(--mac-blue)" }}
+          >
+            <Scissors size={11} strokeWidth={1.8} />
+            <span>一键适配原片时长 ({formatSecToHms(duration, duration < 10)})</span>
+          </button>
+        </div>
+      )}
+
       {/* Warning Banner for Timeline-Altering Unexecuted Upstream (Plan C) */}
       {resolution.mode === "ancestor-altered" && (
         <div
@@ -317,17 +377,15 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
 
       {/* File switcher if multiple upstream tracks */}
       {files.length > 1 && (
-        <select
+        <MacSelect
+          variant="field"
           value={safeIdx}
-          onChange={(e) => setSelectedIdx(Number(e.target.value))}
-          className="mac-field h-[24px] w-full cursor-pointer px-1.5 text-[11px]"
-        >
-          {files.map((f, i) => (
-            <option key={f.file_id} value={i}>
-              {i + 1}. {f.name}
-            </option>
-          ))}
-        </select>
+          onChange={(v) => setSelectedIdx(Number(v))}
+          options={files.map((f, i) => ({
+            value: i,
+            label: `${i + 1}. ${f.name}`,
+          }))}
+        />
       )}
 
       {/* Synchronized Media Element: Video frame preview or hidden Audio */}

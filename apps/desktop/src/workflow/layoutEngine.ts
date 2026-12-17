@@ -161,8 +161,8 @@ export function computeAutoLayout(
   }
 
   // 4. Coordinate assignment with natural branch alignment & centered merge nodes
-  const laneStep = direction === "TB" ? NODE_W + 48 : NODE_H + 42;
-  const rankStep = direction === "TB" ? NODE_H + 40 : NODE_W + 46;
+  const laneStep = direction === "TB" ? NODE_W + 52 : NODE_H + 46;
+  const rankStep = direction === "TB" ? NODE_H + 58 : NODE_W + 56;
 
   // Initial symmetric lane coordinates per layer
   const laneCoord = new Map<string, number>();

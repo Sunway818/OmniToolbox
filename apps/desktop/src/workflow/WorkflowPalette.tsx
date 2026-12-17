@@ -4,14 +4,16 @@ import {
   ChevronDown,
   ChevronRight,
   FileCode2,
+  FileUp,
   GripVertical,
   Plus,
   Search,
   Trash2,
   X,
 } from "lucide-react";
+import { usePluginStore } from "../plugins/usePluginStore";
 import { NodeIcon } from "./NodeIcon";
-import { CATEGORY_STYLES, NODE_DEFINITIONS } from "./nodeRegistry";
+import { CATEGORY_STYLES, getAllNodeDefinitions } from "./nodeRegistry";
 import type { NodeCategory, NodeDefinition, SavedWorkflow } from "./types";
 
 interface WorkflowPaletteProps {
@@ -22,6 +24,7 @@ interface WorkflowPaletteProps {
   activeWorkflowId: string;
   onSwitchWorkflow: (wf: SavedWorkflow) => void;
   onCreateBlank: () => void;
+  onImportWorkflow?: () => void;
   onDeleteWorkflow: (id: string) => void;
 }
 
@@ -31,10 +34,11 @@ const CATEGORY_FILTERS: { id: "all" | NodeCategory; label: string }[] = [
   { id: "audio", label: "音频" },
   { id: "image", label: "图片" },
   { id: "doc", label: "文档" },
+  { id: "plugin", label: "插件" },
   { id: "io", label: "I/O" },
 ];
 
-const CATEGORY_ORDER: NodeCategory[] = ["io", "video", "audio", "image", "doc"];
+const CATEGORY_ORDER: NodeCategory[] = ["io", "video", "audio", "image", "doc", "plugin"];
 
 /**
  * Region 2: macOS Finder-inspired Functional Tool Library (#F1F2F5).
@@ -50,15 +54,27 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
   activeWorkflowId,
   onSwitchWorkflow,
   onCreateBlank,
+  onImportWorkflow,
   onDeleteWorkflow,
 }) => {
   const [query, setQuery] = useState("");
   const [catFilter, setCatFilter] = useState<"all" | NodeCategory>("all");
-  const [savedOpen, setSavedOpen] = useState(true);
+  const [savedOpen, setSavedOpen] = useState(
+    () => typeof window === "undefined" || window.innerHeight >= 800,
+  );
+  const pluginWorkflowNodes = usePluginStore((s) => s.workflowNodes);
+
+  const visibleFilters = useMemo(
+    () =>
+      pluginWorkflowNodes.length > 0
+        ? CATEGORY_FILTERS
+        : CATEGORY_FILTERS.filter((f) => f.id !== "plugin"),
+    [pluginWorkflowNodes.length],
+  );
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return NODE_DEFINITIONS.filter((d) => {
+    return getAllNodeDefinitions().filter((d) => {
       if (catFilter !== "all" && d.category !== catFilter) return false;
       if (!q) return true;
       const catLabel = CATEGORY_STYLES[d.category].label.toLowerCase();
@@ -69,7 +85,7 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
         catLabel.includes(q)
       );
     });
-  }, [query, catFilter]);
+  }, [query, catFilter, pluginWorkflowNodes]);
 
   const onDragStart = (e: React.DragEvent, def: NodeDefinition) => {
     e.dataTransfer.setData("application/omni-workflow-node", def.kind);
@@ -87,11 +103,11 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
     ghost.style.padding = "10px 12px";
     ghost.style.borderRadius = "9px";
     ghost.style.background = isDark
-      ? "rgba(43, 45, 53, 0.9)"
-      : "rgba(255, 255, 255, 0.92)";
-    ghost.style.border = `1.5px solid ${isDark ? "#0A84FF" : "#007AFF"}`;
-    ghost.style.boxShadow = "0 10px 24px rgba(15, 23, 42, 0.22)";
-    ghost.style.color = isDark ? "#F4F5F7" : "#1D1D1F";
+      ? "rgba(39, 38, 36, 0.94)"
+      : "rgba(255, 253, 249, 0.95)";
+    ghost.style.border = `1.5px solid ${isDark ? "#6DB39A" : "#2D6652"}`;
+    ghost.style.boxShadow = "0 12px 26px rgba(38, 30, 22, 0.24)";
+    ghost.style.color = isDark ? "#F2EFE9" : "#26211C";
     ghost.style.fontFamily =
       '-apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", sans-serif';
     ghost.style.display = "flex";
@@ -139,14 +155,14 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
     <div
       className="shrink-0 overflow-hidden transition-[width,opacity] duration-200 ease-out"
       style={{
-        width: open ? 236 : 0,
+        width: open ? 252 : 0,
         opacity: open ? 1 : 0,
       }}
       aria-hidden={!open}
     >
       <aside
         aria-label="左侧工具库"
-        className="flex h-full w-[236px] flex-col overflow-hidden select-none"
+        className="flex h-full w-[252px] flex-col overflow-hidden select-none"
         style={{
           background: "var(--mac-sidebar-bg)",
           borderRight: "1px solid var(--mac-divider)",
@@ -221,9 +237,11 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
           <div
             role="tablist"
             aria-label="工具分类筛选"
-            className="mac-segmented grid grid-cols-6 gap-0.5"
+            className={`mac-segmented grid gap-0.5 ${
+              visibleFilters.length === 7 ? "grid-cols-7" : "grid-cols-6"
+            }`}
           >
-            {CATEGORY_FILTERS.map((tab) => {
+            {visibleFilters.map((tab) => {
               const active = catFilter === tab.id;
               return (
                 <button
@@ -275,11 +293,11 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
                       onDragStart={(e) => onDragStart(e, def)}
                       onDragEnd={onDragEnd}
                       onClick={() => onQuickAdd(def.kind)}
-                      className="group flex cursor-grab items-center gap-2 rounded-[7px] border border-transparent px-2 py-1.5 transition-all duration-120 hover:border-[var(--mac-divider)] hover:bg-[var(--mac-surface)] hover:shadow-[0_1px_2px_rgba(15,23,42,0.05)] active:cursor-grabbing active:scale-[0.99]"
+                      className="group flex cursor-grab items-start gap-2 rounded-[7px] border border-transparent px-2 py-1.5 transition-all duration-120 hover:border-[var(--mac-divider)] hover:bg-[var(--mac-surface)] hover:shadow-[0_1px_2px_rgba(15,23,42,0.05)] active:cursor-grabbing active:scale-[0.99]"
                       title={`${def.title}：${def.shortDesc}（拖拽至画布或点击添加）`}
                     >
                       <span
-                        className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] transition-colors duration-120 group-hover:bg-[var(--mac-blue-soft)] group-hover:text-[var(--mac-blue)]"
+                        className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px] transition-colors duration-120 group-hover:bg-[var(--mac-blue-soft)] group-hover:text-[var(--mac-blue)]"
                         style={{
                           background: "var(--mac-control-bg)",
                           color: "var(--mac-ink-2)",
@@ -295,13 +313,13 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
                           {def.title}
                         </div>
                         <div
-                          className="mt-0.5 truncate text-[10.5px] leading-tight"
+                          className="mt-0.5 line-clamp-2 text-[10.5px] leading-[1.35]"
                           style={{ color: "var(--mac-ink-3)" }}
                         >
                           {def.shortDesc}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-120 group-hover:opacity-100">
+                      <div className="mt-1 flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity duration-120 group-hover:opacity-100">
                         <GripVertical
                           size={12}
                           strokeWidth={1.7}
@@ -361,19 +379,32 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
                 ({savedList.length})
               </span>
             </button>
-            <button
-              type="button"
-              onClick={onCreateBlank}
-              className="mac-push-btn flex h-[22px] w-[22px] cursor-pointer items-center justify-center"
-              title="新建空白工作流"
-              aria-label="新建空白工作流"
-            >
-              <Plus size={12.5} strokeWidth={2} />
-            </button>
+            <div className="flex items-center gap-1">
+              {onImportWorkflow && (
+                <button
+                  type="button"
+                  onClick={onImportWorkflow}
+                  className="mac-push-btn flex h-[22px] w-[22px] cursor-pointer items-center justify-center"
+                  title="导入 JSON 工作流"
+                  aria-label="导入 JSON 工作流"
+                >
+                  <FileUp size={11.5} strokeWidth={1.9} />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onCreateBlank}
+                className="mac-push-btn flex h-[22px] w-[22px] cursor-pointer items-center justify-center"
+                title="新建空白工作流"
+                aria-label="新建空白工作流"
+              >
+                <Plus size={12.5} strokeWidth={2} />
+              </button>
+            </div>
           </div>
 
           {savedOpen && (
-            <div className="max-h-[144px] space-y-1 overflow-y-auto p-2">
+            <div className="max-h-[168px] space-y-1 overflow-y-auto p-2">
               {savedList.map((wf) => {
                 const isCur = wf.id === activeWorkflowId;
                 return (
@@ -413,21 +444,32 @@ export const WorkflowPalette: React.FC<WorkflowPaletteProps> = ({
                       <span
                         className="truncate text-[12px]"
                         style={{
-                          color: isCur ? "var(--mac-blue)" : "var(--mac-ink-1)",
-                          fontWeight: isCur ? 600 : 400,
+                          color: "var(--mac-ink-1)",
+                          fontWeight: isCur ? 600 : 450,
                         }}
                       >
                         {wf.name}
                       </span>
+                      {wf.starter && (
+                        <span
+                          className="shrink-0 rounded-full px-1.5 py-[0.5px] text-[9.5px] font-semibold"
+                          style={{
+                            background: "var(--mac-green-soft)",
+                            color: "var(--mac-green)",
+                          }}
+                        >
+                          入门
+                        </span>
+                      )}
                     </button>
 
                     <span
-                      className="tabular-nums shrink-0 rounded-full px-1.5 text-[10px] font-medium group-hover:hidden"
+                      className="tabular-nums shrink-0 rounded-full px-1.5 text-[10px] font-semibold group-hover:hidden"
                       style={{
                         background: isCur
                           ? "var(--mac-blue-soft)"
                           : "var(--mac-control-bg)",
-                        color: isCur ? "var(--mac-blue)" : "var(--mac-ink-2)",
+                        color: isCur ? "var(--mac-ink-1)" : "var(--mac-ink-2)",
                       }}
                     >
                       {wf.nodes.length}

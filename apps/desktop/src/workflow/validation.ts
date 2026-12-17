@@ -1,5 +1,8 @@
 import type { UploadedFile } from "../api/client";
-import { parseTimeToSec } from "../components/preview/InlineAudioPlayer";
+import {
+  formatSecToHms,
+  parseTimeToSec,
+} from "../components/preview/InlineAudioPlayer";
 import {
   getEffectiveOutputType,
   isPortCompatible,
@@ -13,11 +16,16 @@ import type {
   WorkflowEdge,
   WorkflowNode,
 } from "./types";
+import { resolveUpstreamPlayableMedia } from "./upstreamMedia";
 import {
   analyzeWorkflowGraph,
   getOrderedIncomingEdges,
   type GraphAnalysisOptions,
 } from "./workflowGraph";
+
+export interface ValidateWorkflowOptions extends GraphAnalysisOptions {
+  runtimeMap?: Record<string, NodeExecutionRuntime>;
+}
 
 export function getUploadedFilesFromNode(node: WorkflowNode): UploadedFile[] {
   const raw = node.data.params?.uploadedFiles;
@@ -46,7 +54,7 @@ export function detectCycleNodeIds(
 export function validateWorkflow(
   nodes: WorkflowNode[],
   edges: WorkflowEdge[],
-  options?: GraphAnalysisOptions,
+  options?: ValidateWorkflowOptions,
 ): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
   const analysis = analyzeWorkflowGraph(nodes, edges, options);
@@ -239,6 +247,73 @@ export function validateWorkflow(
           nodeId: n.id,
           code: "INVALID_CONFIG",
           message: `「${n.data.label}」终点时间必须大于起点时间`,
+        });
+      } else {
+        // Cross-check trim bounds against real upstream audio/video duration when timeline is aligned
+        const mediaRes = resolveUpstreamPlayableMedia(
+          n.id,
+          nodes,
+          validEdges,
+          options?.runtimeMap || {},
+        );
+        if (
+          mediaRes.mode === "direct" ||
+          mediaRes.mode === "ancestor-same-timeline"
+        ) {
+          const durations = mediaRes.files
+            .map((f) => f.meta?.media?.duration)
+            .filter(
+              (d): d is number =>
+                typeof d === "number" && Number.isFinite(d) && d > 0,
+            );
+          if (durations.length > 0) {
+            const minDur = Math.min(...durations);
+            const durText = formatSecToHms(minDur);
+            if (startSec >= minDur) {
+              issues.push({
+                id: `trim-start-over-${n.id}`,
+                severity: "error",
+                nodeId: n.id,
+                code: "TRIM_EXCEEDS_DURATION",
+                message: `「${n.data.label}」起点 (${startStr}) 超出上游素材总时长 (${durText})，请调整起点或适配时长`,
+              });
+            } else if (endSec !== null && endSec > minDur + 0.25) {
+              issues.push({
+                id: `trim-end-over-${n.id}`,
+                severity: "warning",
+                nodeId: n.id,
+                code: "TRIM_END_EXCEEDS_DURATION",
+                message: `「${n.data.label}」终点 (${endStr}) 超出上游素材时长 (${durText})，建议点击一键适配原片时长`,
+              });
+            }
+          }
+        }
+      }
+    }
+
+    if (n.data.kind === "image_crop" && String(params.aspectPreset || "1:1") === "custom") {
+      const x = Number(params.x ?? 0);
+      const y = Number(params.y ?? 0);
+      const w = Number(params.width ?? 0);
+      const h = Number(params.height ?? 0);
+      if (
+        !Number.isFinite(x) ||
+        !Number.isFinite(y) ||
+        !Number.isFinite(w) ||
+        !Number.isFinite(h) ||
+        x < 0 ||
+        y < 0 ||
+        w <= 0 ||
+        h <= 0 ||
+        x + w > 100.1 ||
+        y + h > 100.1
+      ) {
+        issues.push({
+          id: `crop-bounds-${n.id}`,
+          severity: "error",
+          nodeId: n.id,
+          code: "INVALID_CONFIG",
+          message: `「${n.data.label}」自定义裁剪区域越界（起点 + 尺寸须在 100% 内且宽高大于 0）`,
         });
       }
     }

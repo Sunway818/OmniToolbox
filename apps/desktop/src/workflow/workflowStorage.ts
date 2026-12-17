@@ -4,9 +4,45 @@ import { BUILTIN_WORKFLOWS, NODE_DEF_MAP } from "./nodeRegistry";
 import type {
   LayoutDirection,
   SavedWorkflow,
+  StageGroupColor,
   WorkflowEdge,
   WorkflowNode,
+  WorkflowStageGroup,
 } from "./types";
+
+const VALID_GROUP_COLORS = new Set<StageGroupColor>(["sage", "amber", "slate", "plum"]);
+
+function sanitizeStageGroups(
+  rawGroups: unknown,
+  validNodeIds: Set<string>,
+): WorkflowStageGroup[] {
+  if (!Array.isArray(rawGroups)) return [];
+  const seenIds = new Set<string>();
+  const out: WorkflowStageGroup[] = [];
+  for (const item of rawGroups) {
+    if (!item || typeof item !== "object") continue;
+    const g = item as Record<string, unknown>;
+    const id = typeof g.id === "string" && g.id.trim() ? g.id.trim() : "";
+    const title = typeof g.title === "string" && g.title.trim() ? g.title.trim() : "";
+    const color =
+      typeof g.color === "string" && VALID_GROUP_COLORS.has(g.color as StageGroupColor)
+        ? (g.color as StageGroupColor)
+        : "sage";
+    const nodeIds = Array.isArray(g.nodeIds)
+      ? Array.from(
+          new Set(
+            g.nodeIds.filter(
+              (nid): nid is string => typeof nid === "string" && validNodeIds.has(nid),
+            ),
+          ),
+        )
+      : [];
+    if (!id || !title || nodeIds.length === 0 || seenIds.has(id)) continue;
+    seenIds.add(id);
+    out.push({ id, title, color, nodeIds });
+  }
+  return out;
+}
 
 export const WORKFLOW_STORAGE_KEY = "omni_saved_workflows_v7";
 export const LEGACY_WORKFLOW_STORAGE_KEYS = [
@@ -250,6 +286,8 @@ export function sanitizeWorkflowRecord(
       ? computeAutoLayout(validNodes, validEdges, "TB")
       : validNodes;
 
+  const validGroups = sanitizeStageGroups(obj.groups, seenNodeIds);
+
   const workflow: SavedWorkflow = {
     id: obj.id,
     name: obj.name.trim(),
@@ -260,11 +298,158 @@ export function sanitizeWorkflowRecord(
         ? obj.updatedAt
         : Date.now(),
     ...(obj.builtIn === true ? { builtIn: true } : {}),
+    ...(obj.starter === true ? { starter: true } : {}),
     nodes: finalNodes,
     edges: validEdges,
+    ...(validGroups.length > 0 ? { groups: validGroups } : {}),
   };
 
   return { workflow, hadSecrets, changed: changed || hadSecrets };
+}
+
+export const WORKFLOW_EXPORT_SCHEMA = "omni-workflow/v1";
+
+/**
+ * Serialize a workflow into a shareable JSON string.
+ * Strictly strips ALL secrets (passwords) AND local machine file bindings
+ * (`uploadedFiles`, `watermarkLogo` paths/file_ids) so shared templates are clean and safe.
+ */
+export function exportWorkflowToJson(wf: SavedWorkflow): string {
+  const sanitized = sanitizeWorkflowRecord(wf, false);
+  const base = sanitized ? sanitized.workflow : wf;
+  const shareableNodes = base.nodes.map((node) => {
+    const cleanParams = { ...(node.data.params || {}) };
+    if (node.data.kind === "file_input") {
+      delete cleanParams.uploadedFiles;
+      cleanParams.sampleFiles = "";
+    }
+    if (node.data.kind === "image_watermark" || node.data.kind === "pdf_watermark") {
+      delete cleanParams.watermarkLogo;
+    }
+    for (const secretKey of SECRET_PARAM_KEYS) {
+      delete cleanParams[secretKey];
+    }
+    return {
+      ...node,
+      selected: false,
+      data: {
+        ...node.data,
+        params: cleanParams,
+      },
+    };
+  });
+
+  const payload = {
+    schema: WORKFLOW_EXPORT_SCHEMA,
+    exportedAt: new Date().toISOString(),
+    workflow: {
+      name: base.name,
+      description: base.description || "",
+      layoutDirection: base.layoutDirection || "TB",
+      nodes: shareableNodes,
+      edges: base.edges,
+      ...(base.groups && base.groups.length > 0 ? { groups: base.groups } : {}),
+    },
+  };
+  return `${JSON.stringify(payload, null, 2)}\n`;
+}
+
+export type WorkflowImportResult =
+  | { ok: true; workflow: SavedWorkflow; skippedNodes: number }
+  | { ok: false; error: string };
+
+/**
+ * Parse and validate an imported workflow JSON file (supports both wrapped
+ * `omni-workflow/v1` payloads and raw `SavedWorkflow` JSON objects).
+ * Strips any secrets/foreign file_ids and guarantees a collision-free workflow ID.
+ */
+export function importWorkflowFromJson(
+  rawText: string,
+  existingIds: Iterable<string> = [],
+): WorkflowImportResult {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "JSON 格式无效，请检查文件内容是否完整" };
+  }
+  if (!parsed || typeof parsed !== "object") {
+    return { ok: false, error: "文件内容不是有效的工作流对象" };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  const candidate =
+    root.workflow && typeof root.workflow === "object"
+      ? (root.workflow as Record<string, unknown>)
+      : root;
+
+  if (!Array.isArray(candidate.nodes) || candidate.nodes.length === 0) {
+    return { ok: false, error: "导入的工作流缺少有效节点列表" };
+  }
+
+  const existingSet = new Set(existingIds);
+  const rawId =
+    typeof candidate.id === "string" && candidate.id.trim()
+      ? candidate.id.trim()
+      : `wf_imp_${Date.now().toString(36)}`;
+  let finalId = rawId;
+  if (existingSet.has(finalId) || finalId.startsWith("tpl_")) {
+    finalId = `wf_imp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+  }
+
+  const rawName =
+    typeof candidate.name === "string" && candidate.name.trim()
+      ? candidate.name.trim()
+      : "导入的工作流";
+
+  const rawNodeCount = candidate.nodes.length;
+  const sanitized = sanitizeWorkflowRecord(
+    {
+      ...candidate,
+      id: finalId,
+      name: rawName,
+      builtIn: false,
+      starter: false,
+      updatedAt: Date.now(),
+      edges: Array.isArray(candidate.edges) ? candidate.edges : [],
+    },
+    true,
+  );
+  if (!sanitized) {
+    return {
+      ok: false,
+      error: "工作流中没有当前版本支持的节点（可能来自不兼容的插件或版本）",
+    };
+  }
+
+  // Strip foreign machine file_ids/paths on import so user imports fresh local files cleanly
+  const cleanNodes = sanitized.workflow.nodes.map((node) => {
+    const cleanParams = { ...(node.data.params || {}) };
+    if (node.data.kind === "file_input") {
+      delete cleanParams.uploadedFiles;
+      cleanParams.sampleFiles = "";
+    }
+    if (node.data.kind === "image_watermark" || node.data.kind === "pdf_watermark") {
+      delete cleanParams.watermarkLogo;
+    }
+    return {
+      ...node,
+      data: {
+        ...node.data,
+        params: cleanParams,
+      },
+    };
+  });
+
+  return {
+    ok: true,
+    workflow: {
+      ...sanitized.workflow,
+      builtIn: false,
+      nodes: cleanNodes,
+    },
+    skippedNodes: Math.max(0, rawNodeCount - cleanNodes.length),
+  };
 }
 
 export function sanitizeWorkflowListForStorage(list: SavedWorkflow[]): SavedWorkflow[] {

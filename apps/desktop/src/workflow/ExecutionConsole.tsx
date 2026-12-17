@@ -10,6 +10,7 @@ import {
   FileOutput,
   History,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   RotateCw,
@@ -115,7 +116,30 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
   const [height, setHeight] = useState(DEFAULT_HEIGHT);
   const [maximized, setMaximized] = useState(false);
   const [resizing, setResizing] = useState(false);
+  const [outputScope, setOutputScope] = useState<"final" | "all">("final");
   const dragStartRef = useRef<{ startY: number; startH: number } | null>(null);
+
+  const finalArtifacts = artifacts.filter((a) => a.isFinalOutput);
+  const effectiveOutputScope =
+    outputScope === "final" && finalArtifacts.length > 0 ? "final" : "all";
+  const visibleArtifacts =
+    effectiveOutputScope === "final" ? finalArtifacts : artifacts;
+
+  const handleBatchDownload = (list: WorkflowOutputArtifact[]) => {
+    list.forEach((art, idx) => {
+      const deliveryName = art.downloadName || art.file.name;
+      const url = getFileDownloadUrl(art.file.file_id, deliveryName);
+      window.setTimeout(() => {
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = deliveryName;
+        a.rel = "noopener";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      }, idx * 160);
+    });
+  };
 
   const runtimeErrors = nodes
     .filter((n) => runtimeMap[n.id]?.state === "failed")
@@ -223,7 +247,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
   return (
     <section
       aria-label="执行控制台"
-      className={`shrink-0 overflow-hidden ${
+      className={`@container shrink-0 overflow-hidden ${
         resizing ? "" : "transition-[height,opacity] duration-200 ease-out"
       }`}
       style={{
@@ -261,16 +285,16 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
 
         {/* Distinct IDE Console Header Bar (#E9ECF1) */}
         <div
-          className="flex h-[38px] shrink-0 items-center justify-between gap-2 px-3 select-none"
+          className="flex h-[38px] shrink-0 items-center justify-between gap-1.5 px-2 select-none @min-[580px]:gap-2 @min-[580px]:px-3"
           style={{
             background: "var(--mac-console-header)",
             borderBottom: "1px solid var(--mac-divider)",
           }}
         >
           {/* Left: Panel Title + Real Tab Bar */}
-          <div className="flex min-w-0 items-center gap-2 overflow-x-auto no-scrollbar">
+          <div className="flex min-w-0 items-center gap-1.5 overflow-x-auto no-scrollbar @min-[580px]:gap-2">
             <div
-              className="hidden shrink-0 items-center gap-1.5 pr-1 text-[11.5px] font-semibold tracking-[0.01em] lg:flex"
+              className="hidden shrink-0 items-center gap-1.5 pr-1 text-[11.5px] font-semibold tracking-[0.01em] @min-[820px]:flex"
               style={{ color: "var(--mac-ink-1)" }}
             >
               <Terminal
@@ -282,14 +306,14 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
             </div>
 
             <span
-              className="hidden h-4 w-px shrink-0 lg:block"
+              className="hidden h-4 w-px shrink-0 @min-[820px]:block"
               style={{ background: "var(--mac-border)" }}
             />
 
             <div
               role="tablist"
               aria-label="控制台视图切换"
-              className="flex items-center gap-1"
+              className="flex items-center gap-0.5 @min-[580px]:gap-1"
             >
               {tabs.map((tab) => {
                 const active = activeTab === tab.id;
@@ -300,11 +324,12 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                     type="button"
                     aria-selected={active}
                     onClick={() => onTabChange(tab.id)}
-                    className={`mac-console-tab relative inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 px-2.5 text-[12px] ${
+                    className={`mac-console-tab relative inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap px-1.5 text-[11.5px] @min-[580px]:gap-1.5 @min-[580px]:px-2 @min-[580px]:text-[12px] @min-[680px]:px-2.5 ${
                       active ? "is-active font-semibold" : "font-medium"
                     }`}
                   >
                     <span
+                      className="hidden @min-[580px]:inline-flex"
                       style={{
                         color: tab.alert
                           ? "var(--mac-red)"
@@ -318,7 +343,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                     <span>{tab.label}</span>
                     {tab.count !== undefined && tab.count > 0 && (
                       <span
-                        className="tabular-nums rounded-full px-1.5 py-[1px] text-[10.5px] leading-tight font-semibold"
+                        className="tabular-nums rounded-full px-1 py-[1px] text-[10px] leading-tight font-semibold @min-[580px]:px-1.5 @min-[580px]:text-[10.5px]"
                         style={{
                           background: tab.alert
                             ? "var(--mac-red-soft)"
@@ -338,9 +363,9 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
           </div>
 
           {/* Right: Run Status Pill + Clearly Identifiable Console Window Actions */}
-          <div className="tabular-nums flex shrink-0 items-center gap-2 text-[11.5px]">
+          <div className="tabular-nums flex shrink-0 items-center gap-1.5 text-[11.5px] @min-[680px]:gap-2">
             <span
-              className="hidden items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium sm:inline-flex"
+              className="hidden items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium @min-[680px]:inline-flex"
               style={{
                 background: runBadge.bg,
                 color: runBadge.color,
@@ -356,7 +381,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
               )}
               <span>{runBadge.text}</span>
               {runSummary.status !== "idle" && (
-                <span className="hidden opacity-85 md:inline">
+                <span className="hidden opacity-85 @min-[960px]:inline">
                   · 完成 {runSummary.completed}
                   {runSummary.failed > 0 ? ` / 失败 ${runSummary.failed}` : ""}
                   {runSummary.totalElapsedSec !== undefined
@@ -367,15 +392,15 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
             </span>
 
             <span
-              className="hidden h-4 w-px sm:block"
+              className="hidden h-4 w-px @min-[680px]:block"
               style={{ background: "var(--mac-border)" }}
             />
 
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-0.5 @min-[580px]:gap-1">
               <button
                 type="button"
                 onClick={onClearLogs}
-                className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
+                className="mac-icon-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center @min-[580px]:h-[28px] @min-[580px]:w-[28px]"
                 title="清空执行日志"
                 aria-label="清空执行日志"
               >
@@ -387,7 +412,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                   setMaximized((v) => !v);
                   window.setTimeout(() => onHeightSettled?.(), 230);
                 }}
-                className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
+                className="mac-icon-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center @min-[580px]:h-[28px] @min-[580px]:w-[28px]"
                 title={maximized ? "还原控制台高度" : "最大化控制台"}
                 aria-label={maximized ? "还原控制台高度" : "最大化控制台"}
               >
@@ -400,7 +425,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
               <button
                 type="button"
                 onClick={onClose}
-                className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
+                className="mac-icon-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center @min-[580px]:h-[28px] @min-[580px]:w-[28px]"
                 title="收起控制台"
                 aria-label="收起控制台"
               >
@@ -709,8 +734,52 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                   运行工作流后，各节点产出的真实中间文件与最终成果会汇总于此，支持一键预览与下载。
                 </div>
               ) : (
-                <div className="space-y-1.5">
-                  {artifacts.map((art) => {
+                <div className="space-y-2">
+                  {/* Final vs All Artifacts Filter & Batch Download Strip */}
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="mac-segmented inline-flex items-center">
+                      {finalArtifacts.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setOutputScope("final")}
+                          className={`mac-segmented-item h-[24px] cursor-pointer px-2.5 text-[11px] ${
+                            effectiveOutputScope === "final"
+                              ? "is-active font-semibold"
+                              : "font-medium"
+                          }`}
+                        >
+                          仅看最终成果 ({finalArtifacts.length})
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setOutputScope("all")}
+                        className={`mac-segmented-item h-[24px] cursor-pointer px-2.5 text-[11px] ${
+                          effectiveOutputScope === "all"
+                            ? "is-active font-semibold"
+                            : "font-medium"
+                        }`}
+                      >
+                        全部节点产物 ({artifacts.length})
+                      </button>
+                    </div>
+
+                    {visibleArtifacts.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => handleBatchDownload(visibleArtifacts)}
+                        className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center gap-1.5 px-2.5 text-[11px] font-medium"
+                        style={{ color: "var(--mac-blue)" }}
+                        title="按序依次下载当前列表中的全部文件"
+                      >
+                        <Download size={11.5} strokeWidth={1.85} />
+                        <span>批量下载 ({visibleArtifacts.length})</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-1.5">
+                  {visibleArtifacts.map((art) => {
                     const deliveryName = art.downloadName || art.file.name;
                     const isEncryptedPdf =
                       art.file.meta.ext.toLowerCase() === ".pdf" &&
@@ -765,7 +834,19 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1.5">
-                        {!isEncryptedPdf && (
+                        {isEncryptedPdf ? (
+                          <span
+                            className="inline-flex h-[26px] items-center gap-1 rounded-[5px] px-2 text-[10.5px]"
+                            style={{
+                              background: "var(--mac-control-bg)",
+                              color: "var(--mac-ink-3)",
+                            }}
+                            title="AES-256 加密 PDF 无法直接预览，请下载后输入密码查看"
+                          >
+                            <Lock size={10.5} strokeWidth={1.85} />
+                            已加密 · 请下载查看
+                          </span>
+                        ) : (
                           <button
                             type="button"
                             onClick={() => onPreviewFile(art.file)}
@@ -787,6 +868,7 @@ export const ExecutionConsole: React.FC<ExecutionConsoleProps> = ({
                     </div>
                     );
                   })}
+                  </div>
                 </div>
               )}
             </>

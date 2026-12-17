@@ -9,7 +9,7 @@ export type PortMediaType =
   | "office"
   | "image";
 
-export type NodeCategory = "io" | "video" | "audio" | "doc" | "image";
+export type NodeCategory = "io" | "video" | "audio" | "doc" | "image" | "plugin";
 
 export type LayoutDirection = "TB" | "LR";
 
@@ -125,6 +125,7 @@ export interface NodeDefinition {
     | "clapperboard"
     | "sparkles"
     | "scissors"
+    | "crop"
     | "arrow-left-right"
     | "git-merge"
     | "volume"
@@ -137,14 +138,30 @@ export interface NodeDefinition {
     | "lock"
     | "file-output"
     | "image"
-    | "scan-text";
+    | "scan-text"
+    | "scan-line"
+    | "plug";
   inputType: PortMediaType | null;
   outputType: PortMediaType | null;
   multiInput?: boolean;
+  pluginMeta?: {
+    pluginId: string;
+    pluginName: string;
+    pluginVersion: string;
+  };
   defaultParams: Record<string, unknown>;
   fields: WorkflowParamField[];
   summarizeInline: (params: Record<string, unknown>) => string;
   summarizeKv: (params: Record<string, unknown>) => NodeSummaryRow[];
+}
+
+export type StageGroupColor = "sage" | "amber" | "slate" | "plum";
+
+export interface WorkflowStageGroup {
+  id: string;
+  title: string;
+  color: StageGroupColor;
+  nodeIds: string[];
 }
 
 export interface SavedWorkflow {
@@ -154,6 +171,8 @@ export interface SavedWorkflow {
   layoutDirection?: LayoutDirection;
   updatedAt: number;
   builtIn?: boolean;
+  starter?: boolean;
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+  groups?: WorkflowStageGroup[];
 }

@@ -21,6 +21,11 @@ export interface NodeActionHandlers {
   onDuplicate: (nodeId: string) => void;
   onToggleDisable: (nodeId: string) => void;
   onDelete: (nodeId: string) => void;
+  onOpenQuickAppend: (
+    sourceNodeId: string,
+    anchor: { x: number; y: number },
+  ) => void;
+  onDropFilesToNode: (nodeId: string, files: File[]) => void;
 }
 
 export const NodeActionsContext = React.createContext<NodeActionHandlers>({
@@ -32,4 +37,6 @@ export const NodeActionsContext = React.createContext<NodeActionHandlers>({
   onDuplicate: () => {},
   onToggleDisable: () => {},
   onDelete: () => {},
+  onOpenQuickAppend: () => {},
+  onDropFilesToNode: () => {},
 });

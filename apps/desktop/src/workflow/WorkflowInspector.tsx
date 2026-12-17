@@ -7,9 +7,12 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  CopyPlus,
   Download,
   Eye,
+  FileDown,
   FilePlus2,
+  FileUp,
   Image as ImageIcon,
   Loader2,
   Lock,
@@ -29,6 +32,7 @@ import {
   type UploadedFile,
   uploadFiles,
 } from "../api/client";
+import { MacSelect } from "../components/ui/MacSelect";
 import { InlineAudioPlayer } from "../components/preview/InlineAudioPlayer";
 import { useAppStore } from "../stores/useAppStore";
 import { InspectorTrimPreview } from "./InspectorTrimPreview";
@@ -81,6 +85,66 @@ function fmtDuration(sec?: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function getAcceptForMediaType(mediaType: string): string | undefined {
+  switch (mediaType) {
+    case "video":
+      return ".mp4,.mkv,.mov,.avi,.webm,.flv";
+    case "audio":
+      return ".mp3,.wav,.flac,.aac,.m4a,.ogg";
+    case "pdf":
+      return ".pdf";
+    case "office":
+      return ".doc,.docx,.ppt,.pptx,.xls,.xlsx";
+    case "image":
+      return ".png,.jpg,.jpeg,.jfif,.webp,.bmp,.gif,.ico";
+    default:
+      return undefined;
+  }
+}
+
+function getTauriFiltersForMediaType(
+  mediaType: string,
+): { name: string; extensions: string[] }[] | undefined {
+  switch (mediaType) {
+    case "video":
+      return [{ name: "视频文件", extensions: ["mp4", "mkv", "mov", "avi", "webm", "flv"] }];
+    case "audio":
+      return [{ name: "音频文件", extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg"] }];
+    case "pdf":
+      return [{ name: "PDF 文档", extensions: ["pdf"] }];
+    case "office":
+      return [{ name: "Office 文档", extensions: ["doc", "docx", "ppt", "pptx", "xls", "xlsx"] }];
+    case "image":
+      return [{ name: "图片文件", extensions: ["png", "jpg", "jpeg", "jfif", "webp", "bmp", "gif", "ico"] }];
+    default:
+      return undefined;
+  }
+}
+
+function formatUploadedFileMeta(uf: UploadedFile): string {
+  const ext = (uf.meta?.ext || "").toLowerCase();
+  const imgW = uf.meta?.width;
+  const imgH = uf.meta?.height;
+  const vidW = uf.meta?.media?.width;
+  const vidH = uf.meta?.media?.height;
+  const resolution =
+    imgW && imgH ? `${imgW}×${imgH}` : vidW && vidH ? `${vidW}×${vidH}` : "";
+  return [
+    uf.meta?.pages ? `${uf.meta.pages} 页` : "",
+    resolution,
+    uf.meta?.media?.duration ? fmtDuration(uf.meta.media.duration) : "",
+    !vidW && uf.meta?.media?.sample_rate
+      ? `${(uf.meta.media.sample_rate / 1000).toFixed(1)} kHz`
+      : "",
+    fmtBytes(uf.meta?.size_bytes),
+    ext === ".pdf" && (uf.meta?.encrypted || uf.meta?.needs_password)
+      ? "已加密"
+      : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
 }
 
 interface InspectorSectionProps {
@@ -448,6 +512,7 @@ interface WorkflowInspectorProps {
   onSelectNode: (nodeId: string) => void;
   onUpdateLabel: (nodeId: string, label: string) => void;
   onUpdateParam: (nodeId: string, key: string, value: unknown) => void;
+  onUpdateParamsBatch?: (nodeId: string, patch: Record<string, unknown>) => void;
   onUpdateNotes: (nodeId: string, notes: string) => void;
   onToggleDisable: (nodeId: string) => void;
   onDuplicate: (nodeId: string) => void;
@@ -466,6 +531,9 @@ interface WorkflowInspectorProps {
     dir: -1 | 1,
   ) => void;
   onQuickLookFile: (file: UploadedFile) => void;
+  onExportWorkflow?: () => void;
+  onImportWorkflow?: () => void;
+  onDuplicateWorkflow?: () => void;
 }
 
 /**
@@ -489,6 +557,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   onSelectNode,
   onUpdateLabel,
   onUpdateParam,
+  onUpdateParamsBatch,
   onUpdateNotes,
   onToggleDisable,
   onDuplicate,
@@ -499,6 +568,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   isWorkflowRunning,
   onReorderIncomingEdge,
   onQuickLookFile,
+  onExportWorkflow,
+  onImportWorkflow,
+  onDuplicateWorkflow,
 }) => {
   const filePickerRef = useRef<HTMLInputElement>(null);
   const logoPickerRef = useRef<HTMLInputElement>(null);
@@ -573,6 +645,16 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   const uploadingCountRef = useRef(0);
   uploadedFilesRef.current = uploadedFiles;
 
+  const applyParamsPatch = (nodeId: string, patch: Record<string, unknown>) => {
+    if (onUpdateParamsBatch) {
+      onUpdateParamsBatch(nodeId, patch);
+    } else {
+      for (const [k, v] of Object.entries(patch)) {
+        onUpdateParam(nodeId, k, v);
+      }
+    }
+  };
+
   const handleUploadFileArray = async (incoming: File[]) => {
     if (!node || incoming.length === 0) return;
     const targetNodeId = node.id;
@@ -585,12 +667,10 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
       const latest = uploadedFilesRef.current;
       const merged = [...latest, ...uploaded];
       uploadedFilesRef.current = merged;
-      onUpdateParam(targetNodeId, "uploadedFiles", merged);
-      onUpdateParam(
-        targetNodeId,
-        "sampleFiles",
-        merged.map((f) => f.name).join(", "),
-      );
+      applyParamsPatch(targetNodeId, {
+        uploadedFiles: merged,
+        sampleFiles: merged.map((f) => f.name).join(", "),
+      });
     } catch (err) {
       setUploadErr(err instanceof Error ? err.message : "上传文件失败");
     } finally {
@@ -606,22 +686,25 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
   const handlePickFilesClick = async () => {
     if (!node) return;
+    const mediaType = String(node.data.params?.mediaType || "any");
     if (isTauriRuntime()) {
       try {
         const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
-        const selected = await openDialog({ multiple: true });
+        const filters = getTauriFiltersForMediaType(mediaType);
+        const selected = await openDialog({
+          multiple: true,
+          ...(filters ? { filters } : {}),
+        });
         if (!selected) return;
         const paths = Array.isArray(selected) ? selected : [selected];
         setUploading(true);
         setUploadErr(null);
         const registered = await registerLocalPaths(paths);
         const merged = [...uploadedFiles, ...registered];
-        onUpdateParam(node.id, "uploadedFiles", merged);
-        onUpdateParam(
-          node.id,
-          "sampleFiles",
-          merged.map((f) => f.name).join(", "),
-        );
+        applyParamsPatch(node.id, {
+          uploadedFiles: merged,
+          sampleFiles: merged.map((f) => f.name).join(", "),
+        });
       } catch (err) {
         setUploadErr(err instanceof Error ? err.message : "选择文件失败");
       } finally {
@@ -635,12 +718,31 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   const handleRemoveUploaded = (fileId: string) => {
     if (!node) return;
     const next = uploadedFiles.filter((f) => f.file_id !== fileId);
-    onUpdateParam(node.id, "uploadedFiles", next);
-    onUpdateParam(
-      node.id,
-      "sampleFiles",
-      next.map((f) => f.name).join(", "),
-    );
+    applyParamsPatch(node.id, {
+      uploadedFiles: next,
+      sampleFiles: next.map((f) => f.name).join(", "),
+    });
+  };
+
+  const handleMoveUploaded = (index: number, dir: -1 | 1) => {
+    if (!node) return;
+    const nextIdx = index + dir;
+    if (nextIdx < 0 || nextIdx >= uploadedFiles.length) return;
+    const next = [...uploadedFiles];
+    const [moved] = next.splice(index, 1);
+    next.splice(nextIdx, 0, moved);
+    applyParamsPatch(node.id, {
+      uploadedFiles: next,
+      sampleFiles: next.map((f) => f.name).join(", "),
+    });
+  };
+
+  const handleClearUploaded = () => {
+    if (!node || uploadedFiles.length === 0) return;
+    applyParamsPatch(node.id, {
+      uploadedFiles: [],
+      sampleFiles: "",
+    });
   };
 
   const handleUploadLogoFile = async (
@@ -798,6 +900,46 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   ))}
                 </div>
               </div>
+              {(onDuplicateWorkflow || onExportWorkflow || onImportWorkflow) && (
+                <div
+                  className="grid grid-cols-3 gap-1.5 pt-2"
+                  style={{ borderTop: "1px solid var(--mac-divider)" }}
+                >
+                  {onDuplicateWorkflow && (
+                    <button
+                      type="button"
+                      onClick={onDuplicateWorkflow}
+                      className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center justify-center gap-1 px-1.5 text-[11px] font-medium"
+                      title="基于当前画布另存为独立工作流副本"
+                    >
+                      <CopyPlus size={11.5} strokeWidth={1.75} />
+                      <span>另存副本</span>
+                    </button>
+                  )}
+                  {onExportWorkflow && (
+                    <button
+                      type="button"
+                      onClick={onExportWorkflow}
+                      className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center justify-center gap-1 px-1.5 text-[11px] font-medium"
+                      title="导出为脱敏 JSON 模板（自动移除密码与本机文件路径）"
+                    >
+                      <FileDown size={11.5} strokeWidth={1.75} />
+                      <span>导出 JSON</span>
+                    </button>
+                  )}
+                  {onImportWorkflow && (
+                    <button
+                      type="button"
+                      onClick={onImportWorkflow}
+                      className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center justify-center gap-1 px-1.5 text-[11px] font-medium"
+                      title="导入他人分享的工作流 JSON 文件"
+                    >
+                      <FileUp size={11.5} strokeWidth={1.75} />
+                      <span>导入 JSON</span>
+                    </button>
+                  )}
+                </div>
+              )}
             </InspectorSection>
 
             <InspectorSection title="流程信息与校验" defaultOpen>
@@ -1126,6 +1268,12 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       onUpdateParam(node.id, "startTime", hms)
                     }
                     onSetEnd={(hms) => onUpdateParam(node.id, "endTime", hms)}
+                    onSetRange={(startHms, endHms) =>
+                      applyParamsPatch(node.id, {
+                        startTime: startHms,
+                        endTime: endHms,
+                      })
+                    }
                     onOpenTimelineModal={(file) => {
                       const hint =
                         upstreamTrimMedia.mode === "direct"
@@ -1189,6 +1337,30 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       return null;
                     }
                   }
+                  if (node.data.kind === "pdf_organize") {
+                    const orgMode = String(params.mode || "ranges");
+                    if (
+                      orgMode === "every_page" &&
+                      (field.key === "ranges" || field.key === "rotateAngle")
+                    ) {
+                      return null;
+                    }
+                    if (orgMode !== "rotate" && field.key === "rotateAngle") {
+                      return null;
+                    }
+                  }
+                  if (node.data.kind === "image_crop") {
+                    const preset = String(params.aspectPreset || "1:1");
+                    if (
+                      preset !== "custom" &&
+                      (field.key === "x" ||
+                        field.key === "y" ||
+                        field.key === "width" ||
+                        field.key === "height")
+                    ) {
+                      return null;
+                    }
+                  }
                   if (
                     node.data.kind === "ocr_extract" &&
                     !Boolean(params.mergeOutput) &&
@@ -1196,29 +1368,52 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   ) {
                     return null;
                   }
+                  if (node.data.kind === "doc_scan") {
+                    const sMode = String(params.mode || "enhance");
+                    if (
+                      sMode === "enhance" &&
+                      (field.key === "tiltDeg" ||
+                        field.key === "paperTexture" ||
+                        field.key === "inkGrain")
+                    ) {
+                      return null;
+                    }
+                    if (
+                      sMode === "simulate" &&
+                      (field.key === "autoDeskew" || field.key === "sharpen")
+                    ) {
+                      return null;
+                    }
+                    const outFmt = String(params.outputFormat || "pdf");
+                    if (
+                      outFmt !== "pdf" &&
+                      (field.key === "dpi" ||
+                        field.key === "mergePdf" ||
+                        field.key === "outputName")
+                    ) {
+                      return null;
+                    }
+                    if (
+                      outFmt === "pdf" &&
+                      !Boolean(params.mergePdf ?? true) &&
+                      field.key === "outputName"
+                    ) {
+                      return null;
+                    }
+                  }
 
                   if (field.type === "select" && field.options) {
                     return (
                       <div key={field.key}>
-                        <label
-                          className="mb-1 block text-[11px]"
-                          style={{ color: "var(--mac-ink-2)" }}
-                        >
-                          {field.label}
-                        </label>
-                        <select
+                        <MacSelect
+                          variant="field"
+                          label={field.label}
                           value={String(val ?? "")}
-                          onChange={(e) =>
-                            onUpdateParam(node.id, field.key, e.target.value)
+                          onChange={(nextVal) =>
+                            onUpdateParam(node.id, field.key, nextVal)
                           }
-                          className="mac-field h-[28px] w-full cursor-pointer px-2 text-[12px]"
-                        >
-                          {field.options.map((opt) => (
-                            <option key={opt.value} value={opt.value}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
+                          options={field.options}
+                        />
                       </div>
                     );
                   }
@@ -1253,6 +1448,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   }
 
                   if (field.type === "files") {
+                    const mediaType = String(params.mediaType || "any");
+                    const acceptAttr = getAcceptForMediaType(mediaType);
                     return (
                       <div
                         key={field.key}
@@ -1294,30 +1491,43 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                           void handleUploadFileArray(dropped);
                         }}
                       >
-                        <div className="flex items-center justify-between">
+                        <div className="flex items-center justify-between gap-1">
                           <label
                             className="text-[11px]"
                             style={{ color: "var(--mac-ink-2)" }}
                           >
                             本地源文件 ({uploadedFiles.length})
                           </label>
-                          <button
-                            type="button"
-                            disabled={uploading}
-                            onClick={() => void handlePickFilesClick()}
-                            className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium"
-                          >
-                            {uploading ? (
-                              <Loader2 size={11} className="animate-spin" />
-                            ) : (
-                              <FilePlus2 size={11} strokeWidth={1.65} />
+                          <div className="flex items-center gap-1">
+                            {uploadedFiles.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={handleClearUploaded}
+                                className="mac-tb-btn h-[26px] cursor-pointer px-1.5 text-[10.5px]"
+                                title="清空已选文件"
+                              >
+                                清空
+                              </button>
                             )}
-                            {uploading ? "上传中..." : "选择并上传"}
-                          </button>
+                            <button
+                              type="button"
+                              disabled={uploading}
+                              onClick={() => void handlePickFilesClick()}
+                              className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium"
+                            >
+                              {uploading ? (
+                                <Loader2 size={11} className="animate-spin" />
+                              ) : (
+                                <FilePlus2 size={11} strokeWidth={1.65} />
+                              )}
+                              {uploading ? "上传中..." : "选择并上传"}
+                            </button>
+                          </div>
                           <input
                             ref={filePickerRef}
                             type="file"
                             multiple
+                            accept={acceptAttr}
                             className="hidden"
                             onChange={(e) => {
                               void handleUploadRealFiles(e.target.files);
@@ -1343,42 +1553,105 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                               color: "var(--mac-ink-3)",
                             }}
                           >
-                            拖入文件到此处，或点击上方按钮上传（支持连续拖入）
+                            拖入文件到此处或画布节点上，或点击上方上传
                           </div>
                         ) : (
                           <>
                             <ul className="space-y-1">
-                              {uploadedFiles.map((uf) => (
-                                <li
-                                  key={uf.file_id}
-                                  className="flex items-center justify-between gap-1.5 rounded-[5px] px-2 py-1 text-[11.5px]"
-                                  style={{ background: "var(--mac-control-bg)" }}
-                                >
-                                  <span
-                                    className="truncate"
-                                    style={{ color: "var(--mac-ink-1)" }}
-                                    title={uf.name}
+                              {uploadedFiles.map((uf, idx) => {
+                                const ext = (uf.meta?.ext || "").toLowerCase();
+                                const isEncryptedPdf =
+                                  ext === ".pdf" &&
+                                  Boolean(uf.meta?.encrypted || uf.meta?.needs_password);
+                                const canQuickLook =
+                                  !isEncryptedPdf &&
+                                  (IMAGE_EXTS.has(ext) ||
+                                    VIDEO_EXTS.has(ext) ||
+                                    DOC_EXTS.has(ext) ||
+                                    ext === ".txt");
+                                const metaLine = formatUploadedFileMeta(uf);
+                                return (
+                                  <li
+                                    key={uf.file_id}
+                                    className="flex items-center justify-between gap-1 rounded-[5px] px-2 py-1.5 text-[11.5px]"
+                                    style={{ background: "var(--mac-control-bg)" }}
                                   >
-                                    {uf.name}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      handleRemoveUploaded(uf.file_id)
-                                    }
-                                    className="mac-tb-btn flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
-                                    title="移除文件"
-                                  >
-                                    <X size={11} />
-                                  </button>
-                                </li>
-                              ))}
+                                    <div className="min-w-0 flex-1">
+                                      {canQuickLook ? (
+                                        <button
+                                          type="button"
+                                          onClick={() => onQuickLookFile(uf)}
+                                          className="block w-full cursor-pointer truncate text-left font-medium hover:underline"
+                                          style={{ color: "var(--mac-ink-1)" }}
+                                          title={`点击预览：${uf.name}`}
+                                        >
+                                          {uploadedFiles.length > 1 ? `${idx + 1}. ` : ""}
+                                          {uf.name}
+                                        </button>
+                                      ) : (
+                                        <div
+                                          className="truncate font-medium"
+                                          style={{ color: "var(--mac-ink-1)" }}
+                                          title={uf.name}
+                                        >
+                                          {uploadedFiles.length > 1 ? `${idx + 1}. ` : ""}
+                                          {uf.name}
+                                        </div>
+                                      )}
+                                      {metaLine && (
+                                        <div
+                                          className="tabular-nums truncate text-[10px]"
+                                          style={{ color: "var(--mac-ink-3)" }}
+                                        >
+                                          {metaLine}
+                                        </div>
+                                      )}
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-0.5">
+                                      {uploadedFiles.length > 1 && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            disabled={idx === 0}
+                                            onClick={() => handleMoveUploaded(idx, -1)}
+                                            className="mac-tb-btn flex h-4 w-4 cursor-pointer items-center justify-center disabled:opacity-30"
+                                            title="上移顺序"
+                                          >
+                                            <ArrowUp size={10.5} />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            disabled={idx === uploadedFiles.length - 1}
+                                            onClick={() => handleMoveUploaded(idx, 1)}
+                                            className="mac-tb-btn flex h-4 w-4 cursor-pointer items-center justify-center disabled:opacity-30"
+                                            title="下移顺序"
+                                          >
+                                            <ArrowDown size={10.5} />
+                                          </button>
+                                        </>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          handleRemoveUploaded(uf.file_id)
+                                        }
+                                        className="mac-tb-btn flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
+                                        title="移除文件"
+                                      >
+                                        <X size={11} />
+                                      </button>
+                                    </div>
+                                  </li>
+                                );
+                              })}
                             </ul>
                             <div
                               className="text-[10.5px]"
                               style={{ color: "var(--mac-ink-3)" }}
                             >
-                              可继续拖入更多文件到此区域追加
+                              {uploadedFiles.length > 1
+                                ? "可上下调整处理/合并顺序，或继续拖入追加"
+                                : "点击文件名可预览，也可继续拖入更多文件"}
                             </div>
                           </>
                         )}
@@ -1477,6 +1750,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                               ? "password"
                               : "text"
                         }
+                        min={field.min}
+                        max={field.max}
+                        step={field.step}
                         value={String(val ?? "")}
                         onChange={(e) =>
                           onUpdateParam(node.id, field.key, e.target.value)

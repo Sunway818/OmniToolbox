@@ -294,11 +294,11 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
         if (inRange) {
           ctx.fillStyle = played
             ? isDark
-              ? "#3898FF"
-              : "#007AFF"
+              ? "#6DB39A"
+              : "#2D6652"
             : isDark
-              ? "rgba(10, 132, 255, 0.62)"
-              : "rgba(0, 122, 255, 0.55)";
+              ? "rgba(109, 179, 154, 0.52)"
+              : "rgba(45, 102, 82, 0.48)";
         } else {
           ctx.fillStyle = isDark
             ? "rgba(255, 255, 255, 0.16)"
@@ -483,9 +483,18 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
     file.meta.ext.replace(".", "").toUpperCase(),
     fmtBytes(file.meta.size_bytes),
     duration > 0 ? fmtDisplayTime(duration) : "",
-    file.meta.media?.sample_rate
-      ? `${(file.meta.media.sample_rate / 1000).toFixed(1)} kHz`
-      : "",
+    isVideo
+      ? [
+          file.meta.media?.width && file.meta.media?.height
+            ? `${file.meta.media.width}×${file.meta.media.height}`
+            : "",
+          file.meta.media?.fps ? `${Math.round(file.meta.media.fps)} fps` : "",
+        ]
+          .filter(Boolean)
+          .join(" · ")
+      : file.meta.media?.sample_rate
+        ? `${(file.meta.media.sample_rate / 1000).toFixed(1)} kHz`
+        : "",
   ].filter(Boolean);
 
   return createPortal(
@@ -576,7 +585,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
           {/* Synchronized Video Preview Frame (when upstream is video) */}
           {isVideo ? (
             <div
@@ -620,7 +629,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   setPlaying(false);
                   setAuditioning(false);
                 }}
-                className="max-h-[240px] w-full cursor-pointer object-contain"
+                className="max-h-[min(200px,28vh)] w-full cursor-pointer object-contain"
               />
               <span className="tabular-nums pointer-events-none absolute right-2.5 bottom-2 rounded-[5px] bg-black/70 px-2 py-0.5 text-[11px] font-medium text-white">
                 {fmtDisplayTime(currentTime)}

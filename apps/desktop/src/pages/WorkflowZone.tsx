@@ -27,7 +27,11 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  CopyPlus,
+  FileDown,
   FileText,
+  FileUp,
+  FolderKanban,
   Image as ImageIcon,
   LayoutGrid,
   Map as MapIcon,
@@ -48,12 +52,18 @@ import {
   Terminal,
   Trash2,
   Undo2,
+  Upload,
   Workflow,
   X,
 } from "lucide-react";
-import type { UploadedFile } from "../api/client";
+import { type UploadedFile, uploadFiles } from "../api/client";
 import { QuickLookModal } from "../components/preview/QuickLookModal";
+import { SegmentedControl, type SegmentOption } from "../components/ui/SegmentedControl";
 import { type StudioDomain, useAppStore } from "../stores/useAppStore";
+import {
+  extractFilesFromDataTransfer,
+  normalizeDroppedFile,
+} from "../utils/fileDropHelpers";
 import { AtelierNode } from "../workflow/AtelierNode";
 import {
   type ConsoleTab,
@@ -70,6 +80,7 @@ import {
   NodeActionsContext,
 } from "../workflow/NodeActionsContext";
 import {
+  BUILTIN_WORKFLOWS,
   CATEGORY_STYLES,
   createWorkflowNode,
   getEffectiveOutputType,
@@ -77,15 +88,22 @@ import {
   MEDIA_LABELS,
   NODE_DEF_MAP,
 } from "../workflow/nodeRegistry";
+import { QuickAppendMenu } from "../workflow/QuickAppendMenu";
+import {
+  STAGE_GROUP_COLOR_ORDER,
+  StageGroupsOverlay,
+} from "../workflow/StageGroupsOverlay";
 import type {
   ExecutionLogEntry,
   LayoutDirection,
   NodeDefinition,
   NodeExecutionRuntime,
+  PortMediaType,
   SavedWorkflow,
   WorkflowEdge,
   WorkflowNode,
   WorkflowOutputArtifact,
+  WorkflowStageGroup,
 } from "../workflow/types";
 import {
   computeNodeStatusMap,
@@ -95,7 +113,12 @@ import {
 } from "../workflow/validation";
 import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
 import { getAncestorNodeIds } from "../workflow/upstreamMedia";
-import { computeFitViewport } from "../workflow/viewportFit";
+import {
+  computeFitViewport,
+  shouldAutoCollapseInspector,
+  shouldAutoCollapseMinimapForCanvas,
+  shouldAutoCollapseMinimapForWindow,
+} from "../workflow/viewportFit";
 import {
   analyzeWorkflowGraph,
   getDescendantNodeIds,
@@ -110,9 +133,24 @@ import {
   runWorkflowPipeline,
 } from "../workflow/workflowRunner";
 import {
+  exportWorkflowToJson,
+  importWorkflowFromJson,
   loadAndMigrateWorkflows,
   saveWorkflowsToStorage,
 } from "../workflow/workflowStorage";
+
+function inferMediaTypeFromFiles(files: File[]): PortMediaType {
+  const first = files[0]?.name.toLowerCase() || "";
+  const ext = first.includes(".") ? `.${first.split(".").pop()}` : "";
+  if ([".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"].includes(ext)) return "video";
+  if ([".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"].includes(ext)) return "audio";
+  if (ext === ".pdf") return "pdf";
+  if ([".doc", ".docx", ".ppt", ".pptx", ".xls", ".xlsx"].includes(ext)) return "office";
+  if ([".png", ".jpg", ".jpeg", ".jfif", ".webp", ".bmp", ".gif", ".ico"].includes(ext)) {
+    return "image";
+  }
+  return "any";
+}
 
 const NODE_TYPES = {
   atelier: AtelierNode,
@@ -121,6 +159,7 @@ const NODE_TYPES = {
 interface HistorySnapshot {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
+  groups: WorkflowStageGroup[];
   layoutDirection: LayoutDirection;
 }
 
@@ -133,6 +172,7 @@ function cloneSnapshot(
   nodes: WorkflowNode[],
   edges: WorkflowEdge[],
   layoutDirection: LayoutDirection,
+  groups: WorkflowStageGroup[] = [],
 ): HistorySnapshot {
   return {
     nodes: nodes.map((n) => ({
@@ -144,6 +184,7 @@ function cloneSnapshot(
       },
     })),
     edges: edges.map((e) => ({ ...e, animated: false })),
+    groups: groups.map((g) => ({ ...g, nodeIds: [...g.nodeIds] })),
     layoutDirection,
   };
 }
@@ -234,6 +275,9 @@ const WorkflowCanvasInner: React.FC = () => {
     darkMode,
     toggleDarkMode,
     health,
+    healthStatusKind,
+    pendingAction,
+    consumePendingAction,
   } = useAppStore();
 
   const initialList = useMemo(() => loadSavedWorkflows(), []);
@@ -258,29 +302,53 @@ const WorkflowCanvasInner: React.FC = () => {
   );
   const [dirty, setDirty] = useState(Boolean(initialDraft?.dirty));
 
+  const initialDefaultSelectId = useMemo(
+    () =>
+      initialWf.nodes.find((n) => n.data.kind === "file_input")?.id ||
+      initialWf.nodes[0]?.id ||
+      null,
+    [initialWf],
+  );
+
   const [nodes, setNodes, onNodesChange] = useNodesState<WorkflowNode>(
     initialDraft && Array.isArray(initialDraft.nodes) && initialDraft.nodes.length > 0
       ? (initialDraft.nodes as WorkflowNode[])
-      : initialWf.nodes.map((n, idx) => (idx === 2 ? { ...n, selected: true } : n)),
+      : initialWf.nodes.map((n) =>
+          n.id === initialDefaultSelectId ? { ...n, selected: true } : n,
+        ),
   );
   const [edges, setEdges, onEdgesChange] = useEdgesState<WorkflowEdge>(
     initialDraft && Array.isArray(initialDraft.edges)
       ? (initialDraft.edges as WorkflowEdge[]).map((e) => makeNeutralEdge(e))
       : initialWf.edges.map((e) => makeNeutralEdge(e)),
   );
+  const [groups, setGroups] = useState<WorkflowStageGroup[]>(
+    initialDraft && Array.isArray(initialDraft.groups)
+      ? (initialDraft.groups as WorkflowStageGroup[])
+      : initialWf.groups || [],
+  );
 
   const [leftOpen, setLeftOpen] = useState(
     () => typeof window === "undefined" || window.innerWidth >= 960,
   );
   const [rightOpen, setRightOpen] = useState(
-    () => typeof window === "undefined" || window.innerWidth >= 1120,
+    () =>
+      typeof window === "undefined" ||
+      !shouldAutoCollapseInspector(window.innerWidth),
   );
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("logs");
   const [wfDropdownOpen, setWfDropdownOpen] = useState(false);
+  const [quickAppendTarget, setQuickAppendTarget] = useState<{
+    sourceNodeId: string;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [canvasFileDragActive, setCanvasFileDragActive] = useState(false);
+  const jsonImportInputRef = useRef<HTMLInputElement>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
-    initialDraft ? initialDraft.selectedNodeId : initialWf.nodes[2]?.id || null,
+    initialDraft ? initialDraft.selectedNodeId : initialDefaultSelectId,
   );
   const [zoomPct, setZoomPct] = useState(100);
   const [banner, setBanner] = useState<StatusBanner | null>(null);
@@ -297,8 +365,14 @@ const WorkflowCanvasInner: React.FC = () => {
   } | null>(null);
   const [connectingFrom, setConnectingFrom] =
     useState<ConnectingSourceInfo | null>(null);
-  const [minimapOpen, setMinimapOpen] = useState(true);
+  const [minimapOpen, setMinimapOpen] = useState(
+    () =>
+      typeof window === "undefined" ||
+      !shouldAutoCollapseMinimapForWindow(window.innerWidth, window.innerHeight),
+  );
   const [minimapPeek, setMinimapPeek] = useState(false);
+  const minimapOpenRef = useRef(minimapOpen);
+  minimapOpenRef.current = minimapOpen;
 
   // Real execution runtime states (never fabricated)
   const [runtimeMap, setRuntimeMap] = useState<
@@ -327,6 +401,7 @@ const WorkflowCanvasInner: React.FC = () => {
 
   const nodesRef = useRef(nodes);
   const edgesRef = useRef(edges);
+  const groupsRef = useRef(groups);
   const dirRef = useRef(layoutDirection);
   const runtimeRef = useRef(runtimeMap);
   const savedListRef = useRef(savedList);
@@ -336,9 +411,14 @@ const WorkflowCanvasInner: React.FC = () => {
   const selectedNodeIdRef = useRef(selectedNodeId);
   const pastRef = useRef(past);
   const futureRef = useRef(future);
+  const lastTextHistoryRef = useRef<{ key: string; ts: number }>({
+    key: "",
+    ts: 0,
+  });
 
   nodesRef.current = nodes;
   edgesRef.current = edges;
+  groupsRef.current = groups;
   dirRef.current = layoutDirection;
   runtimeRef.current = runtimeMap;
   savedListRef.current = savedList;
@@ -365,14 +445,23 @@ const WorkflowCanvasInner: React.FC = () => {
         selectedNodeId: selectedNodeIdRef.current,
         nodes: nodesRef.current,
         edges: edgesRef.current.map((e) => ({ ...e, animated: false })),
+        groups: groupsRef.current,
       });
     };
   }, []);
 
-  // Live pre-execution validation (non-destructive) & unified 8-state status model
+  // Auto-dismiss quiet info/success banners so they never linger over the canvas
+  useEffect(() => {
+    if (!banner) return;
+    if (banner.tone === "error" || banner.tone === "warning") return;
+    const timer = window.setTimeout(() => setBanner(null), 4500);
+    return () => window.clearTimeout(timer);
+  }, [banner]);
+
+  // Live pre-execution validation (non-destructive, includes real upstream duration check) & unified 8-state status model
   const validationIssues = useMemo(
-    () => validateWorkflow(nodes, edges),
-    [nodes, edges],
+    () => validateWorkflow(nodes, edges, { runtimeMap }),
+    [nodes, edges, runtimeMap],
   );
   const validationByNode = useMemo(
     () => (showValidationOnNodes ? groupIssuesByNode(validationIssues) : {}),
@@ -388,20 +477,78 @@ const WorkflowCanvasInner: React.FC = () => {
     [nodes],
   );
 
-  // P0: Deterministic Bounding-Box Auto-Fit inside actual central canvas bounds
+  // P0: Deterministic Bounding-Box Auto-Fit inside actual central canvas bounds (obstacle-aware)
   const fitGraphToCanvas = useCallback(
-    (duration = 200, overrideNodes?: WorkflowNode[]) => {
+    (
+      duration = 200,
+      overrideNodes?: WorkflowNode[],
+      opts?: { minZoom?: number },
+    ) => {
       const targetNodes = overrideNodes ?? nodesRef.current;
       const el = canvasWrapRef.current;
       if (!el || targetNodes.length === 0) return;
       const rect = el.getBoundingClientRect();
       if (rect.width < 60 || rect.height < 60) return;
-      const vp = computeFitViewport(targetNodes, rect.width, rect.height);
+      const vp = computeFitViewport(targetNodes, rect.width, rect.height, {
+        minZoom: opts?.minZoom,
+        bottomLeftObstacle: { width: 196, height: 52 },
+        bottomRightObstacle: minimapOpenRef.current
+          ? { width: 178, height: 142 }
+          : { width: 100, height: 48 },
+      });
       rf.setViewport(vp, { duration });
       setZoomPct(Math.round(vp.zoom * 100));
     },
     [rf],
   );
+
+  // Responsive auto-collapse when shrinking window dynamically (e.g. 1240×820 -> 960×640 -> 640×800)
+  useEffect(() => {
+    let wasCompactPalette = window.innerWidth < 960;
+    let wasCompactInspector = shouldAutoCollapseInspector(window.innerWidth);
+    let wasCompactMinimapWin = shouldAutoCollapseMinimapForWindow(
+      window.innerWidth,
+      window.innerHeight,
+    );
+    const onResize = () => {
+      const compactPalette = window.innerWidth < 960;
+      if (compactPalette && !wasCompactPalette) {
+        setLeftOpen(false);
+      }
+      wasCompactPalette = compactPalette;
+
+      const compactInspector = shouldAutoCollapseInspector(window.innerWidth);
+      if (compactInspector && !wasCompactInspector) {
+        setRightOpen(false);
+      }
+      wasCompactInspector = compactInspector;
+
+      const compactMinimapWin = shouldAutoCollapseMinimapForWindow(
+        window.innerWidth,
+        window.innerHeight,
+      );
+      if (compactMinimapWin && !wasCompactMinimapWin) {
+        setMinimapOpen(false);
+        setMinimapPeek(false);
+      }
+      wasCompactMinimapWin = compactMinimapWin;
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  // Mutual exclusion ONLY on compact viewports (< 1120px) so wide screens enjoy dual-panel coexistence
+  useEffect(() => {
+    if (leftOpen && rightOpen && window.innerWidth < 1120) {
+      setRightOpen(false);
+    }
+  }, [leftOpen]);
+
+  useEffect(() => {
+    if (rightOpen && leftOpen && window.innerWidth < 1120) {
+      setLeftOpen(false);
+    }
+  }, [rightOpen]);
 
   // Auto-fit on initial mount & workflow switch (after nodes measure)
   useEffect(() => {
@@ -413,23 +560,38 @@ const WorkflowCanvasInner: React.FC = () => {
     };
   }, [activeWorkflowId, fitGraphToCanvas]);
 
-  // Auto-fit when panels or bottom console open/close (after 200ms slide transition)
+  // Refit gently when side panels toggle (never crush zoom into unreadable tiny text when console opens)
   const panelMountedRef = useRef(false);
   useEffect(() => {
     if (!panelMountedRef.current) {
       panelMountedRef.current = true;
       return;
     }
-    const t = window.setTimeout(() => fitGraphToCanvas(220), 230);
+    const t = window.setTimeout(
+      () => fitGraphToCanvas(220, undefined, { minZoom: consoleOpen ? 0.65 : 0.45 }),
+      230,
+    );
     return () => window.clearTimeout(t);
   }, [leftOpen, rightOpen, consoleOpen, fitGraphToCanvas]);
 
-  // Auto-fit on browser window / canvas container resize (debounced, ignores < 8px noise)
+  // Refit promptly if user toggles minimap expanded/collapsed so nodes stay clear of minimap
+  const minimapMountedRef = useRef(false);
+  useEffect(() => {
+    if (!minimapMountedRef.current) {
+      minimapMountedRef.current = true;
+      return;
+    }
+    const t = window.setTimeout(() => fitGraphToCanvas(180), 40);
+    return () => window.clearTimeout(t);
+  }, [minimapOpen, fitGraphToCanvas]);
+
+  // Auto-fit & compact-canvas minimap collapse on canvas container resize (debounced, ignores < 8px noise)
   useEffect(() => {
     const el = canvasWrapRef.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     let lastW = Math.round(el.getBoundingClientRect().width);
     let lastH = Math.round(el.getBoundingClientRect().height);
+    let wasCompactCanvas = shouldAutoCollapseMinimapForCanvas(lastW, lastH);
     let timer: number | null = null;
 
     const ro = new ResizeObserver((entries) => {
@@ -437,6 +599,13 @@ const WorkflowCanvasInner: React.FC = () => {
       if (!entry) return;
       const w = Math.round(entry.contentRect.width);
       const h = Math.round(entry.contentRect.height);
+      const compactCanvas = shouldAutoCollapseMinimapForCanvas(w, h);
+      if (compactCanvas && !wasCompactCanvas) {
+        setMinimapOpen(false);
+        setMinimapPeek(false);
+      }
+      wasCompactCanvas = compactCanvas;
+
       if (Math.abs(w - lastW) < 8 && Math.abs(h - lastH) < 8) return;
       lastW = w;
       lastH = h;
@@ -499,7 +668,12 @@ const WorkflowCanvasInner: React.FC = () => {
   );
 
   const pushHistory = useCallback(() => {
-    const snap = cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current);
+    const snap = cloneSnapshot(
+      nodesRef.current,
+      edgesRef.current,
+      dirRef.current,
+      groupsRef.current,
+    );
     const nextPast = [...pastRef.current.slice(-39), snap];
     pastRef.current = nextPast;
     futureRef.current = [];
@@ -508,6 +682,21 @@ const WorkflowCanvasInner: React.FC = () => {
     setDirty(true);
   }, []);
 
+  /** Debounced undo checkpoint for continuous typing (coalesces rapid keystrokes into 1 undo step). */
+  const pushTextHistoryDebounced = useCallback(
+    (burstKey: string) => {
+      const now = Date.now();
+      const prev = lastTextHistoryRef.current;
+      if (prev.key !== burstKey || now - prev.ts > 700) {
+        pushHistory();
+      } else {
+        setDirty(true);
+      }
+      lastTextHistoryRef.current = { key: burstKey, ts: now };
+    },
+    [pushHistory],
+  );
+
   const handleUndo = useCallback(() => {
     const curPast = pastRef.current;
     if (curPast.length === 0) return;
@@ -515,16 +704,23 @@ const WorkflowCanvasInner: React.FC = () => {
     const nextPast = curPast.slice(0, -1);
     const nextFuture = [
       ...futureRef.current.slice(-39),
-      cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
+      cloneSnapshot(
+        nodesRef.current,
+        edgesRef.current,
+        dirRef.current,
+        groupsRef.current,
+      ),
     ];
     pastRef.current = nextPast;
     futureRef.current = nextFuture;
+    lastTextHistoryRef.current = { key: "", ts: 0 };
 
     setPast(nextPast);
     setFuture(nextFuture);
     setLayoutDirection(last.layoutDirection);
     setNodes(last.nodes);
     setEdges(last.edges.map((e) => makeNeutralEdge(e)));
+    setGroups(last.groups || []);
     // Graph/parameter rollback invalidates prior execution outputs to prevent stale artifact reuse
     setRuntimeMap({});
     setArtifacts([]);
@@ -542,16 +738,23 @@ const WorkflowCanvasInner: React.FC = () => {
     const nextFuture = curFuture.slice(0, -1);
     const nextPast = [
       ...pastRef.current.slice(-39),
-      cloneSnapshot(nodesRef.current, edgesRef.current, dirRef.current),
+      cloneSnapshot(
+        nodesRef.current,
+        edgesRef.current,
+        dirRef.current,
+        groupsRef.current,
+      ),
     ];
     pastRef.current = nextPast;
     futureRef.current = nextFuture;
+    lastTextHistoryRef.current = { key: "", ts: 0 };
 
     setFuture(nextFuture);
     setPast(nextPast);
     setLayoutDirection(next.layoutDirection);
     setNodes(next.nodes);
     setEdges(next.edges.map((e) => makeNeutralEdge(e)));
+    setGroups(next.groups || []);
     setRuntimeMap({});
     setArtifacts([]);
     if (!activeRunRef.current) {
@@ -646,9 +849,96 @@ const WorkflowCanvasInner: React.FC = () => {
       setEdges((curr) =>
         curr.filter((e) => e.source !== nodeId && e.target !== nodeId),
       );
+      setGroups((curr) =>
+        curr
+          .map((g) => ({
+            ...g,
+            nodeIds: g.nodeIds.filter((id) => id !== nodeId),
+          }))
+          .filter((g) => g.nodeIds.length > 0),
+      );
       if (selectedNodeId === nodeId) setSelectedNodeId(null);
     },
     [invalidateNodesAndDescendants, pushHistory, selectedNodeId, setEdges, setNodes],
+  );
+
+  // Visual Stage Group Actions (non-invasive, compatible with auto-layout & DAG runner)
+  const handleCreateGroupFromSelection = useCallback(() => {
+    const selectedIds = nodesRef.current
+      .filter((n) => n.selected)
+      .map((n) => n.id);
+    if (selectedIds.length < 2) {
+      showBanner("info", "请先按住 Shift 框选至少 2 个节点再编为阶段分组");
+      return;
+    }
+    pushHistory();
+    const selSet = new Set(selectedIds);
+    const nextColor =
+      STAGE_GROUP_COLOR_ORDER[
+        groupsRef.current.length % STAGE_GROUP_COLOR_ORDER.length
+      ];
+    const newGroup: WorkflowStageGroup = {
+      id: `grp_${Date.now().toString(36)}`,
+      title: `阶段 ${groupsRef.current.length + 1}`,
+      color: nextColor,
+      nodeIds: selectedIds,
+    };
+    setGroups((curr) => [
+      ...curr
+        .map((g) => ({
+          ...g,
+          nodeIds: g.nodeIds.filter((id) => !selSet.has(id)),
+        }))
+        .filter((g) => g.nodeIds.length > 0),
+      newGroup,
+    ]);
+    showBanner("success", `已将 ${selectedIds.length} 个节点编入「${newGroup.title}」（双击分组名可重命名）`);
+  }, [pushHistory, showBanner]);
+
+  const handleSelectGroupNodes = useCallback(
+    (nodeIds: string[]) => {
+      const idSet = new Set(nodeIds);
+      setNodes((curr) =>
+        curr.map((n) => ({ ...n, selected: idSet.has(n.id) })),
+      );
+      setSelectedNodeId(nodeIds[0] || null);
+    },
+    [setNodes],
+  );
+
+  const handleRenameGroup = useCallback(
+    (groupId: string, title: string) => {
+      pushHistory();
+      setGroups((curr) =>
+        curr.map((g) => (g.id === groupId ? { ...g, title } : g)),
+      );
+    },
+    [pushHistory],
+  );
+
+  const handleCycleGroupColor = useCallback(
+    (groupId: string) => {
+      pushHistory();
+      setGroups((curr) =>
+        curr.map((g) => {
+          if (g.id !== groupId) return g;
+          const idx = STAGE_GROUP_COLOR_ORDER.indexOf(g.color);
+          const next =
+            STAGE_GROUP_COLOR_ORDER[(idx + 1) % STAGE_GROUP_COLOR_ORDER.length];
+          return { ...g, color: next };
+        }),
+      );
+    },
+    [pushHistory],
+  );
+
+  const handleRemoveGroup = useCallback(
+    (groupId: string) => {
+      pushHistory();
+      setGroups((curr) => curr.filter((g) => g.id !== groupId));
+      showBanner("info", "已解散阶段分组（所有节点保持不变）");
+    },
+    [pushHistory, showBanner],
   );
 
   // Global Keyboard Shortcuts
@@ -718,6 +1008,14 @@ const WorkflowCanvasInner: React.FC = () => {
               !delIds.has(ed.source) &&
               !delIds.has(ed.target),
           ),
+        );
+        setGroups((curr) =>
+          curr
+            .map((g) => ({
+              ...g,
+              nodeIds: g.nodeIds.filter((id) => !delIds.has(id)),
+            }))
+            .filter((g) => g.nodeIds.length > 0),
         );
         if (selectedNodeId && delIds.has(selectedNodeId)) {
           setSelectedNodeId(null);
@@ -853,7 +1151,54 @@ const WorkflowCanvasInner: React.FC = () => {
     setConnectingFrom(null);
   }, []);
 
-  // Drag Tool from Sidebar onto Canvas (with live drop-zone & placement outline)
+  // Direct OS file upload to a specific file_input node (dragged onto card or canvas)
+  const handleDropFilesToNode = useCallback(
+    async (nodeId: string, rawFiles: File[]) => {
+      if (rawFiles.length === 0) return;
+      const target = nodesRef.current.find((n) => n.id === nodeId);
+      if (!target || target.data.kind !== "file_input") return;
+      const normalized = rawFiles.map((f, idx) => normalizeDroppedFile(f, idx));
+      showBanner("info", `正在向「${target.data.label}」导入 ${normalized.length} 个文件...`);
+      try {
+        const uploaded = await uploadFiles(normalized);
+        pushHistory();
+        invalidateNodesAndDescendants([nodeId]);
+        setNodes((curr) =>
+          curr.map((n) => {
+            if (n.id !== nodeId) return { ...n, selected: false };
+            const existing = getUploadedFilesFromNode(n);
+            const merged = [...existing, ...uploaded];
+            return {
+              ...n,
+              selected: true,
+              data: {
+                ...n.data,
+                params: {
+                  ...(n.data.params || {}),
+                  uploadedFiles: merged,
+                  sampleFiles: merged.map((f) => f.name).join(", "),
+                },
+              },
+            };
+          }),
+        );
+        setSelectedNodeId(nodeId);
+        setRightOpen(true);
+        showBanner(
+          "success",
+          `已向「${target.data.label}」导入 ${uploaded.length} 个文件`,
+        );
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "拖入文件上传失败",
+        );
+      }
+    },
+    [invalidateNodesAndDescendants, pushHistory, setNodes, showBanner],
+  );
+
+  // Drag Tool from Sidebar OR OS Files directly onto Canvas
   const onDragOver = useCallback((e: React.DragEvent) => {
     if (e.dataTransfer.types.includes("application/omni-workflow-node")) {
       e.preventDefault();
@@ -865,6 +1210,12 @@ const WorkflowCanvasInner: React.FC = () => {
           y: e.clientY - rect.top,
         });
       }
+      return;
+    }
+    if (e.dataTransfer.types.includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setCanvasFileDragActive(true);
     }
   }, []);
 
@@ -878,6 +1229,7 @@ const WorkflowCanvasInner: React.FC = () => {
       e.clientY >= rect.bottom
     ) {
       setDragCursorPos(null);
+      setCanvasFileDragActive(false);
     }
   }, []);
 
@@ -886,22 +1238,124 @@ const WorkflowCanvasInner: React.FC = () => {
       const kind = e.dataTransfer.getData("application/omni-workflow-node");
       setDragCursorPos(null);
       setDraggingTool(null);
-      if (!kind || !NODE_DEF_MAP[kind]) return;
-      e.preventDefault();
-      const position = rf.screenToFlowPosition({
-        x: e.clientX - 106,
-        y: e.clientY - 48,
-      });
+      setCanvasFileDragActive(false);
+      if (kind && NODE_DEF_MAP[kind]) {
+        e.preventDefault();
+        const position = rf.screenToFlowPosition({
+          x: e.clientX - 106,
+          y: e.clientY - 48,
+        });
+        pushHistory();
+        const newNode = createWorkflowNode(kind, position);
+        setNodes((curr) => [
+          ...curr.map((n) => ({ ...n, selected: false })),
+          { ...newNode, selected: true },
+        ]);
+        setSelectedNodeId(newNode.id);
+        setRightOpen(true);
+        return;
+      }
+
+      if (e.dataTransfer.types.includes("Files")) {
+        e.preventDefault();
+        const dropped = extractFilesFromDataTransfer(e.dataTransfer);
+        if (dropped.length === 0) return;
+        const inferredType = inferMediaTypeFromFiles(dropped);
+        // Smart match: populate an existing empty file_input matching this media type, else spawn a new one
+        const matchingEmptyInput = nodesRef.current.find((n) => {
+          if (n.data.kind !== "file_input" || n.data.disabled) return false;
+          if (getUploadedFilesFromNode(n).length > 0) return false;
+          const nodeType = String(n.data.params?.mediaType || "any") as PortMediaType;
+          return nodeType === "any" || inferredType === "any" || nodeType === inferredType;
+        });
+        if (matchingEmptyInput) {
+          void handleDropFilesToNode(matchingEmptyInput.id, dropped);
+          return;
+        }
+        const position = rf.screenToFlowPosition({
+          x: e.clientX - 106,
+          y: e.clientY - 48,
+        });
+        const normalized = dropped.map((f, idx) => normalizeDroppedFile(f, idx));
+        showBanner("info", `正在创建输入节点并导入 ${normalized.length} 个文件...`);
+        void uploadFiles(normalized)
+          .then((uploaded) => {
+            pushHistory();
+            const created = createWorkflowNode("file_input", position, {
+              label: `${MEDIA_LABELS[inferredType]}导入`,
+              params: {
+                mediaType: inferredType,
+                uploadedFiles: uploaded,
+                sampleFiles: uploaded.map((f) => f.name).join(", "),
+              },
+            });
+            setNodes((curr) => [
+              ...curr.map((n) => ({ ...n, selected: false })),
+              { ...created, selected: true },
+            ]);
+            setSelectedNodeId(created.id);
+            setRightOpen(true);
+            showBanner(
+              "success",
+              `已新建「${created.data.label}」并导入 ${uploaded.length} 个文件`,
+            );
+          })
+          .catch((err) => {
+            showBanner(
+              "error",
+              err instanceof Error ? err.message : "拖入文件上传失败",
+            );
+          });
+      }
+    },
+    [handleDropFilesToNode, pushHistory, rf, setNodes, showBanner],
+  );
+
+  // Quick-Append Compatible Downstream Node from a Node's `+` Button
+  const handleQuickAppendSelect = useCallback(
+    (kind: string) => {
+      if (!quickAppendTarget || !NODE_DEF_MAP[kind]) return;
+      const src = nodesRef.current.find(
+        (n) => n.id === quickAppendTarget.sourceNodeId,
+      );
+      setQuickAppendTarget(null);
+      if (!src) return;
+      const isVertical = dirRef.current === "TB";
+      const existingOutCount = edgesRef.current.filter(
+        (e) => e.source === src.id,
+      ).length;
+      const position = isVertical
+        ? {
+            x: src.position.x + existingOutCount * 244,
+            y: src.position.y + 152,
+          }
+        : {
+            x: src.position.x + 260,
+            y: src.position.y + existingOutCount * 144,
+          };
       pushHistory();
       const newNode = createWorkflowNode(kind, position);
+      const newEdge = makeNeutralEdge({
+        id: `e_${src.id}_${newNode.id}_${Date.now().toString(36)}`,
+        source: src.id,
+        target: newNode.id,
+      });
       setNodes((curr) => [
         ...curr.map((n) => ({ ...n, selected: false })),
         { ...newNode, selected: true },
       ]);
+      setEdges((curr) => [...curr, newEdge]);
       setSelectedNodeId(newNode.id);
       setRightOpen(true);
+      window.setTimeout(() => {
+        rf.setCenter(newNode.position.x + 106, newNode.position.y + 54, {
+          zoom: Math.max(0.75, Math.min(1.05, rf.getZoom())),
+          duration: 220,
+        });
+      }, 40);
+      showBanner("info", `已接入「${newNode.data.label}」`);
     },
-    [pushHistory, rf, setNodes],
+    [pushHistory, quickAppendTarget, rf, setEdges, setNodes, showBanner],
   );
 
   const handleQuickAdd = useCallback(
@@ -927,22 +1381,26 @@ const WorkflowCanvasInner: React.FC = () => {
     [pushHistory, rf, setNodes],
   );
 
-  // Inspector Updaters
+  // Inspector Updaters (text edits use debounced undo checkpoints so typing is cleanly undoable)
   const handleUpdateLabel = useCallback(
     (nodeId: string, label: string) => {
-      setDirty(true);
+      pushTextHistoryDebounced(`label:${nodeId}`);
       setNodes((curr) =>
         curr.map((n) =>
           n.id === nodeId ? { ...n, data: { ...n.data, label } } : n,
         ),
       );
     },
-    [setNodes],
+    [pushTextHistoryDebounced, setNodes],
   );
 
   const handleUpdateParam = useCallback(
     (nodeId: string, key: string, value: unknown) => {
-      pushHistory();
+      if (typeof value === "string") {
+        pushTextHistoryDebounced(`param:${nodeId}:${key}`);
+      } else {
+        pushHistory();
+      }
       invalidateNodesAndDescendants([nodeId]);
       setNodes((curr) =>
         curr.map((n) =>
@@ -958,7 +1416,7 @@ const WorkflowCanvasInner: React.FC = () => {
         ),
       );
     },
-    [invalidateNodesAndDescendants, pushHistory, setNodes],
+    [invalidateNodesAndDescendants, pushHistory, pushTextHistoryDebounced, setNodes],
   );
 
   const handleUpdateParamsBatch = useCallback(
@@ -984,14 +1442,14 @@ const WorkflowCanvasInner: React.FC = () => {
 
   const handleUpdateNotes = useCallback(
     (nodeId: string, notes: string) => {
-      setDirty(true);
+      pushTextHistoryDebounced(`notes:${nodeId}`);
       setNodes((curr) =>
         curr.map((n) =>
           n.id === nodeId ? { ...n, data: { ...n.data, notes } } : n,
         ),
       );
     },
-    [setNodes],
+    [pushTextHistoryDebounced, setNodes],
   );
 
   const handleReorderIncomingEdge = useCallback(
@@ -1013,13 +1471,14 @@ const WorkflowCanvasInner: React.FC = () => {
     [invalidateNodesAndDescendants, pushHistory, setEdges],
   );
 
-  // Save / Switch / Create / Delete Saved Workflows (strips secrets on persist, keeps live session intact)
+  // Save / Switch / Create / Duplicate / JSON Import & Export Saved Workflows
   const handleSaveWorkflow = useCallback(() => {
     const cleanName = workflowName.trim() || "未命名工作流";
     const snapshot = cloneSnapshot(
       nodesRef.current,
       edgesRef.current,
       dirRef.current,
+      groupsRef.current,
     );
     const updated: SavedWorkflow = {
       id: activeWorkflowId,
@@ -1029,6 +1488,7 @@ const WorkflowCanvasInner: React.FC = () => {
       updatedAt: Date.now(),
       nodes: snapshot.nodes,
       edges: snapshot.edges,
+      ...(snapshot.groups.length > 0 ? { groups: snapshot.groups } : {}),
     };
     const prev = savedListRef.current;
     const exists = prev.some((w) => w.id === activeWorkflowId);
@@ -1059,15 +1519,23 @@ const WorkflowCanvasInner: React.FC = () => {
       setWorkflowDesc(wf.description || "");
       const dir = wf.layoutDirection || "TB";
       setLayoutDirection(dir);
-      setNodes(wf.nodes);
+      const firstInputId =
+        wf.nodes.find((n) => n.data.kind === "file_input")?.id ||
+        wf.nodes[0]?.id ||
+        null;
+      setNodes(
+        wf.nodes.map((n) => ({ ...n, selected: n.id === firstInputId })),
+      );
       setEdges(wf.edges.map((e) => makeNeutralEdge(e)));
+      setGroups(wf.groups || []);
       pastRef.current = [];
       futureRef.current = [];
       setPast([]);
       setFuture([]);
       setDirty(false);
-      setSelectedNodeId(null);
+      setSelectedNodeId(firstInputId);
       setWfDropdownOpen(false);
+      setQuickAppendTarget(null);
       setBanner(null);
       setShowValidationOnNodes(false);
       setRuntimeMap({});
@@ -1079,6 +1547,145 @@ const WorkflowCanvasInner: React.FC = () => {
     },
     [fitGraphToCanvas, setEdges, setNodes],
   );
+
+  const handleDuplicateWorkflow = useCallback(() => {
+    const cleanBase = workflowNameRef.current.trim() || "未命名工作流";
+    const snapshot = cloneSnapshot(
+      nodesRef.current,
+      edgesRef.current,
+      dirRef.current,
+      groupsRef.current,
+    );
+    const copy: SavedWorkflow = {
+      id: `wf_copy_${Date.now().toString(36)}`,
+      name: `${cleanBase} 副本`,
+      description: workflowDesc.trim(),
+      layoutDirection: snapshot.layoutDirection,
+      updatedAt: Date.now(),
+      nodes: snapshot.nodes,
+      edges: snapshot.edges,
+      ...(snapshot.groups.length > 0 ? { groups: snapshot.groups } : {}),
+    };
+    const sanitized = saveWorkflowsToStorage(localStorage, [
+      copy,
+      ...savedListRef.current,
+    ]);
+    setSavedList(sanitized);
+    handleSwitchWorkflow(copy);
+    showBanner("success", `已另存为独立副本「${copy.name}」`);
+  }, [handleSwitchWorkflow, showBanner, workflowDesc]);
+
+  const handleUseBuiltinTemplate = useCallback(
+    (tpl: SavedWorkflow) => {
+      const existing = savedListRef.current.find((w) => w.id === tpl.id);
+      if (existing) {
+        handleSwitchWorkflow(existing);
+        return;
+      }
+      const fresh: SavedWorkflow = {
+        ...tpl,
+        id: `wf_tpl_${Date.now().toString(36)}`,
+        builtIn: false,
+        updatedAt: Date.now(),
+        nodes: tpl.nodes.map((n) => ({
+          ...n,
+          position: { ...n.position },
+          data: { ...n.data, params: { ...(n.data.params || {}) } },
+        })),
+        edges: tpl.edges.map((e) => ({ ...e })),
+        ...(tpl.groups ? { groups: tpl.groups.map((g) => ({ ...g, nodeIds: [...g.nodeIds] })) } : {}),
+      };
+      const sanitized = saveWorkflowsToStorage(localStorage, [
+        fresh,
+        ...savedListRef.current,
+      ]);
+      setSavedList(sanitized);
+      handleSwitchWorkflow(fresh);
+      showBanner("info", `已从模板创建「${fresh.name}」`);
+    },
+    [handleSwitchWorkflow, showBanner],
+  );
+
+  const handleExportWorkflow = useCallback(() => {
+    const cleanName = workflowNameRef.current.trim() || "omni-workflow";
+    const snapshot = cloneSnapshot(
+      nodesRef.current,
+      edgesRef.current,
+      dirRef.current,
+      groupsRef.current,
+    );
+    const currentWf: SavedWorkflow = {
+      id: activeWorkflowIdRef.current,
+      name: cleanName,
+      description: workflowDesc.trim(),
+      layoutDirection: snapshot.layoutDirection,
+      updatedAt: Date.now(),
+      nodes: snapshot.nodes,
+      edges: snapshot.edges,
+      ...(snapshot.groups.length > 0 ? { groups: snapshot.groups } : {}),
+    };
+    const json = exportWorkflowToJson(currentWf);
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const safeFileName =
+      cleanName.replace(/[<>:"/\\|?*]+/g, "_").slice(0, 64) || "omni-workflow";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${safeFileName}.omni-workflow.json`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setWfDropdownOpen(false);
+    showBanner("success", `已导出「${cleanName}」JSON 模板（已自动剥离密码与本机文件路径）`);
+  }, [showBanner, workflowDesc]);
+
+  const handleImportWorkflowFile = useCallback(
+    async (file: File | null) => {
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const result = importWorkflowFromJson(
+          text,
+          savedListRef.current.map((w) => w.id),
+        );
+        if (!result.ok) {
+          showBanner("error", `导入失败：${result.error}`);
+          return;
+        }
+        const sanitized = saveWorkflowsToStorage(localStorage, [
+          result.workflow,
+          ...savedListRef.current,
+        ]);
+        setSavedList(sanitized);
+        handleSwitchWorkflow(result.workflow);
+        showBanner(
+          "success",
+          result.skippedNodes > 0
+            ? `已导入「${result.workflow.name}」（忽略了 ${result.skippedNodes} 个不兼容节点）`
+            : `已成功导入工作流「${result.workflow.name}」`,
+        );
+      } catch (err) {
+        showBanner(
+          "error",
+          err instanceof Error ? err.message : "读取工作流 JSON 文件失败",
+        );
+      }
+    },
+    [handleSwitchWorkflow, showBanner],
+  );
+
+  // Allow Spotlight (Ctrl+K) to jump directly into a specific saved workflow ("wf:<id>")
+  useEffect(() => {
+    if (!pendingAction || !pendingAction.startsWith("wf:")) return;
+    const consumed = consumePendingAction();
+    if (!consumed || !consumed.startsWith("wf:")) return;
+    const targetId = consumed.slice(3);
+    const found = savedListRef.current.find((w) => w.id === targetId);
+    if (found && found.id !== activeWorkflowIdRef.current) {
+      handleSwitchWorkflow(found);
+    }
+  }, [pendingAction, consumePendingAction, handleSwitchWorkflow]);
 
   const handleCreateBlank = useCallback(() => {
     const newId = `wf_${Date.now().toString(36)}`;
@@ -1216,7 +1823,9 @@ const WorkflowCanvasInner: React.FC = () => {
       }
 
       setShowValidationOnNodes(true);
-      const runOptions = startFromNodeId ? { startFromNodeId } : undefined;
+      const runOptions = startFromNodeId
+        ? { startFromNodeId, runtimeMap: runtimeRef.current }
+        : { runtimeMap: runtimeRef.current };
       const issues = validateWorkflow(nodesRef.current, edgesRef.current, runOptions);
       const errors = issues.filter((i) => i.severity === "error");
 
@@ -1358,7 +1967,7 @@ const WorkflowCanvasInner: React.FC = () => {
             "success",
             `工作流执行完成：成功 ${result.completed} 个节点，总耗时 ${result.totalElapsedSec}s`,
           );
-          // Honor file_output autoPreview setting cleanly
+          // Honor file_output autoPreview setting cleanly (with explicit note for encrypted PDFs)
           const autoArt = result.autoPreviewArtifact;
           if (autoArt) {
             const ext = autoArt.file.meta.ext.toLowerCase();
@@ -1366,9 +1975,14 @@ const WorkflowCanvasInner: React.FC = () => {
               ext === ".pdf" &&
               Boolean(autoArt.file.meta.encrypted || autoArt.file.meta.needs_password);
             const isAudio = [".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"].includes(ext);
-            if (isAudio) {
+            if (isEncrypted) {
+              showBanner(
+                "info",
+                `工作流已完成（${result.totalElapsedSec}s）· 加密 PDF 不支持直接预览，请在底部输出列表下载后输入密码查看`,
+              );
+            } else if (isAudio) {
               focusNode(autoArt.nodeId);
-            } else if (!isEncrypted) {
+            } else {
               setQuickLookFile(autoArt.file);
             }
           }
@@ -1671,6 +2285,7 @@ const WorkflowCanvasInner: React.FC = () => {
 
       const subIssues = validateWorkflow(nodesRef.current, edgesRef.current, {
         onlyNodeIds: ancestors,
+        runtimeMap: runtimeRef.current,
       });
       const subErrors = subIssues.filter((i) => i.severity === "error");
       if (subErrors.length > 0) {
@@ -1843,10 +2458,21 @@ const WorkflowCanvasInner: React.FC = () => {
       onDuplicate: (id: string) => handleDuplicate(id),
       onToggleDisable: handleToggleDisable,
       onDelete: handleDeleteNode,
+      onOpenQuickAppend: (
+        sourceNodeId: string,
+        anchor: { x: number; y: number },
+      ) => {
+        setWfDropdownOpen(false);
+        setQuickAppendTarget({ sourceNodeId, x: anchor.x, y: anchor.y });
+      },
+      onDropFilesToNode: (nodeId: string, droppedFiles: File[]) => {
+        void handleDropFilesToNode(nodeId, droppedFiles);
+      },
     }),
     [
       connectingFrom,
       handleDeleteNode,
+      handleDropFilesToNode,
       handleDuplicate,
       handleToggleDisable,
       layoutDirection,
@@ -1858,24 +2484,45 @@ const WorkflowCanvasInner: React.FC = () => {
 
   const isRunning = runSummary.status === "running";
   const engineOnline = Boolean(health);
+  const missingFileIssues = useMemo(
+    () => validationIssues.filter((i) => i.code === "MISSING_SOURCE_FILE"),
+    [validationIssues],
+  );
+  const realErrorCount =
+    validationIssues.filter(
+      (i) => i.severity === "error" && i.code !== "MISSING_SOURCE_FILE",
+    ).length +
+    Object.values(runtimeMap).filter((r) => r.state === "failed").length;
   const errorCount =
     validationIssues.filter((i) => i.severity === "error").length +
     Object.values(runtimeMap).filter((r) => r.state === "failed").length;
 
+  const wfDomainOptions: SegmentOption<StudioDomain>[] = useMemo(
+    () =>
+      NAV_TABS.map((tab) => ({
+        id: tab.id,
+        icon: tab.icon,
+        label: (
+          <>
+            <span className="hidden min-[1420px]:inline">{tab.label}</span>
+            <span className="min-[1420px]:hidden">{tab.shortLabel}</span>
+          </>
+        ),
+      })),
+    [],
+  );
+
   return (
-    <div className="wf-mac flex h-screen w-screen flex-col overflow-hidden">
+    <div
+      data-zone-theme="workflow"
+      className="wf-mac flex h-screen w-screen flex-col overflow-hidden"
+    >
       {/* =================================================================
-          Region 1: Top Application Toolbar (48px Control Center)
+          Region 1: Unified Atelier Glass Topbar (Seamless with Other Studios)
           ================================================================= */}
-      <header
-        className="z-30 flex h-[48px] shrink-0 items-center justify-between gap-3 px-3 select-none"
-        style={{
-          background: "var(--mac-toolbar-bg)",
-          borderBottom: "1px solid var(--mac-divider)",
-        }}
-      >
+      <header className="glass-topbar z-30 flex h-[54px] shrink-0 items-center justify-between gap-1.5 px-2 select-none sm:gap-2 sm:px-3 lg:gap-3 lg:px-4">
         {/* Left: Sidebar Toggle + OmniToolbox Identity + Workflow Breadcrumb */}
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 shrink items-center gap-1.5 xl:flex-1">
           <button
             type="button"
             onClick={() => setLeftOpen((v) => !v)}
@@ -1889,25 +2536,29 @@ const WorkflowCanvasInner: React.FC = () => {
           </button>
 
           <span
-            className="mx-1 h-4 w-px shrink-0"
+            className="mx-0.5 hidden h-4 w-px shrink-0 md:block lg:mx-1"
             style={{ background: "var(--mac-divider)" }}
           />
 
-          <div className="flex shrink-0 items-center gap-2 px-0.5">
+          <div
+            className="hidden shrink-0 items-center gap-2 px-0.5 lg:flex"
+            title="OmniToolbox"
+          >
             <span
-              className="flex h-[22px] w-[22px] items-center justify-center rounded-[6px]"
+              className="flex h-[24px] w-[24px] items-center justify-center rounded-[7px]"
               style={{
-                background: "var(--mac-ink-1)",
-                color: "var(--mac-surface)",
+                background:
+                  "linear-gradient(180deg, var(--cta-bg-top), var(--cta-bg-bottom))",
+                color: "var(--cta-text)",
               }}
             >
               <span
-                className="h-2 w-2 rounded-full border-[1.7px]"
+                className="h-2.5 w-2.5 rounded-full border-[1.8px]"
                 style={{ borderColor: "currentColor" }}
               />
             </span>
             <span
-              className="hidden text-[13.5px] font-semibold tracking-[-0.015em] md:inline"
+              className="hidden text-[13.5px] font-semibold tracking-[-0.015em] min-[1280px]:inline"
               style={{ color: "var(--mac-ink-1)" }}
             >
               OmniToolbox
@@ -1915,23 +2566,24 @@ const WorkflowCanvasInner: React.FC = () => {
           </div>
 
           <span
-            className="hidden text-[12px] md:inline"
+            className="hidden text-[12px] min-[1280px]:inline"
             style={{ color: "var(--mac-ink-3)" }}
           >
             /
           </span>
 
-          {/* Workflow Name & Switcher */}
-          <div className="relative flex min-w-0 items-center gap-1">
+          {/* Workflow Name & Switcher (never apply overflow-hidden here so dropdown popover stays unclipped) */}
+          <div className="relative flex min-w-0 max-w-[268px] shrink items-center gap-1">
             <input
               type="text"
               value={workflowName}
+              title={workflowName}
               onChange={(e) => {
                 setWorkflowName(e.target.value);
                 setDirty(true);
               }}
               aria-label="当前工作流名称"
-              className="h-[30px] w-[124px] truncate rounded-[6px] border border-transparent bg-transparent px-2 text-[13px] font-semibold transition-colors hover:border-[var(--mac-divider)] hover:bg-[var(--mac-surface)] focus:border-[var(--mac-blue)] focus:bg-[var(--mac-surface)] focus:outline-none sm:w-[152px]"
+              className="hidden h-[30px] w-[124px] min-w-[84px] max-w-full flex-1 truncate rounded-[8px] border border-transparent bg-transparent px-1.5 text-[13px] font-semibold transition-colors hover:border-[var(--mac-divider)] hover:bg-[var(--mac-surface)] focus:border-[var(--mac-blue)] focus:bg-[var(--mac-surface)] focus:outline-none md:block lg:w-[168px] lg:px-2 xl:w-[216px] min-[1440px]:w-[244px]"
               style={{ color: "var(--mac-ink-1)" }}
             />
 
@@ -1939,7 +2591,7 @@ const WorkflowCanvasInner: React.FC = () => {
               type="button"
               onClick={() => setWfDropdownOpen((v) => !v)}
               className="mac-icon-btn flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center"
-              title="切换或新建工作流"
+              title={`切换、导入导出或新建工作流（当前：${workflowName}）`}
               aria-label="切换或新建工作流"
             >
               <ChevronDown size={13.5} strokeWidth={1.8} />
@@ -1960,27 +2612,66 @@ const WorkflowCanvasInner: React.FC = () => {
                   onClick={() => setWfDropdownOpen(false)}
                 />
                 <div
-                  className="absolute top-[36px] left-0 z-40 w-[248px] overflow-hidden rounded-[9px] p-1.5"
+                  className="absolute top-[36px] left-0 z-40 w-[292px] overflow-hidden rounded-[10px] p-1.5"
                   style={{
                     background: "var(--mac-surface)",
                     border: "1px solid var(--mac-border)",
                     boxShadow: "var(--mac-popover-shadow)",
                   }}
                 >
-                  <button
-                    type="button"
-                    onClick={handleCreateBlank}
-                    className="flex w-full cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-2 text-left text-[12px] font-medium transition-colors hover:bg-[var(--mac-blue-soft)]"
-                    style={{ color: "var(--mac-blue)" }}
-                  >
-                    <Plus size={13.5} strokeWidth={1.9} />
-                    新建空白工作流
-                  </button>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={handleCreateBlank}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-blue-soft)]"
+                      style={{ color: "var(--mac-blue)" }}
+                    >
+                      <Plus size={13} strokeWidth={2} />
+                      新建空白流
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDuplicateWorkflow}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
+                      style={{ color: "var(--mac-ink-1)" }}
+                    >
+                      <CopyPlus size={12.5} strokeWidth={1.85} />
+                      另存为副本
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setWfDropdownOpen(false);
+                        jsonImportInputRef.current?.click();
+                      }}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
+                      style={{ color: "var(--mac-ink-1)" }}
+                    >
+                      <FileUp size={12.5} strokeWidth={1.85} />
+                      导入 JSON
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleExportWorkflow}
+                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
+                      style={{ color: "var(--mac-ink-1)" }}
+                    >
+                      <FileDown size={12.5} strokeWidth={1.85} />
+                      导出分享
+                    </button>
+                  </div>
+
                   <div
                     className="my-1.5 h-px"
                     style={{ background: "var(--mac-divider)" }}
                   />
-                  <div className="max-h-[220px] space-y-0.5 overflow-y-auto">
+                  <div
+                    className="px-2 pb-1 text-[10.5px] font-semibold"
+                    style={{ color: "var(--mac-ink-3)" }}
+                  >
+                    已保存工作流 ({savedList.length})
+                  </div>
+                  <div className="max-h-[180px] space-y-0.5 overflow-y-auto">
                     {savedList.map((wf) => {
                       const isCur = wf.id === activeWorkflowId;
                       return (
@@ -2018,6 +2709,12 @@ const WorkflowCanvasInner: React.FC = () => {
                             >
                               {wf.name}
                             </span>
+                            <span
+                              className="tabular-nums ml-auto shrink-0 text-[10px]"
+                              style={{ color: "var(--mac-ink-3)" }}
+                            >
+                              {wf.nodes.length} 步
+                            </span>
                           </button>
                           {savedList.length > 1 && (
                             <button
@@ -2034,64 +2731,90 @@ const WorkflowCanvasInner: React.FC = () => {
                       );
                     })}
                   </div>
+
+                  <div
+                    className="my-1.5 h-px"
+                    style={{ background: "var(--mac-divider)" }}
+                  />
+                  <div
+                    className="px-2 pb-1 text-[10.5px] font-semibold"
+                    style={{ color: "var(--mac-ink-3)" }}
+                  >
+                    从内置模板快速开始
+                  </div>
+                  <div className="max-h-[152px] space-y-0.5 overflow-y-auto">
+                    {BUILTIN_WORKFLOWS.map((tpl) => (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => handleUseBuiltinTemplate(tpl)}
+                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--mac-hover)]"
+                        title={tpl.description}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          {tpl.starter && (
+                            <span
+                              className="shrink-0 rounded-full px-1.5 py-[0.5px] text-[9.5px] font-semibold"
+                              style={{
+                                background: "var(--mac-green-soft)",
+                                color: "var(--mac-green)",
+                              }}
+                            >
+                              入门
+                            </span>
+                          )}
+                          <span
+                            className="truncate text-[11.5px] font-medium"
+                            style={{ color: "var(--mac-ink-1)" }}
+                          >
+                            {tpl.name}
+                          </span>
+                        </span>
+                        <span
+                          className="tabular-nums shrink-0 text-[10px]"
+                          style={{ color: "var(--mac-ink-3)" }}
+                        >
+                          {tpl.nodes.length} 节点
+                        </span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </>
             )}
           </div>
         </div>
 
-        {/* Center: Recessed Native macOS Segmented Workspace Switcher */}
-        <nav
-          aria-label="工作室切换"
-          className="mac-segmented flex shrink-0 items-center"
-        >
-          {NAV_TABS.map((tab) => {
-            const active = domain === tab.id;
-            return (
-              <button
-                key={tab.id}
-                role="tab"
-                type="button"
-                aria-selected={active}
-                onClick={() => setDomain(tab.id)}
-                className={`mac-segmented-item inline-flex h-[26px] cursor-pointer items-center gap-1.5 px-2.5 text-[12px] whitespace-nowrap ${
-                  active ? "is-active font-semibold" : "font-medium"
-                }`}
-              >
-                <span
-                  style={{
-                    color: active ? "var(--mac-blue)" : "var(--mac-ink-2)",
-                  }}
-                >
-                  {tab.icon}
-                </span>
-                <span className="hidden xl:inline">{tab.label}</span>
-                <span className="xl:hidden">{tab.shortLabel}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {/* Center: Unified Atelier Pill Workspace Switcher */}
+        <div className="flex min-w-0 shrink justify-center overflow-hidden">
+          <SegmentedControl
+            size="md"
+            options={wfDomainOptions}
+            value={domain}
+            onChange={(nextDomain) => setDomain(nextDomain)}
+          />
+        </div>
 
         {/* Right: Clearly Grouped Toolbar Controls (Edit | Save & Run | View) */}
-        <div className="flex shrink-0 items-center gap-1.5">
+        <div className="flex shrink-0 items-center justify-end gap-1 lg:gap-1.5 xl:flex-1">
           {/* Edit & Search Group */}
           <div className="flex items-center gap-1">
             <button
               type="button"
               onClick={() => setSpotlightOpen(true)}
-              className="mac-icon-btn inline-flex h-[32px] cursor-pointer items-center gap-1.5 px-2.5 text-[12px] font-medium"
+              className="mac-icon-btn hidden h-[32px] w-[32px] cursor-pointer items-center justify-center gap-1.5 text-[12px] font-medium sm:inline-flex min-[1460px]:w-auto min-[1460px]:px-2.5"
               title="全局搜索 (Ctrl + K)"
               aria-label="全局搜索"
             >
               <Search size={14} strokeWidth={1.75} />
-              <span className="hidden xl:inline">搜索</span>
+              <span className="hidden min-[1460px]:inline">搜索</span>
             </button>
 
             <button
               type="button"
               disabled={past.length === 0 || isRunning}
               onClick={handleUndo}
-              className="mac-icon-btn flex h-[32px] w-[32px] cursor-pointer items-center justify-center"
+              className="mac-icon-btn hidden h-[32px] w-[32px] cursor-pointer items-center justify-center md:flex"
               title="撤销 (Ctrl + Z)"
               aria-label="撤销"
             >
@@ -2101,7 +2824,7 @@ const WorkflowCanvasInner: React.FC = () => {
               type="button"
               disabled={future.length === 0 || isRunning}
               onClick={handleRedo}
-              className="mac-icon-btn flex h-[32px] w-[32px] cursor-pointer items-center justify-center"
+              className="mac-icon-btn hidden h-[32px] w-[32px] cursor-pointer items-center justify-center md:flex"
               title="重做 (Ctrl + Shift + Z)"
               aria-label="重做"
             >
@@ -2110,20 +2833,20 @@ const WorkflowCanvasInner: React.FC = () => {
           </div>
 
           <span
-            className="mx-0.5 h-4 w-px"
+            className="mx-0.5 hidden h-4 w-px lg:block"
             style={{ background: "var(--mac-divider)" }}
           />
 
           {/* Primary & Secondary Action Group */}
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 lg:gap-1.5">
             <button
               type="button"
               onClick={handleSaveWorkflow}
-              className="mac-push-btn inline-flex h-[32px] cursor-pointer items-center gap-1.5 px-3 text-[12px] font-medium"
+              className="mac-push-btn inline-flex h-[32px] cursor-pointer items-center gap-1 px-2 text-[12px] font-medium whitespace-nowrap xl:gap-1.5 xl:px-3"
               title="保存当前工作流"
             >
               <Save size={13.5} strokeWidth={1.75} />
-              <span className="hidden sm:inline">保存</span>
+              <span className="hidden xl:inline">保存</span>
               {dirty && (
                 <span
                   className="h-1.5 w-1.5 rounded-full"
@@ -2135,13 +2858,14 @@ const WorkflowCanvasInner: React.FC = () => {
             <button
               type="button"
               onClick={() => void executePipeline()}
-              className="mac-primary-btn inline-flex h-[32px] cursor-pointer items-center gap-1.5 px-3.5 text-[12.5px] font-semibold"
+              className="mac-primary-btn inline-flex h-[32px] cursor-pointer items-center gap-1 px-2.5 text-[12px] font-semibold whitespace-nowrap sm:px-3 sm:text-[12.5px] lg:gap-1.5 lg:px-3.5"
               style={
                 isRunning
                   ? {
                       background: "var(--mac-red)",
                       borderColor: "var(--mac-red)",
-                      boxShadow: "0 1px 3px rgba(229, 72, 77, 0.3)",
+                      color: "#ffffff",
+                      boxShadow: "0 2px 6px rgba(180, 83, 60, 0.32)",
                     }
                   : undefined
               }
@@ -2172,8 +2896,8 @@ const WorkflowCanvasInner: React.FC = () => {
               type="button"
               onClick={toggleDarkMode}
               className="mac-icon-btn flex h-[32px] w-[32px] cursor-pointer items-center justify-center"
-              title={darkMode ? "切换浅色外观" : "切换深色外观"}
-              aria-label={darkMode ? "切换浅色外观" : "切换深色外观"}
+              title={darkMode ? "切换为浅色模式" : "切换为暗色模式"}
+              aria-label={darkMode ? "切换为浅色模式" : "切换为暗色模式"}
             >
               {darkMode ? (
                 <Sun size={15} strokeWidth={1.75} />
@@ -2221,6 +2945,7 @@ const WorkflowCanvasInner: React.FC = () => {
           activeWorkflowId={activeWorkflowId}
           onSwitchWorkflow={handleSwitchWorkflow}
           onCreateBlank={handleCreateBlank}
+          onImportWorkflow={() => jsonImportInputRef.current?.click()}
           onDeleteWorkflow={handleDeleteWorkflow}
         />
 
@@ -2228,23 +2953,23 @@ const WorkflowCanvasInner: React.FC = () => {
         <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
           {/* Canvas Control Toolbar (Segmented Layout Direction + Secondary Buttons) */}
           <div
-            className="flex h-[40px] shrink-0 items-center justify-between gap-2 px-3 select-none"
+            className="no-scrollbar flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-x-auto px-3 select-none"
             style={{
               background: "var(--mac-subbar-bg)",
               borderBottom: "1px solid var(--mac-divider)",
             }}
           >
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center gap-2">
               {/* Segmented Control for Layout Direction */}
               <div
                 role="group"
                 aria-label="流程方向切换"
-                className="mac-segmented flex items-center"
+                className="mac-segmented flex shrink-0 items-center"
               >
                 <button
                   type="button"
                   onClick={() => handleAutoLayout("TB")}
-                  className={`mac-segmented-item inline-flex h-[24px] cursor-pointer items-center gap-1 px-2.5 text-[11.5px] ${
+                  className={`mac-segmented-item inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[11.5px] whitespace-nowrap ${
                     layoutDirection === "TB"
                       ? "is-active font-semibold"
                       : "font-medium"
@@ -2266,7 +2991,7 @@ const WorkflowCanvasInner: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => handleAutoLayout("LR")}
-                  className={`mac-segmented-item inline-flex h-[24px] cursor-pointer items-center gap-1 px-2.5 text-[11.5px] ${
+                  className={`mac-segmented-item inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[11.5px] whitespace-nowrap ${
                     layoutDirection === "LR"
                       ? "is-active font-semibold"
                       : "font-medium"
@@ -2288,7 +3013,7 @@ const WorkflowCanvasInner: React.FC = () => {
               </div>
 
               <span
-                className="h-4 w-px"
+                className="h-4 w-px shrink-0"
                 style={{ background: "var(--mac-divider)" }}
               />
 
@@ -2296,7 +3021,7 @@ const WorkflowCanvasInner: React.FC = () => {
               <button
                 type="button"
                 onClick={() => handleAutoLayout()}
-                className="mac-push-btn inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium"
+                className="mac-push-btn inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap"
                 title="按图谱关系自动整理节点位置"
               >
                 <LayoutGrid size={12.5} strokeWidth={1.8} />
@@ -2306,7 +3031,7 @@ const WorkflowCanvasInner: React.FC = () => {
               <button
                 type="button"
                 onClick={() => fitGraphToCanvas(200)}
-                className="mac-push-btn inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium"
+                className="mac-push-btn inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap"
                 title="适配画布视野"
               >
                 <Maximize2 size={12} strokeWidth={1.8} />
@@ -2359,6 +3084,16 @@ const WorkflowCanvasInner: React.FC = () => {
                         <AlignVerticalSpaceAround size={13} strokeWidth={1.75} />
                       </button>
                     )}
+                    <button
+                      type="button"
+                      onClick={handleCreateGroupFromSelection}
+                      className="mac-push-btn ml-1 inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap"
+                      style={{ color: "var(--mac-blue)" }}
+                      title="将当前选中的节点编入一个阶段视觉分组"
+                    >
+                      <FolderKanban size={12.5} strokeWidth={1.85} />
+                      <span>编为分组</span>
+                    </button>
                   </div>
                 </>
               )}
@@ -2469,6 +3204,30 @@ const WorkflowCanvasInner: React.FC = () => {
               </div>
             )}
 
+            {/* Active OS Local File Drop Overlay on Canvas */}
+            {canvasFileDragActive && !draggingTool && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-[12px] transition-opacity duration-150"
+                style={{
+                  border: "2px dashed var(--mac-blue)",
+                  background: "var(--mac-blue-soft)",
+                }}
+              >
+                <div
+                  className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-[12.5px] font-semibold shadow-sm"
+                  style={{
+                    background: "var(--mac-surface)",
+                    border: "1px solid var(--mac-blue)",
+                    color: "var(--mac-blue)",
+                  }}
+                >
+                  <Upload size={14} strokeWidth={2} />
+                  <span>松手将文件直接导入工作流（自动匹配空输入节点或新建输入节点）</span>
+                </div>
+              </div>
+            )}
+
             {/* Empty-Canvas First-Time Onboarding Prompt (only when 0 nodes) */}
             {nodes.length === 0 && (
               <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
@@ -2500,10 +3259,10 @@ const WorkflowCanvasInner: React.FC = () => {
                 </div>
               </div>
             )}
-            {/* Quiet Action / Validation Banner */}
+            {/* Quiet Non-Occluding Action / Validation Banner (docked cleanly at bottom-center) */}
             {banner && (
               <div
-                className="absolute top-2.5 right-3 z-30 flex max-w-[min(420px,calc(100%-24px))] items-center gap-2 rounded-[7px] px-3 py-1.5 text-[12px]"
+                className="animate-float-in absolute bottom-14 left-1/2 z-30 flex max-w-[min(520px,calc(100%-32px))] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]"
                 style={{
                   background: "var(--mac-surface)",
                   border: "1px solid var(--mac-border)",
@@ -2633,15 +3392,18 @@ const WorkflowCanvasInner: React.FC = () => {
                 onNodeDragStart={() => pushHistory()}
                 onNodeClick={(_, node) => {
                   setSelectedNodeId(node.id);
+                  setRightOpen(true);
+                  setQuickAppendTarget(null);
                 }}
                 onPaneClick={() => {
                   setSelectedNodeId(null);
                   setWfDropdownOpen(false);
+                  setQuickAppendTarget(null);
                 }}
                 onMove={(_, viewport: Viewport) => {
                   setZoomPct(Math.round(viewport.zoom * 100));
                 }}
-                minZoom={0.35}
+                minZoom={0.25}
                 maxZoom={2.0}
                 zoomOnScroll
                 panOnScroll={false}
@@ -2665,8 +3427,20 @@ const WorkflowCanvasInner: React.FC = () => {
                   }
                 />
 
+                {/* Non-invasive Visual Stage Group Frames */}
+                <StageGroupsOverlay
+                  groups={groups}
+                  nodes={nodes}
+                  darkMode={darkMode}
+                  onSelectGroupNodes={handleSelectGroupNodes}
+                  onRenameGroup={handleRenameGroup}
+                  onCycleGroupColor={handleCycleGroupColor}
+                  onRemoveGroup={handleRemoveGroup}
+                />
+
                 {/* P1: Enhanced Collapsible & Hover-Peek Navigable MiniMap */}
                 <div
+                  data-workflow-minimap="true"
                   className="pointer-events-auto absolute right-3 bottom-3 z-20 flex flex-col items-end"
                   onMouseEnter={() => {
                     if (!minimapOpen) setMinimapPeek(true);
@@ -2730,7 +3504,7 @@ const WorkflowCanvasInner: React.FC = () => {
                             ? "rgba(22, 23, 27, 0.78)"
                             : "rgba(241, 243, 247, 0.82)"
                         }
-                        maskStrokeColor={darkMode ? "#0A84FF" : "#007AFF"}
+                        maskStrokeColor={darkMode ? "#6DB39A" : "#2D6652"}
                         maskStrokeWidth={2.5}
                         nodeColor={(n) => {
                           const def = NODE_DEF_MAP[String(n.data?.kind || "")];
@@ -2779,7 +3553,9 @@ const WorkflowCanvasInner: React.FC = () => {
             onFocusNode={focusNode}
             onRetryNode={(id) => void executePipeline(id)}
             onPreviewFile={(file) => setQuickLookFile(file)}
-            onHeightSettled={() => fitGraphToCanvas(180)}
+            onHeightSettled={() =>
+              fitGraphToCanvas(180, undefined, { minZoom: 0.65 })
+            }
           />
         </div>
 
@@ -2807,6 +3583,7 @@ const WorkflowCanvasInner: React.FC = () => {
           onSelectNode={focusNode}
           onUpdateLabel={handleUpdateLabel}
           onUpdateParam={handleUpdateParam}
+          onUpdateParamsBatch={handleUpdateParamsBatch}
           onUpdateNotes={handleUpdateNotes}
           onToggleDisable={handleToggleDisable}
           onDuplicate={(id) => handleDuplicate(id)}
@@ -2819,6 +3596,9 @@ const WorkflowCanvasInner: React.FC = () => {
           isWorkflowRunning={isRunning}
           onReorderIncomingEdge={handleReorderIncomingEdge}
           onQuickLookFile={(file) => setQuickLookFile(file)}
+          onExportWorkflow={handleExportWorkflow}
+          onImportWorkflow={() => jsonImportInputRef.current?.click()}
+          onDuplicateWorkflow={handleDuplicateWorkflow}
         />
       </div>
 
@@ -2840,18 +3620,35 @@ const WorkflowCanvasInner: React.FC = () => {
           <span
             className="inline-flex items-center gap-1.5 font-medium"
             style={{
-              color: engineOnline ? "var(--mac-green)" : "var(--mac-orange)",
+              color: engineOnline
+                ? "var(--mac-green)"
+                : healthStatusKind === "unpaired"
+                  ? "var(--mac-orange)"
+                  : "var(--mac-red)",
             }}
+            title={
+              healthStatusKind === "unpaired"
+                ? "当前浏览器预览页未配对，请在启动器终端输入 p 并回车"
+                : undefined
+            }
           >
             <span
               className="h-2 w-2 rounded-full"
               style={{
                 background: engineOnline
                   ? "var(--mac-green)"
-                  : "var(--mac-orange)",
+                  : healthStatusKind === "unpaired"
+                    ? "var(--mac-orange)"
+                    : "var(--mac-red)",
               }}
             />
-            <span>{engineOnline ? "引擎已连接" : "引擎离线"}</span>
+            <span>
+              {engineOnline
+                ? "引擎已连接"
+                : healthStatusKind === "unpaired"
+                  ? "预览未配对（按 p）"
+                  : "引擎离线"}
+            </span>
           </span>
 
           <span
@@ -2880,7 +3677,7 @@ const WorkflowCanvasInner: React.FC = () => {
           >
             <Terminal size={11.5} strokeWidth={1.85} />
             <span>控制台</span>
-            {errorCount > 0 && (
+            {(realErrorCount > 0 || (showValidationOnNodes && errorCount > 0)) && (
               <span
                 className="rounded-full px-1.5 text-[10px] font-semibold"
                 style={{
@@ -2888,53 +3685,73 @@ const WorkflowCanvasInner: React.FC = () => {
                   color: "var(--mac-red)",
                 }}
               >
-                {errorCount}
+                {showValidationOnNodes ? errorCount : realErrorCount}
               </span>
             )}
-            {errorCount === 0 && artifacts.length > 0 && (
-              <span
-                className="rounded-full px-1.5 text-[10px] font-semibold"
-                style={{
-                  background: "var(--mac-control-bg)",
-                  color: "var(--mac-ink-2)",
-                }}
-              >
-                {artifacts.length}
-              </span>
-            )}
+            {realErrorCount === 0 &&
+              !showValidationOnNodes &&
+              missingFileIssues.length > 0 &&
+              artifacts.length === 0 && (
+                <span
+                  className="rounded-full px-1.5 text-[10px] font-medium"
+                  style={{
+                    background: "var(--mac-orange-soft)",
+                    color: "var(--mac-orange)",
+                  }}
+                  title={`尚有 ${missingFileIssues.length} 个输入节点等待导入本地文件`}
+                >
+                  待导入 {missingFileIssues.length}
+                </span>
+              )}
+            {realErrorCount === 0 &&
+              !(showValidationOnNodes && errorCount > 0) &&
+              artifacts.length > 0 && (
+                <span
+                  className="rounded-full px-1.5 text-[10px] font-semibold"
+                  style={{
+                    background: "var(--mac-green-soft)",
+                    color: "var(--mac-green)",
+                  }}
+                >
+                  {artifacts.length}
+                </span>
+              )}
           </button>
 
-          <span
-            className="hidden h-3.5 w-px md:block"
-            style={{ background: "var(--mac-divider)" }}
-          />
-
-          {/* 3. Execution State */}
-          <span
-            className="hidden font-medium md:inline"
-            style={{
-              color:
-                runSummary.status === "running"
-                  ? "var(--mac-blue)"
+          {/* 3. Execution State (never show contradictory "就绪" when engine is offline/unpaired) */}
+          {(engineOnline || runSummary.status !== "idle") && (
+            <>
+              <span
+                className="hidden h-3.5 w-px md:block"
+                style={{ background: "var(--mac-divider)" }}
+              />
+              <span
+                className="hidden font-medium md:inline"
+                style={{
+                  color:
+                    runSummary.status === "running"
+                      ? "var(--mac-blue)"
+                      : runSummary.status === "success"
+                        ? "var(--mac-green)"
+                        : runSummary.status === "failed"
+                          ? "var(--mac-red)"
+                          : runSummary.status === "cancelled"
+                            ? "var(--mac-orange)"
+                            : "var(--mac-ink-2)",
+                }}
+              >
+                {runSummary.status === "running"
+                  ? "正在执行"
                   : runSummary.status === "success"
-                    ? "var(--mac-green)"
+                    ? `已完成 (${runSummary.totalElapsedSec ?? 0}s)`
                     : runSummary.status === "failed"
-                      ? "var(--mac-red)"
+                      ? "执行失败"
                       : runSummary.status === "cancelled"
-                        ? "var(--mac-orange)"
-                        : "var(--mac-ink-2)",
-            }}
-          >
-            {runSummary.status === "running"
-              ? "正在执行"
-              : runSummary.status === "success"
-                ? `已完成 (${runSummary.totalElapsedSec ?? 0}s)`
-                : runSummary.status === "failed"
-                  ? "执行失败"
-                  : runSummary.status === "cancelled"
-                    ? "已停止"
-                    : "就绪"}
-          </span>
+                        ? "已停止"
+                        : "就绪"}
+              </span>
+            </>
+          )}
 
           <span
             className="hidden h-3.5 w-px sm:block"
@@ -2997,6 +3814,40 @@ const WorkflowCanvasInner: React.FC = () => {
           </span>
         </div>
       </footer>
+
+      {/* Hidden JSON File Input for Workflow Import */}
+      <input
+        ref={jsonImportInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const picked = e.target.files?.[0] || null;
+          void handleImportWorkflowFile(picked);
+          e.target.value = "";
+        }}
+      />
+
+      {/* Quick-Append Compatible Downstream Node Menu */}
+      {(() => {
+        if (!quickAppendTarget) return null;
+        const srcNode = nodes.find((n) => n.id === quickAppendTarget.sourceNodeId);
+        const srcDef = srcNode ? NODE_DEF_MAP[srcNode.data.kind] : null;
+        const srcOut =
+          srcNode && srcDef
+            ? getEffectiveOutputType(srcDef, srcNode.data.params || {})
+            : null;
+        if (!srcNode || !srcOut) return null;
+        return (
+          <QuickAppendMenu
+            sourceLabel={srcNode.data.label || srcDef?.title || srcNode.id}
+            outType={srcOut}
+            anchor={{ x: quickAppendTarget.x, y: quickAppendTarget.y }}
+            onSelectKind={handleQuickAppendSelect}
+            onClose={() => setQuickAppendTarget(null)}
+          />
+        );
+      })()}
 
       {/* Quick Look Full Preview Modal for PDF / Word / PPT / Image / Video artifacts */}
       <QuickLookModal

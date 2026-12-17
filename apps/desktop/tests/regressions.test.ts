@@ -25,13 +25,21 @@ import {
   normalizeDroppedFile,
 } from "../src/utils/fileDropHelpers";
 import {
+  BUILTIN_WORKFLOWS,
   createWorkflowNode,
+  getCompatibleNextNodes,
   getEffectiveOutputType,
   isPortCompatible,
   NODE_DEF_MAP,
 } from "../src/workflow/nodeRegistry";
 import type { SavedWorkflow, WorkflowEdge, WorkflowNode, WorkflowOutputArtifact } from "../src/workflow/types";
 import { validateWorkflow } from "../src/workflow/validation";
+import {
+  computeFitViewport,
+  shouldAutoCollapseInspector,
+  shouldAutoCollapseMinimapForCanvas,
+  shouldAutoCollapseMinimapForWindow,
+} from "../src/workflow/viewportFit";
 import { evaluateWaveformBudget } from "../src/workflow/waveformBudget";
 import { analyzeWorkflowGraph } from "../src/workflow/workflowGraph";
 import {
@@ -43,6 +51,8 @@ import {
   type WorkflowRunnerApi,
 } from "../src/workflow/workflowRunner";
 import {
+  exportWorkflowToJson,
+  importWorkflowFromJson,
   loadAndMigrateWorkflows,
   saveWorkflowsToStorage,
   WORKFLOW_STORAGE_KEY,
@@ -1022,4 +1032,469 @@ test("ocr_extract node derives effective output type and runs OCR -> PDF compres
   const finalArt = artifacts.find((a) => a.isFinalOutput);
   assert.ok(finalArt);
   assert.equal(finalArt.downloadName, "可搜索归档.pdf");
+});
+
+// ---------------------------------------------------------------------------
+// 14. Document Scan Workflow Node Port Derivation, Runner Integration & Store Persistence
+// ---------------------------------------------------------------------------
+test("doc_scan node derives output type, chains cleanly into pdf_compress/ocr_extract, and persists studio buckets", async () => {
+  const scanDef = NODE_DEF_MAP["doc_scan"];
+  assert.ok(scanDef, "doc_scan node must be registered");
+  assert.equal(getEffectiveOutputType(scanDef, { outputFormat: "pdf" }), "pdf");
+  assert.equal(getEffectiveOutputType(scanDef, { outputFormat: "jpg" }), "image");
+  assert.equal(getEffectiveOutputType(scanDef, { outputFormat: "png" }), "image");
+  assert.equal(isPortCompatible("pdf", NODE_DEF_MAP["pdf_compress"].inputType), true);
+  assert.equal(isPortCompatible("pdf", NODE_DEF_MAP["ocr_extract"].inputType), true);
+  assert.equal(isPortCompatible("image", NODE_DEF_MAP["image_watermark"].inputType), true);
+
+  // Store persistence for img-scan & doc:pdf-scan buckets across studio switches
+  const store = useAppStore.getState();
+  const photo = makeFile("scan_img_1", "photo_doc.jpg", ".jpg");
+  const pdfDoc = makeFile("scan_pdf_1", "contract.pdf", ".pdf");
+
+  store.setActiveZone("img-scan");
+  assert.equal(useAppStore.getState().domain, "image");
+  store.setZoneFiles("img:img-scan", [photo]);
+  store.patchZoneParams("img:img-scan", {
+    scanMode: "enhance",
+    scanColorMode: "color",
+    scanStrength: 0.72,
+    scanOutputFormat: "pdf",
+  });
+
+  store.jumpToTool("doc-pdf", "pdf-scan");
+  assert.equal(useAppStore.getState().domain, "docs");
+  assert.equal(useAppStore.getState().pendingAction, "pdf-scan");
+  store.setZoneSubAction("doc-pdf", "pdf-scan");
+  store.setZoneFiles("doc:pdf-scan", [pdfDoc]);
+  store.patchZoneParams("doc:pdf-scan", {
+    scanMode: "simulate",
+    scanTiltDeg: 1.1,
+    scanDpi: 200,
+  });
+
+  store.setActiveZone("img-scan");
+  const snap = useAppStore.getState();
+  assert.equal(snap.zoneFiles["img:img-scan"]?.[0]?.file_id, "scan_img_1");
+  assert.equal(snap.zoneParams["img:img-scan"]?.scanStrength, 0.72);
+  assert.equal(snap.zoneFiles["doc:pdf-scan"]?.[0]?.file_id, "scan_pdf_1");
+  assert.equal(snap.zoneParams["doc:pdf-scan"]?.scanMode, "simulate");
+
+  // Workflow pipeline: file_input (image) -> doc_scan (enhance -> pdf) -> pdf_compress -> file_output
+  const nIn = createWorkflowNode("file_input", { x: 0, y: 0 }, {
+    id: "ds_in",
+    params: { mediaType: "image", uploadedFiles: [photo] },
+  });
+  const nScan = createWorkflowNode("doc_scan", { x: 0, y: 120 }, {
+    id: "ds_scan",
+    params: {
+      mode: "enhance",
+      colorMode: "color",
+      strength: "75",
+      outputFormat: "pdf",
+      dpi: "200",
+      autoDeskew: true,
+      sharpen: true,
+    },
+  });
+  const nComp = createWorkflowNode("pdf_compress", { x: 0, y: 240 }, {
+    id: "ds_comp",
+    params: { level: "medium" },
+  });
+  const nOut = createWorkflowNode("file_output", { x: 0, y: 360 }, {
+    id: "ds_out",
+    params: { outputName: "扫描归档件", autoPreview: false },
+  });
+  const edges: WorkflowEdge[] = [
+    { id: "dse1", source: "ds_in", target: "ds_scan" },
+    { id: "dse2", source: "ds_scan", target: "ds_comp" },
+    { id: "dse3", source: "ds_comp", target: "ds_out" },
+  ];
+
+  const issues = validateWorkflow([nIn, nScan, nComp, nOut], edges);
+  assert.equal(
+    issues.filter((i) => i.severity === "error").length,
+    0,
+    `Unexpected validation errors: ${JSON.stringify(issues)}`,
+  );
+
+  let scanPayloadSeen: Record<string, unknown> | null = null;
+  const api: WorkflowRunnerApi = {
+    ...DEFAULT_WORKFLOW_API,
+    processScan: async (payload) => {
+      scanPayloadSeen = payload as unknown as Record<string, unknown>;
+      return [
+        makeTask("t_scan_1", "done", {
+          output_path: "D:/tmp/photo_doc_scan.pdf",
+          output_name: "photo_doc_scan.pdf",
+          meta: { scan_mode: "enhance", scan_page_count: 1 },
+        }),
+      ];
+    },
+    compressPdfs: async () => [
+      makeTask("t_comp_1", "done", {
+        output_path: "D:/tmp/photo_doc_scan_compressed.pdf",
+        output_name: "photo_doc_scan_compressed.pdf",
+      }),
+    ],
+    registerLocalPaths: async (paths) =>
+      paths.map((p) =>
+        p.includes("compressed")
+          ? makeFile("out_comp_1", "photo_doc_scan_compressed.pdf", ".pdf", p)
+          : makeFile("out_scan_1", "photo_doc_scan.pdf", ".pdf", p),
+      ),
+  };
+
+  const artifacts: WorkflowOutputArtifact[] = [];
+  const res = await runWorkflowPipeline(
+    [nIn, nScan, nComp, nOut],
+    edges,
+    {
+      onNodeUpdate: () => {},
+      onLog: () => {},
+      onArtifact: (a) => artifacts.push(a),
+    },
+    new RunExecutionContext(108, api),
+    undefined,
+    undefined,
+    undefined,
+    { api },
+  );
+
+  assert.equal(res.status, "success");
+  assert.ok(scanPayloadSeen);
+  assert.equal((scanPayloadSeen as { mode?: string }).mode, "enhance");
+  assert.equal((scanPayloadSeen as { strength?: number }).strength, 0.75);
+  assert.equal((scanPayloadSeen as { output_format?: string }).output_format, "pdf");
+  const finalArt = artifacts.find((a) => a.isFinalOutput);
+  assert.ok(finalArt);
+  assert.equal(finalArt.downloadName, "扫描归档件.pdf");
+});
+
+// ---------------------------------------------------------------------------
+// 15. Compact Viewport Layout & Obstacle-Aware Workflow Fit-to-View (P0)
+// ---------------------------------------------------------------------------
+test("computeFitViewport avoids expanded minimap and zoom bar across compact and wide canvases", () => {
+  // Compact breakpoint helpers match desktop 960x640, 1024x768, 1240x820 expectations
+  assert.equal(shouldAutoCollapseInspector(960), true);
+  assert.equal(shouldAutoCollapseInspector(1024), true);
+  assert.equal(shouldAutoCollapseInspector(1240), false);
+  assert.equal(shouldAutoCollapseMinimapForWindow(960, 640), true);
+  assert.equal(shouldAutoCollapseMinimapForWindow(1024, 768), false);
+  assert.equal(shouldAutoCollapseMinimapForWindow(1240, 820), false);
+  assert.equal(shouldAutoCollapseMinimapForCanvas(448, 522), true);
+  assert.equal(shouldAutoCollapseMinimapForCanvas(724, 294), true);
+  assert.equal(shouldAutoCollapseMinimapForCanvas(728, 702), false);
+
+  // Build an 8-node TB graph matching the default built-in template footprint
+  const tbNodes: WorkflowNode[] = [
+    createWorkflowNode("file_input", { x: 0, y: 0 }, { id: "tb1" }),
+    createWorkflowNode("audio_extract", { x: 0, y: 168 }, { id: "tb2" }),
+    createWorkflowNode("audio_trim", { x: 0, y: 336 }, { id: "tb3" }),
+    createWorkflowNode("file_input", { x: 260, y: 168 }, { id: "tb4" }),
+    createWorkflowNode("audio_trim", { x: 260, y: 336 }, { id: "tb5" }),
+    createWorkflowNode("audio_concat", { x: 130, y: 504 }, { id: "tb6" }),
+    createWorkflowNode("audio_enhance", { x: 130, y: 672 }, { id: "tb7" }),
+    createWorkflowNode("file_output", { x: 130, y: 840 }, { id: "tb8" }),
+  ];
+
+  const assertZeroObstacleIntersection = (
+    nodes: WorkflowNode[],
+    canvasW: number,
+    canvasH: number,
+    brObs: { width: number; height: number },
+    blObs: { width: number; height: number },
+  ) => {
+    const vp = computeFitViewport(nodes, canvasW, canvasH, {
+      bottomRightObstacle: brObs,
+      bottomLeftObstacle: blObs,
+    });
+    const brRect = {
+      left: canvasW - brObs.width,
+      top: canvasH - brObs.height,
+      right: canvasW,
+      bottom: canvasH,
+    };
+    const blRect = {
+      left: 0,
+      top: canvasH - blObs.height,
+      right: blObs.width,
+      bottom: canvasH,
+    };
+    for (const n of nodes) {
+      const left = vp.x + n.position.x * vp.zoom;
+      const top = vp.y + n.position.y * vp.zoom;
+      const right = left + 212 * vp.zoom;
+      const bottom = top + 112 * vp.zoom;
+      const hitsBr =
+        left < brRect.right &&
+        right > brRect.left &&
+        top < brRect.bottom &&
+        bottom > brRect.top;
+      const hitsBl =
+        left < blRect.right &&
+        right > blRect.left &&
+        top < blRect.bottom &&
+        bottom > blRect.top;
+      assert.equal(
+        hitsBr,
+        false,
+        `Node ${n.id} intersects bottom-right obstacle on ${canvasW}x${canvasH}: vp=${JSON.stringify(vp)}`,
+      );
+      assert.equal(
+        hitsBl,
+        false,
+        `Node ${n.id} intersects bottom-left obstacle on ${canvasW}x${canvasH}: vp=${JSON.stringify(vp)}`,
+      );
+    }
+  };
+
+  const expandedMinimap = { width: 178, height: 142 };
+  const collapsedMinimap = { width: 100, height: 48 };
+  const zoomBar = { width: 196, height: 52 };
+
+  // 960x640 narrow canvas with BOTH side panels open AND minimap manually expanded
+  assertZeroObstacleIntersection(tbNodes, 448, 522, expandedMinimap, zoomBar);
+  // 960x640 with inspector collapsed and minimap collapsed (console closed & console open)
+  assertZeroObstacleIntersection(tbNodes, 724, 522, collapsedMinimap, zoomBar);
+  assertZeroObstacleIntersection(tbNodes, 724, 294, collapsedMinimap, zoomBar);
+  // 1024x768 & 1240x820 with expanded minimap
+  assertZeroObstacleIntersection(tbNodes, 788, 650, expandedMinimap, zoomBar);
+  assertZeroObstacleIntersection(tbNodes, 728, 702, expandedMinimap, zoomBar);
+
+  // Horizontal LR graph where bottom-right node sits near bottom-right corner
+  const lrNodes: WorkflowNode[] = [
+    createWorkflowNode("file_input", { x: 0, y: 0 }, { id: "lr1" }),
+    createWorkflowNode("pdf_compress", { x: 280, y: 0 }, { id: "lr2" }),
+    createWorkflowNode("pdf_watermark", { x: 560, y: 0 }, { id: "lr3" }),
+    createWorkflowNode("file_output", { x: 840, y: 160 }, { id: "lr4" }),
+  ];
+  assertZeroObstacleIntersection(lrNodes, 728, 522, expandedMinimap, zoomBar);
+});
+
+// ---------------------------------------------------------------------------
+// 16. image_crop Node Execution, Custom Bounds Validation & Missing Doc/Audio Fields
+// ---------------------------------------------------------------------------
+test("image_crop runs centered aspect & custom crops; ocr_extract page_range, pdf_organize rotateAngle & audio_enhance bitrate exist", async () => {
+  // Verify heavy-user fields are exposed in nodeRegistry
+  assert.ok(NODE_DEF_MAP.pdf_organize.fields.some((f) => f.key === "rotateAngle"));
+  assert.ok(NODE_DEF_MAP.audio_enhance.fields.some((f) => f.key === "bitrate"));
+  assert.ok(NODE_DEF_MAP.ocr_extract.fields.some((f) => f.key === "pageRanges"));
+  assert.ok(NODE_DEF_MAP.image_crop);
+
+  // Starter templates lead BUILTIN_WORKFLOWS cleanly
+  assert.equal(BUILTIN_WORKFLOWS[0].starter, true);
+  assert.equal(BUILTIN_WORKFLOWS[0].nodes.length, 3);
+
+  // Compatible next nodes prioritize file_output and matching media type
+  const pdfNext = getCompatibleNextNodes("pdf").map((d) => d.kind);
+  assert.equal(pdfNext[0], "file_output");
+  assert.ok(pdfNext.includes("pdf_compress"));
+  assert.ok(!pdfNext.includes("video_trim"));
+
+  // Custom crop out-of-bounds validation catches x + width > 100
+  const imgFile: UploadedFile = {
+    file_id: "img_800x420",
+    name: "banner.png",
+    meta: { size_bytes: 2048, ext: ".png", width: 800, height: 420 },
+  };
+  const nIn = createWorkflowNode("file_input", { x: 0, y: 0 }, {
+    id: "ic_in",
+    params: { mediaType: "image", uploadedFiles: [imgFile] },
+  });
+  const nCropBad = createWorkflowNode("image_crop", { x: 0, y: 120 }, {
+    id: "ic_bad",
+    params: { aspectPreset: "custom", x: "50", y: "10", width: "60", height: "50" },
+  });
+  const badIssues = validateWorkflow(
+    [nIn, nCropBad],
+    [{ id: "e1", source: "ic_in", target: "ic_bad" }],
+  );
+  assert.ok(badIssues.some((i) => i.nodeId === "ic_bad" && i.severity === "error"));
+
+  // Centered 1:1 crop on 800x420 image computes exact pixel box (190, 0, 420, 420, normalized=false)
+  const nCropSquare = createWorkflowNode("image_crop", { x: 0, y: 120 }, {
+    id: "ic_sq",
+    params: { aspectPreset: "1:1", quality: "90" },
+  });
+  const cropCalls: Array<Record<string, unknown>> = [];
+  const api: WorkflowRunnerApi = {
+    ...DEFAULT_WORKFLOW_API,
+    cropImages: async (payload) => {
+      cropCalls.push(payload as unknown as Record<string, unknown>);
+      return [makeTask("t_crop_1", "done", { output_path: "/tmp/banner_cropped.png", output_name: "banner_cropped.png" })];
+    },
+    subscribeTaskEvents: (_tid, cb) => {
+      cb(makeTask("t_crop_1", "done", { output_path: "/tmp/banner_cropped.png", output_name: "banner_cropped.png" }));
+      return () => {};
+    },
+    registerLocalPaths: async () => [makeFile("out_crop1", "banner_cropped.png", ".png")],
+  };
+  const res = await runWorkflowPipeline(
+    [nIn, nCropSquare],
+    [{ id: "e_sq", source: "ic_in", target: "ic_sq" }],
+    { onNodeUpdate: () => {}, onLog: () => {}, onArtifact: () => {} },
+    new RunExecutionContext(31, api),
+    undefined,
+    undefined,
+    undefined,
+    { api },
+  );
+  assert.equal(res.status, "success");
+  assert.equal(cropCalls.length, 1);
+  assert.equal(cropCalls[0].x, 190);
+  assert.equal(cropCalls[0].y, 0);
+  assert.equal(cropCalls[0].width, 420);
+  assert.equal(cropCalls[0].height, 420);
+  assert.equal(cropCalls[0].normalized, false);
+
+  // ocr_extract forwards page_range cleanly
+  let ocrPayloadSeen: Record<string, unknown> | null = null;
+  const pdfFile = makeFile("pdf_p1", "contract.pdf", ".pdf");
+  const nPdfIn = createWorkflowNode("file_input", { x: 0, y: 0 }, {
+    id: "o_in",
+    params: { mediaType: "pdf", uploadedFiles: [pdfFile] },
+  });
+  const nOcr = createWorkflowNode("ocr_extract", { x: 0, y: 120 }, {
+    id: "o_ocr",
+    params: { outputFormat: "searchable_pdf", pdfMode: "auto", pageRanges: "1-3, 5" },
+  });
+  const ocrApi: WorkflowRunnerApi = {
+    ...DEFAULT_WORKFLOW_API,
+    ocrExtract: async (payload) => {
+      ocrPayloadSeen = payload as unknown as Record<string, unknown>;
+      return [makeTask("t_ocr_p", "done", { output_path: "/tmp/ocr.pdf", output_name: "ocr.pdf" })];
+    },
+    subscribeTaskEvents: (_tid, cb) => {
+      cb(makeTask("t_ocr_p", "done", { output_path: "/tmp/ocr.pdf", output_name: "ocr.pdf" }));
+      return () => {};
+    },
+    registerLocalPaths: async () => [makeFile("out_ocr1", "ocr.pdf", ".pdf")],
+  };
+  const ocrRes = await runWorkflowPipeline(
+    [nPdfIn, nOcr],
+    [{ id: "e_ocr", source: "o_in", target: "o_ocr" }],
+    { onNodeUpdate: () => {}, onLog: () => {}, onArtifact: () => {} },
+    new RunExecutionContext(32, ocrApi),
+    undefined,
+    undefined,
+    undefined,
+    { api: ocrApi },
+  );
+  assert.equal(ocrRes.status, "success");
+  assert.equal(ocrPayloadSeen?.page_range, "1-3, 5");
+});
+
+// ---------------------------------------------------------------------------
+// 17. Upstream Media Duration Validation on Trim Nodes
+// ---------------------------------------------------------------------------
+test("validateWorkflow checks audio_trim / video_trim against real upstream duration", () => {
+  const shortClip: UploadedFile = {
+    file_id: "vid_5s",
+    name: "short_clip.mp4",
+    meta: {
+      size_bytes: 50000,
+      ext: ".mp4",
+      media: { duration: 5.0, width: 1280, height: 720, fps: 30 },
+    },
+  };
+  const nIn = createWorkflowNode("file_input", { x: 0, y: 0 }, {
+    id: "v_in",
+    params: { mediaType: "video", uploadedFiles: [shortClip] },
+  });
+
+  // 1. Start exceeds 5s duration -> blocking error
+  const nStartOver = createWorkflowNode("video_trim", { x: 0, y: 120 }, {
+    id: "v_trim_err",
+    params: { startTime: "00:00:08", endTime: "00:00:12" },
+  });
+  const errIssues = validateWorkflow(
+    [nIn, nStartOver],
+    [{ id: "ev1", source: "v_in", target: "v_trim_err" }],
+  );
+  assert.ok(
+    errIssues.some(
+      (i) => i.code === "TRIM_EXCEEDS_DURATION" && i.severity === "error",
+    ),
+  );
+
+  // 2. End exceeds 5s duration while start is valid -> non-blocking warning
+  const nEndOver = createWorkflowNode("video_trim", { x: 0, y: 120 }, {
+    id: "v_trim_warn",
+    params: { startTime: "00:00:00", endTime: "00:00:10" },
+  });
+  const warnIssues = validateWorkflow(
+    [nIn, nEndOver],
+    [{ id: "ev2", source: "v_in", target: "v_trim_warn" }],
+  );
+  assert.ok(
+    warnIssues.some(
+      (i) => i.code === "TRIM_END_EXCEEDS_DURATION" && i.severity === "warning",
+    ),
+  );
+
+  // 3. Valid range within 5s -> no duration issues
+  const nGood = createWorkflowNode("video_trim", { x: 0, y: 120 }, {
+    id: "v_trim_ok",
+    params: { startTime: "00:00:01", endTime: "00:00:04" },
+  });
+  const okIssues = validateWorkflow(
+    [nIn, nGood],
+    [{ id: "ev3", source: "v_in", target: "v_trim_ok" }],
+  );
+  assert.equal(
+    okIssues.some((i) => i.code === "TRIM_EXCEEDS_DURATION" || i.code === "TRIM_END_EXCEEDS_DURATION"),
+    false,
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 18. Shareable Workflow JSON Export / Import (Secret & Local-Path Scrubbing + Stage Groups)
+// ---------------------------------------------------------------------------
+test("exportWorkflowToJson & importWorkflowFromJson scrub secrets/local files, preserve stage groups, and avoid ID collisions", () => {
+  const nIn = createWorkflowNode("file_input", { x: 0, y: 0 }, {
+    id: "n_in",
+    params: {
+      mediaType: "pdf",
+      uploadedFiles: [makeFile("local_f1", "secret_doc.pdf", ".pdf", "C:/Users/me/Desktop/secret_doc.pdf")],
+      sampleFiles: "secret_doc.pdf",
+    },
+  });
+  const nSec = createWorkflowNode("pdf_security", { x: 0, y: 150 }, {
+    id: "n_sec",
+    params: { mode: "encrypt", password: "my-private-password", ownerPassword: "owner-pwd" },
+  });
+  const wf: SavedWorkflow = {
+    id: "wf_share_src",
+    name: "团队加密交付模板",
+    description: "分享给同事使用",
+    layoutDirection: "TB",
+    updatedAt: 1700000000000,
+    nodes: [nIn, nSec],
+    edges: [{ id: "e_share", source: "n_in", target: "n_sec" }],
+    groups: [
+      { id: "grp_1", title: "输入与加密", color: "sage", nodeIds: ["n_in", "n_sec"] },
+    ],
+  };
+
+  const exported = exportWorkflowToJson(wf);
+  assert.ok(!exported.includes("my-private-password"), "Exported JSON must strip password");
+  assert.ok(!exported.includes("owner-pwd"), "Exported JSON must strip ownerPassword");
+  assert.ok(!exported.includes("C:/Users/me/Desktop"), "Exported JSON must strip local file path");
+  assert.ok(!exported.includes("local_f1"), "Exported JSON must strip session file_id");
+  assert.ok(exported.includes("输入与加密"), "Exported JSON must preserve stage groups");
+
+  const imported = importWorkflowFromJson(exported, ["wf_share_src"]);
+  assert.equal(imported.ok, true);
+  if (imported.ok) {
+    assert.notEqual(imported.workflow.id, "wf_share_src");
+    assert.equal(imported.workflow.name, "团队加密交付模板");
+    assert.equal(imported.workflow.nodes.length, 2);
+    assert.equal(imported.workflow.groups?.length, 1);
+    assert.equal(imported.workflow.groups?.[0].title, "输入与加密");
+    assert.equal(imported.workflow.nodes[0].data.params.uploadedFiles, undefined);
+  }
+
+  const badImport = importWorkflowFromJson("{not-json");
+  assert.equal(badImport.ok, false);
 });

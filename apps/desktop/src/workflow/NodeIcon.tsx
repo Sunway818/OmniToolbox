@@ -2,6 +2,7 @@ import React from "react";
 import {
   ArrowLeftRight,
   Clapperboard,
+  Crop,
   Download,
   FileImage,
   FileOutput,
@@ -12,6 +13,8 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Plug,
+  ScanLine,
   ScanText,
   Scissors,
   Sparkles,
@@ -42,6 +45,8 @@ export const NodeIcon: React.FC<NodeIconProps> = ({ name, size = 14 }) => {
       return <Sparkles {...props} />;
     case "scissors":
       return <Scissors {...props} />;
+    case "crop":
+      return <Crop {...props} />;
     case "arrow-left-right":
       return <ArrowLeftRight {...props} />;
     case "git-merge":
@@ -68,5 +73,9 @@ export const NodeIcon: React.FC<NodeIconProps> = ({ name, size = 14 }) => {
       return <FileImage {...props} />;
     case "scan-text":
       return <ScanText {...props} />;
+    case "scan-line":
+      return <ScanLine {...props} />;
+    case "plug":
+      return <Plug {...props} />;
   }
 };

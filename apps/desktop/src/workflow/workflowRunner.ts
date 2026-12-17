@@ -9,8 +9,10 @@ import {
   concatAudio,
   convertImages,
   convertVideos,
+  cropImages,
   decryptPdf,
   encryptPdf,
+  executePluginWorkflowNode,
   extractAudio,
   getTask,
   imagesToPdf,
@@ -18,6 +20,7 @@ import {
   mergePdfs,
   ocrExtract,
   organizePdf,
+  processScan,
   registerLocalPaths,
   resizeRotateImages,
   subscribeTaskEvents,
@@ -62,14 +65,17 @@ export interface WorkflowRunnerApi {
   concatAudio: typeof concatAudio;
   convertImages: typeof convertImages;
   convertVideos: typeof convertVideos;
+  cropImages?: typeof cropImages;
   decryptPdf: typeof decryptPdf;
   encryptPdf: typeof encryptPdf;
+  executePluginWorkflowNode?: typeof executePluginWorkflowNode;
   extractAudio: typeof extractAudio;
   getTask: typeof getTask;
   imagesToPdf: typeof imagesToPdf;
   mergePdfs: typeof mergePdfs;
   ocrExtract: typeof ocrExtract;
   organizePdf: typeof organizePdf;
+  processScan: typeof processScan;
   registerLocalPaths: typeof registerLocalPaths;
   resizeRotateImages: typeof resizeRotateImages;
   subscribeTaskEvents: typeof subscribeTaskEvents;
@@ -92,14 +98,17 @@ export const DEFAULT_WORKFLOW_API: WorkflowRunnerApi = {
   concatAudio,
   convertImages,
   convertVideos,
+  cropImages,
   decryptPdf,
   encryptPdf,
+  executePluginWorkflowNode,
   extractAudio,
   getTask,
   imagesToPdf,
   mergePdfs,
   ocrExtract,
   organizePdf,
+  processScan,
   registerLocalPaths,
   resizeRotateImages,
   subscribeTaskEvents,
@@ -952,6 +961,7 @@ export async function executeSingleNode(
         | "docx"
         | "searchable_pdf";
       const pdfMode = String(params.pdfMode || "auto") as "auto" | "force";
+      const pageRange = String(params.pageRanges || "").trim();
       await submitBatchOrSingle(() =>
         api.ocrExtract({
           file_ids: fileIds,
@@ -960,6 +970,40 @@ export async function executeSingleNode(
           dpi: Number(params.dpi || 200),
           merge_output: Boolean(params.mergeOutput ?? false) && fileIds.length > 1,
           output_name: String(params.outputName || "ocr_result"),
+          ...(pageRange ? { page_range: pageRange } : {}),
+        }),
+      );
+      break;
+    }
+
+    case "doc_scan": {
+      const scanMode = String(params.mode || "enhance") as "enhance" | "simulate";
+      const colorMode = String(params.colorMode || "color") as "color" | "gray" | "bw";
+      const rawStrength = Number(params.strength ?? 65);
+      const strength = Math.max(
+        0,
+        Math.min(1, Number.isFinite(rawStrength) ? (rawStrength > 1 ? rawStrength / 100 : rawStrength) : 0.65),
+      );
+      const rawTilt = Number(params.tiltDeg ?? 0.7);
+      const tiltDeg = Math.max(0, Math.min(2.5, Number.isFinite(rawTilt) ? rawTilt : 0.7));
+      const outFmt = String(params.outputFormat || "pdf") as "jpg" | "png" | "pdf";
+      const dpiVal = Math.max(120, Math.min(300, Number(params.dpi || 200)));
+      await submitBatchOrSingle(() =>
+        api.processScan({
+          file_ids: fileIds,
+          mode: scanMode,
+          color_mode: colorMode,
+          strength,
+          auto_deskew: Boolean(params.autoDeskew ?? true),
+          sharpen: Boolean(params.sharpen ?? true),
+          tilt_deg: tiltDeg,
+          paper_texture: Boolean(params.paperTexture ?? true),
+          ink_grain: Boolean(params.inkGrain ?? true),
+          output_format: outFmt,
+          merge_pdf: outFmt === "pdf" && Boolean(params.mergePdf ?? true) && fileIds.length > 1,
+          page_size: String(params.pageSize || "a4") as "a4" | "a4_auto" | "original",
+          dpi: dpiVal,
+          output_name: String(params.outputName || "scanned_document"),
         }),
       );
       break;
@@ -1068,6 +1112,83 @@ export async function executeSingleNode(
       );
       break;
 
+    case "image_crop": {
+      const cropFn = api.cropImages ?? cropImages;
+      const preset = String(params.aspectPreset || "1:1");
+      const quality = Math.max(10, Math.min(100, Number(params.quality || 92)));
+      const ratioMap: Record<string, number> = {
+        "1:1": 1,
+        "16:9": 16 / 9,
+        "9:16": 9 / 16,
+        "4:3": 4 / 3,
+        "3:4": 3 / 4,
+      };
+      if (preset === "custom" || !ratioMap[preset]) {
+        const xPct = Math.max(0, Math.min(99, Number(params.x ?? 10)));
+        const yPct = Math.max(0, Math.min(99, Number(params.y ?? 10)));
+        const wPct = Math.max(1, Math.min(100 - xPct, Number(params.width ?? 80)));
+        const hPct = Math.max(1, Math.min(100 - yPct, Number(params.height ?? 80)));
+        await submitBatchOrSingle(() =>
+          cropFn({
+            file_ids: fileIds,
+            x: Number((xPct / 100).toFixed(4)),
+            y: Number((yPct / 100).toFixed(4)),
+            width: Number((wPct / 100).toFixed(4)),
+            height: Number((hPct / 100).toFixed(4)),
+            normalized: true,
+            quality,
+          }),
+        );
+      } else {
+        const targetRatio = ratioMap[preset];
+        for (const f of upstreamFiles) {
+          const imgW = f.meta.width;
+          const imgH = f.meta.height;
+          if (imgW && imgH && imgW > 0 && imgH > 0) {
+            const curRatio = imgW / imgH;
+            let cropW = imgW;
+            let cropH = imgH;
+            if (curRatio > targetRatio) {
+              cropW = Math.max(1, Math.round(imgH * targetRatio));
+            } else {
+              cropH = Math.max(1, Math.round(imgW / targetRatio));
+            }
+            const cropX = Math.max(0, Math.round((imgW - cropW) / 2));
+            const cropY = Math.max(0, Math.round((imgH - cropH) / 2));
+            await submitBatchOrSingle(() =>
+              cropFn({
+                file_ids: [f.file_id],
+                x: cropX,
+                y: cropY,
+                width: cropW,
+                height: cropH,
+                normalized: false,
+                quality,
+              }),
+            );
+          } else {
+            // Fallback centered normalized crop when pixel dimensions are unavailable
+            const nw = targetRatio >= 1 ? 1 : Number(Math.max(0.1, targetRatio).toFixed(4));
+            const nh = targetRatio >= 1 ? Number(Math.max(0.1, 1 / targetRatio).toFixed(4)) : 1;
+            const nx = Number(((1 - nw) / 2).toFixed(4));
+            const ny = Number(((1 - nh) / 2).toFixed(4));
+            await submitBatchOrSingle(() =>
+              cropFn({
+                file_ids: [f.file_id],
+                x: nx,
+                y: ny,
+                width: nw,
+                height: nh,
+                normalized: true,
+                quality,
+              }),
+            );
+          }
+        }
+      }
+      break;
+    }
+
     case "image_watermark": {
       const logo = params.watermarkLogo as UploadedFile | undefined;
       await submitBatchOrSingle(() =>
@@ -1092,6 +1213,17 @@ export async function executeSingleNode(
     }
 
     default:
+      if (kind.startsWith("plugin:")) {
+        const execPlugin = api.executePluginWorkflowNode ?? executePluginWorkflowNode;
+        await submitBatchOrSingle(() =>
+          execPlugin({
+            node_kind: kind,
+            file_ids: fileIds,
+            params,
+          }),
+        );
+        break;
+      }
       throw new Error(`暂不支持的节点类型：${kind}`);
   }
 

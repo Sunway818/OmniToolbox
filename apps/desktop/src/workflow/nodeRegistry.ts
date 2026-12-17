@@ -6,6 +6,7 @@ import type {
   SavedWorkflow,
   WorkflowEdge,
   WorkflowNode,
+  WorkflowStageGroup,
 } from "./types";
 
 export const MEDIA_LABELS: Record<PortMediaType, string> = {
@@ -25,14 +26,14 @@ export interface CategoryStyle {
   darkMinimapColor: string;
 }
 
-/** Restrained Apple-native semantic category indicators (used sparingly as narrow identifiers). */
+/** Restrained Atelier mineral category indicators (used sparingly as narrow identifiers). */
 export const CATEGORY_STYLES: Record<NodeCategory, CategoryStyle> = {
   io: {
     label: "输入 / 输出",
-    accent: "#007AFF",
-    darkAccent: "#0A84FF",
-    minimapColor: "#93C5FD",
-    darkMinimapColor: "#3B82F6",
+    accent: "#2D6652",
+    darkAccent: "#6DB39A",
+    minimapColor: "#9AC7B6",
+    darkMinimapColor: "#3E8A6E",
   },
   video: {
     label: "视频",
@@ -62,6 +63,13 @@ export const CATEGORY_STYLES: Record<NodeCategory, CategoryStyle> = {
     minimapColor: "#C8A4DC",
     darkMinimapColor: "#9B59B6",
   },
+  plugin: {
+    label: "插件扩展",
+    accent: "#7E5A68",
+    darkAccent: "#C099A8",
+    minimapColor: "#C7AEB8",
+    darkMinimapColor: "#9B7484",
+  },
 };
 
 export function isPortCompatible(
@@ -90,6 +98,10 @@ export function getEffectiveOutputType(
     if (fmt === "searchable_pdf") return "pdf";
     if (fmt === "docx") return "office";
     return "any";
+  }
+  if (def.kind === "doc_scan") {
+    const fmt = String(params.outputFormat || "pdf");
+    return fmt === "pdf" ? "pdf" : "image";
   }
   return def.outputType;
 }
@@ -142,7 +154,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         .split(/[\n,]/)
         .map((s) => s.trim())
         .filter(Boolean);
-      if (list.length === 0) return "点击右侧导入本地文件";
+      if (list.length === 0) return "点击导入或直接拖入本地文件";
       return list.length > 1 ? `${list[0]} 等 ${list.length} 项` : list[0];
     },
     summarizeKv: (p) => {
@@ -408,6 +420,16 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
           { value: "-23", label: "-23 LUFS (广电)" },
         ],
       },
+      {
+        key: "bitrate",
+        label: "输出码率",
+        type: "select",
+        options: [
+          { value: "128k", label: "128 kbps (轻巧)" },
+          { value: "192k", label: "192 kbps (推荐)" },
+          { value: "320k", label: "320 kbps (高音质)" },
+        ],
+      },
     ],
     summarizeInline: (p) =>
       p.normalize
@@ -514,17 +536,31 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         key: "ranges",
         label: "页码范围",
         type: "text",
-        placeholder: "例如：1-3, 5",
+        placeholder: "例如：1-3, 5（旋转模式留空代表全部页）",
+      },
+      {
+        key: "rotateAngle",
+        label: "旋转角度",
+        type: "select",
+        options: [
+          { value: "90", label: "顺时针 90°" },
+          { value: "180", label: "旋转 180°" },
+          { value: "270", label: "逆时针 90° (270°)" },
+        ],
       },
     ],
     summarizeInline: (p) => {
+      const mode = String(p.mode || "ranges");
+      if (mode === "every_page") return "逐页拆分 · 全部页面";
+      if (mode === "rotate") {
+        const rangeLabel = String(p.ranges || "").trim() || "全部页面";
+        return `旋转 ${String(p.rotateAngle || "90")}° · ${rangeLabel}`;
+      }
       const mMap: Record<string, string> = {
         ranges: "提取页码",
         delete: "删除页码",
-        rotate: "旋转页面",
-        every_page: "逐页拆分",
       };
-      return `${mMap[String(p.mode || "ranges")] || "提取"} · ${String(p.ranges || "全部")}`;
+      return `${mMap[mode] || "提取"} · ${String(p.ranges || "全部")}`;
     },
     summarizeKv: (p) => {
       const mMap: Record<string, string> = {
@@ -776,6 +812,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     defaultParams: {
       outputFormat: "searchable_pdf",
       pdfMode: "auto",
+      pageRanges: "",
       dpi: "200",
       mergeOutput: false,
       outputName: "ocr_result",
@@ -796,9 +833,15 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         label: "PDF 识别策略",
         type: "select",
         options: [
-          { value: "auto", label: "智能跳过已有文字页" },
+          { value: "auto", label: "智能识别（跳过纯文字页，自动补识混合页）" },
           { value: "force", label: "强制全部页面重识别" },
         ],
+      },
+      {
+        key: "pageRanges",
+        label: "页码范围（可选）",
+        type: "text",
+        placeholder: "留空识别全部页，如 1-3, 5",
       },
       {
         key: "dpi",
@@ -828,7 +871,9 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         txt: "纯文本 TXT",
         docx: "Word 文档",
       };
-      return `OCR → ${fMap[String(p.outputFormat || "searchable_pdf")] || "双层 PDF"}`;
+      const rangeStr = String(p.pageRanges || "").trim();
+      const base = `OCR → ${fMap[String(p.outputFormat || "searchable_pdf")] || "双层 PDF"}`;
+      return rangeStr ? `${base} · 第 ${rangeStr} 页` : base;
     },
     summarizeKv: (p) => [
       {
@@ -843,6 +888,138 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
       {
         label: "策略",
         value: p.pdfMode === "force" ? "强制全页" : "智能识别",
+      },
+    ],
+  },
+  {
+    kind: "doc_scan",
+    title: "扫描件处理",
+    shortDesc: "拍照去阴影增强（保留红章）或电子件仿真扫描",
+    category: "doc",
+    iconName: "scan-line",
+    inputType: "any",
+    outputType: "pdf",
+    defaultParams: {
+      mode: "enhance",
+      colorMode: "color",
+      strength: "65",
+      outputFormat: "pdf",
+      dpi: "200",
+      autoDeskew: true,
+      sharpen: true,
+      tiltDeg: "0.7",
+      paperTexture: true,
+      inkGrain: true,
+      mergePdf: true,
+      pageSize: "a4",
+      outputName: "scanned_document",
+    },
+    fields: [
+      {
+        key: "mode",
+        label: "扫描模式",
+        type: "select",
+        options: [
+          { value: "enhance", label: "拍照扫描增强（去阴影清底）" },
+          { value: "simulate", label: "电子件仿真扫描（纸质质感）" },
+        ],
+      },
+      {
+        key: "colorMode",
+        label: "色彩风格",
+        type: "select",
+        options: [
+          { value: "color", label: "彩色（保留红章 / 彩扫）" },
+          { value: "gray", label: "灰度扫描" },
+          { value: "bw", label: "黑白高对比" },
+        ],
+      },
+      {
+        key: "strength",
+        label: "处理强度 (0-100)",
+        type: "number",
+        min: 0,
+        max: 100,
+        step: 5,
+      },
+      {
+        key: "outputFormat",
+        label: "输出格式",
+        type: "select",
+        options: [
+          { value: "pdf", label: "扫描件 PDF (.pdf)" },
+          { value: "jpg", label: "扫描图片 (.jpg)" },
+          { value: "png", label: "无损扫描图 (.png)" },
+        ],
+      },
+      {
+        key: "dpi",
+        label: "PDF 渲染清晰度",
+        type: "select",
+        options: [
+          { value: "150", label: "150 DPI（轻量）" },
+          { value: "200", label: "200 DPI（推荐）" },
+          { value: "300", label: "300 DPI（印刷级）" },
+        ],
+      },
+      {
+        key: "autoDeskew",
+        label: "自动小角度纠偏",
+        type: "toggle",
+      },
+      {
+        key: "sharpen",
+        label: "字迹锐化",
+        type: "toggle",
+      },
+      {
+        key: "tiltDeg",
+        label: "仿真倾斜幅度 (0-2.5°)",
+        type: "number",
+        min: 0,
+        max: 2.5,
+        step: 0.1,
+      },
+      {
+        key: "paperTexture",
+        label: "纸张底纹与边影",
+        type: "toggle",
+      },
+      {
+        key: "inkGrain",
+        label: "墨迹噪点",
+        type: "toggle",
+      },
+      {
+        key: "mergePdf",
+        label: "多图合并为单份 PDF",
+        type: "toggle",
+      },
+      {
+        key: "outputName",
+        label: "合并输出文件名",
+        type: "text",
+        placeholder: "scanned_document",
+      },
+    ],
+    summarizeInline: (p) => {
+      const mLabel = p.mode === "simulate" ? "仿真扫描" : "扫描增强";
+      const cMap: Record<string, string> = {
+        color: "彩色",
+        gray: "灰度",
+        bw: "黑白",
+      };
+      const fmt = String(p.outputFormat || "pdf").toUpperCase();
+      return `${mLabel} · ${cMap[String(p.colorMode || "color")] || "彩色"} → ${fmt}`;
+    },
+    summarizeKv: (p) => [
+      {
+        label: "模式",
+        value: p.mode === "simulate" ? "仿真扫描" : "扫描增强",
+      },
+      {
+        label: "输出",
+        value: String(p.outputFormat || "pdf").toUpperCase(),
       },
     ],
   },
@@ -1180,6 +1357,94 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     ],
   },
   {
+    kind: "image_crop",
+    title: "图片裁剪",
+    shortDesc: "按常用比例居中裁切或自定义百分比区域",
+    category: "image",
+    iconName: "crop",
+    inputType: "image",
+    outputType: "image",
+    defaultParams: {
+      aspectPreset: "1:1",
+      x: "10",
+      y: "10",
+      width: "80",
+      height: "80",
+      quality: "92",
+    },
+    fields: [
+      {
+        key: "aspectPreset",
+        label: "裁切比例 / 模式",
+        type: "select",
+        options: [
+          { value: "1:1", label: "1:1 正方形（居中裁切）" },
+          { value: "16:9", label: "16:9 宽屏封面（居中裁切）" },
+          { value: "9:16", label: "9:16 竖屏封面（居中裁切）" },
+          { value: "4:3", label: "4:3 传统画面（居中裁切）" },
+          { value: "3:4", label: "3:4 竖版海报（居中裁切）" },
+          { value: "custom", label: "自定义百分比区域" },
+        ],
+      },
+      {
+        key: "x",
+        label: "左起点 (%)",
+        type: "number",
+        min: 0,
+        max: 99,
+        step: 1,
+      },
+      {
+        key: "y",
+        label: "上起点 (%)",
+        type: "number",
+        min: 0,
+        max: 99,
+        step: 1,
+      },
+      {
+        key: "width",
+        label: "裁切宽度 (%)",
+        type: "number",
+        min: 1,
+        max: 100,
+        step: 1,
+      },
+      {
+        key: "height",
+        label: "裁切高度 (%)",
+        type: "number",
+        min: 1,
+        max: 100,
+        step: 1,
+      },
+      {
+        key: "quality",
+        label: "输出质量 (10-100)",
+        type: "number",
+        min: 10,
+        max: 100,
+        step: 1,
+      },
+    ],
+    summarizeInline: (p) => {
+      const preset = String(p.aspectPreset || "1:1");
+      if (preset === "custom") {
+        return `自定义区域 · ${String(p.width || "80")}%×${String(p.height || "80")}%`;
+      }
+      return `居中裁切 · ${preset}`;
+    },
+    summarizeKv: (p) => [
+      {
+        label: "裁切",
+        value:
+          String(p.aspectPreset || "1:1") === "custom"
+            ? `${String(p.width || "80")}%×${String(p.height || "80")}%`
+            : `居中 ${String(p.aspectPreset || "1:1")}`,
+      },
+    ],
+  },
+  {
     kind: "image_watermark",
     title: "图片加水印",
     shortDesc: "中文文字斜向平铺或透明 Logo 水印",
@@ -1308,6 +1573,84 @@ export const NODE_DEF_MAP: Record<string, NodeDefinition> = Object.fromEntries(
   NODE_DEFINITIONS.map((d) => [d.kind, d]),
 );
 
+const BUILTIN_NODE_KINDS = new Set(NODE_DEFINITIONS.map((d) => d.kind));
+let dynamicPluginNodeDefs: NodeDefinition[] = [];
+
+/** Dynamically register/replace active plugin workflow nodes without mutating built-in definitions. */
+export function syncPluginWorkflowNodes(
+  descriptors: Array<{
+    kind: string;
+    plugin_id: string;
+    plugin_name: string;
+    plugin_version: string;
+    title: string;
+    short_desc: string;
+    icon_name?: string;
+    input_type: "any" | "video" | "audio" | "pdf" | "office" | "image";
+    output_type: "any" | "video" | "audio" | "pdf" | "office" | "image";
+    multi_input?: boolean;
+    default_params?: Record<string, unknown>;
+    fields?: NodeDefinition["fields"];
+  }>,
+): void {
+  // Remove previously registered plugin kinds from NODE_DEF_MAP
+  for (const key of Object.keys(NODE_DEF_MAP)) {
+    if (!BUILTIN_NODE_KINDS.has(key)) {
+      delete NODE_DEF_MAP[key];
+    }
+  }
+  const nextDefs: NodeDefinition[] = [];
+  for (const d of descriptors) {
+    if (!d.kind || BUILTIN_NODE_KINDS.has(d.kind)) continue;
+    const def: NodeDefinition = {
+      kind: d.kind,
+      title: d.title,
+      shortDesc: d.short_desc,
+      category: "plugin",
+      iconName: "plug",
+      inputType: d.input_type || "any",
+      outputType: d.output_type || "any",
+      multiInput: Boolean(d.multi_input),
+      pluginMeta: {
+        pluginId: d.plugin_id,
+        pluginName: d.plugin_name,
+        pluginVersion: d.plugin_version,
+      },
+      defaultParams: { ...(d.default_params || {}) },
+      fields: Array.isArray(d.fields) ? d.fields : [],
+      summarizeInline: () => `${d.plugin_name} v${d.plugin_version}`,
+      summarizeKv: () => [
+        { label: "插件", value: d.plugin_name },
+        { label: "版本", value: `v${d.plugin_version}` },
+      ],
+    };
+    NODE_DEF_MAP[def.kind] = def;
+    nextDefs.push(def);
+  }
+  dynamicPluginNodeDefs = nextDefs;
+}
+
+export function getAllNodeDefinitions(): NodeDefinition[] {
+  return [...NODE_DEFINITIONS, ...dynamicPluginNodeDefs];
+}
+
+/** Return downstream nodes compatible with `outType`, prioritized for quick one-click chaining. */
+export function getCompatibleNextNodes(
+  outType: PortMediaType | null,
+): NodeDefinition[] {
+  if (!outType) return [];
+  const candidates = getAllNodeDefinitions().filter(
+    (def) => def.inputType !== null && isPortCompatible(outType, def.inputType),
+  );
+  const score = (def: NodeDefinition): number => {
+    if (def.kind === "file_output") return 0;
+    if (def.inputType === outType) return 1;
+    if (def.inputType === "any" && def.category !== "plugin") return 2;
+    return 3;
+  };
+  return candidates.sort((a, b) => score(a) - score(b));
+}
+
 export function createWorkflowNode(
   kind: string,
   position: { x: number; y: number },
@@ -1343,6 +1686,10 @@ function buildTemplate(
   description: string,
   nodes: WorkflowNode[],
   edges: WorkflowEdge[],
+  options?: {
+    starter?: boolean;
+    groups?: WorkflowStageGroup[];
+  },
 ): SavedWorkflow {
   return {
     id,
@@ -1351,12 +1698,68 @@ function buildTemplate(
     layoutDirection: "TB",
     updatedAt: Date.now(),
     builtIn: true,
+    ...(options?.starter ? { starter: true } : {}),
     nodes: computeAutoLayout(nodes, edges, "TB"),
     edges,
+    ...(options?.groups && options.groups.length > 0 ? { groups: options.groups } : {}),
   };
 }
 
 export const BUILTIN_WORKFLOWS: SavedWorkflow[] = [
+  buildTemplate(
+    "tpl_starter_image_compress",
+    "快速入门：图片一键瘦身",
+    "最简 3 节点模板：导入图片、均衡压缩去 EXIF 后直接导出预览",
+    [
+      createWorkflowNode("file_input", { x: 0, y: 0 }, {
+        id: "st_img_in",
+        label: "图片素材导入",
+        params: { mediaType: "image", sampleFiles: "" },
+      }),
+      createWorkflowNode("image_compress", { x: 0, y: 0 }, {
+        id: "st_img_comp",
+        label: "图片压缩瘦身",
+        params: { preset: "balanced", quality: "80", stripExif: true },
+      }),
+      createWorkflowNode("file_output", { x: 0, y: 0 }, {
+        id: "st_img_out",
+        label: "导出瘦身成品",
+        params: { outputName: "优化图片", autoPreview: true },
+      }),
+    ],
+    [
+      { id: "ste1", source: "st_img_in", target: "st_img_comp" },
+      { id: "ste2", source: "st_img_comp", target: "st_img_out" },
+    ],
+    { starter: true },
+  ),
+  buildTemplate(
+    "tpl_starter_office_pdf",
+    "快速入门：文档一键转 PDF",
+    "最简 3 节点模板：批量导入 Word / PPT，双引擎高保真转为 PDF 导出",
+    [
+      createWorkflowNode("file_input", { x: 0, y: 0 }, {
+        id: "st_doc_in",
+        label: "文档素材导入",
+        params: { mediaType: "office", sampleFiles: "" },
+      }),
+      createWorkflowNode("office_to_pdf", { x: 0, y: 0 }, {
+        id: "st_doc_pdf",
+        label: "Word / PPT 转 PDF",
+        params: { engine: "auto" },
+      }),
+      createWorkflowNode("file_output", { x: 0, y: 0 }, {
+        id: "st_doc_out",
+        label: "导出 PDF",
+        params: { outputName: "交付文档", autoPreview: true },
+      }),
+    ],
+    [
+      { id: "sde1", source: "st_doc_in", target: "st_doc_pdf" },
+      { id: "sde2", source: "st_doc_pdf", target: "st_doc_out" },
+    ],
+    { starter: true },
+  ),
   buildTemplate(
     "tpl_av_trim_concat",
     "视频音频裁剪后拼接",
@@ -1412,6 +1815,22 @@ export const BUILTIN_WORKFLOWS: SavedWorkflow[] = [
       { id: "e6", source: "n_concat", target: "n_enhance" },
       { id: "e7", source: "n_enhance", target: "n_out" },
     ],
+    {
+      groups: [
+        {
+          id: "grp_av_prep",
+          title: "素材提音与精裁",
+          color: "amber",
+          nodeIds: ["n_vid_in", "n_extract", "n_trim_1", "n_aud_in", "n_trim_2"],
+        },
+        {
+          id: "grp_av_deliver",
+          title: "拼接母带与交付",
+          color: "sage",
+          nodeIds: ["n_concat", "n_enhance", "n_out"],
+        },
+      ],
+    },
   ),
   buildTemplate(
     "tpl_doc_archive_pdf",
@@ -1462,6 +1881,22 @@ export const BUILTIN_WORKFLOWS: SavedWorkflow[] = [
       { id: "de5", source: "d_merge", target: "d_compress" },
       { id: "de6", source: "d_compress", target: "d_out" },
     ],
+    {
+      groups: [
+        {
+          id: "grp_doc_sources",
+          title: "多源格式转 PDF",
+          color: "slate",
+          nodeIds: ["d_office_in", "d_to_pdf", "d_img_in", "d_img_pdf"],
+        },
+        {
+          id: "grp_doc_archive",
+          title: "合并压缩归档",
+          color: "sage",
+          nodeIds: ["d_merge", "d_compress", "d_out"],
+        },
+      ],
+    },
   ),
   buildTemplate(
     "tpl_video_trim_compress_gif",
