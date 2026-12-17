@@ -7,12 +7,62 @@ export interface DependencyStatus {
   version?: string | null;
 }
 
+export interface EngineSettings {
+  version?: number;
+  custom_output_dir: string;
+  custom_libreoffice_path: string;
+  custom_ffmpeg_path: string;
+  auto_cleanup_enabled: boolean;
+  upload_retention_hours: number;
+  temp_retention_hours: number;
+  output_retention_days: number;
+  task_history_limit: number;
+}
+
+export type StorageBucketName = "temp" | "uploads" | "outputs";
+
+export interface StorageBucketStats {
+  path: string;
+  label: string;
+  files: number;
+  bytes: number;
+}
+
+export interface StorageGcRecord {
+  ran_at: number;
+  trigger: string;
+  targets: StorageBucketName[];
+  removed_files: number;
+  freed_bytes: number;
+  skipped_files: number;
+}
+
+export interface StorageSummary {
+  workspace_dir: string;
+  total_files: number;
+  total_bytes: number;
+  buckets: Record<StorageBucketName, StorageBucketStats>;
+  policy: {
+    auto_cleanup_enabled: boolean;
+    upload_retention_hours: number;
+    temp_retention_hours: number;
+    output_retention_days: number;
+    task_history_limit: number;
+  };
+  last_gc: StorageGcRecord | null;
+}
+
+export interface StorageCleanupResult extends StorageGcRecord {
+  summary: StorageSummary;
+}
+
 export interface HealthStatus {
   status: string;
   version: string;
   platform: string;
   python_version: string;
   output_dir: string;
+  settings?: EngineSettings;
   dependencies: {
     ffmpeg: DependencyStatus;
     ffprobe: DependencyStatus;
@@ -60,6 +110,7 @@ export interface TaskRecord {
   output_path?: string | null;
   output_name?: string | null;
   output_dir?: string | null;
+  output_exists?: boolean | null;
   input_size_bytes?: number | null;
   output_size_bytes?: number | null;
   elapsed_sec?: number | null;
@@ -191,15 +242,40 @@ async function buildAuthHeaders(base: string, extra?: HeadersInit): Promise<Head
   return headers;
 }
 
+let _pairHashListenerBound = false;
+let _lastAttemptedPairCode: string | null = null;
+
+async function tryPairFromHash(): Promise<boolean> {
+  if (!isLocalViteOrigin()) return false;
+  const code = new URLSearchParams(location.hash.slice(1)).get("omni-pair");
+  if (!code || code === _lastAttemptedPairCode) return false;
+  _lastAttemptedPairCode = code;
+  history.replaceState(null, "", location.pathname + location.search);
+  try {
+    const res = await fetch("/api/browser-pair", {
+      method: "POST",
+      credentials: "same-origin",
+      redirect: "error",
+      headers: { "X-Omni-Pair": code },
+    });
+    if (res.ok) {
+      window.dispatchEvent(new CustomEvent("omni:paired"));
+      return true;
+    }
+  } catch {
+    // ignore network failure
+  }
+  return false;
+}
+
 export async function initializeDesktopAccess(): Promise<void> {
   if (isLocalViteOrigin()) {
-    const code = new URLSearchParams(location.hash.slice(1)).get("omni-pair");
-    if (code) {
-      history.replaceState(null, "", location.pathname + location.search);
-      await fetch("/api/browser-pair", {
-        method: "POST", credentials: "same-origin", redirect: "error",
-        headers: { "X-Omni-Pair": code },
-      }).catch(() => undefined);
+    await tryPairFromHash();
+    if (!_pairHashListenerBound && typeof window !== "undefined") {
+      _pairHashListenerBound = true;
+      window.addEventListener("hashchange", () => {
+        void tryPairFromHash();
+      });
     }
   }
   if (!isTauriRuntime()) return;
@@ -314,12 +390,24 @@ export async function fetchHealth(refresh = false): Promise<HealthStatus> {
   );
 }
 
-export async function updateEngineSettings(payload: {
-  custom_output_dir: string;
-  custom_libreoffice_path: string;
-  custom_ffmpeg_path: string;
-}): Promise<HealthStatus> {
+export async function updateEngineSettings(
+  payload: Partial<EngineSettings>,
+): Promise<HealthStatus> {
   return requestJson<HealthStatus>("/api/v1/settings", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchStorageSummary(): Promise<StorageSummary> {
+  return requestJson<StorageSummary>("/api/v1/storage/summary");
+}
+
+export async function cleanupStorage(payload: {
+  targets: StorageBucketName[];
+  older_than_hours?: number;
+}): Promise<StorageCleanupResult> {
+  return requestJson<StorageCleanupResult>("/api/v1/storage/cleanup", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -456,6 +544,48 @@ export async function watermarkPdf(payload: {
   return data.tasks;
 }
 
+export interface PdfWatermarkPreviewReq {
+  file_id: string;
+  page?: number;
+  mode: "text" | "image";
+  text?: string;
+  watermark_file_id?: string | null;
+  position: "tile" | "center" | "top_left" | "top_right" | "bottom_left" | "bottom_right";
+  opacity: number;
+  font_size: number;
+  angle: number;
+  color: string;
+  scale_ratio?: number;
+}
+
+export async function fetchPdfWatermarkPreview(
+  payload: PdfWatermarkPreviewReq,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const base = getApiBase();
+  await ensureDesktopSession();
+  const headers = await buildAuthHeaders(base, { "Content-Type": "application/json" });
+  const res = await fetch(`${base}/api/v1/pdf/watermark/preview`, {
+    method: "POST",
+    signal,
+    redirect: "error",
+    credentials: base === trustedEngineOrigin || base === "" ? "include" : "omit",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `水印样张渲染失败 (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiHttpError(res.status, detail);
+  }
+  return res.blob();
+}
+
 export async function encryptPdf(payload: {
   file_ids: string[];
   user_password: string;
@@ -544,6 +674,22 @@ export async function watermarkImages(payload: {
   return data.tasks;
 }
 
+export async function cropImages(payload: {
+  file_ids: string[];
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  normalized?: boolean;
+  quality?: number;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/image/crop", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
 // Video toolkit endpoints
 export async function compressVideos(payload: {
   file_ids: string[];
@@ -607,8 +753,77 @@ export async function ocrExtract(payload: {
   dpi?: number;
   merge_output?: boolean;
   output_name?: string;
+  page_range?: string;
 }): Promise<TaskRecord[]> {
   const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/ocr/extract", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.tasks;
+}
+
+// Document Scan endpoints (photo-to-scan enhance & digital-to-scan simulate)
+export type ScanMode = "enhance" | "simulate";
+export type ScanColorMode = "color" | "gray" | "bw";
+export type ScanOutputFormat = "jpg" | "png" | "pdf";
+export type ScanPageSize = "a4" | "a4_auto" | "original";
+
+export interface ScanParams {
+  mode: ScanMode;
+  color_mode: ScanColorMode;
+  strength: number; // 0.0 .. 1.0
+  auto_deskew: boolean;
+  sharpen: boolean;
+  tilt_deg: number; // 0.0 .. 2.5
+  paper_texture: boolean;
+  ink_grain: boolean;
+  seed?: number;
+}
+
+export interface ScanPreviewReq extends ScanParams {
+  file_id: string;
+  page?: number;
+}
+
+export interface ScanProcessReq extends ScanParams {
+  file_ids: string[];
+  output_format?: ScanOutputFormat;
+  merge_pdf?: boolean;
+  page_size?: ScanPageSize;
+  dpi?: number;
+  output_name?: string;
+}
+
+export async function fetchScanPreview(
+  payload: ScanPreviewReq,
+  signal?: AbortSignal,
+): Promise<Blob> {
+  const base = getApiBase();
+  await ensureDesktopSession();
+  const headers = await buildAuthHeaders(base, { "Content-Type": "application/json" });
+  const res = await fetch(`${base}/api/v1/scan/preview`, {
+    method: "POST",
+    signal,
+    redirect: "error",
+    credentials: base === trustedEngineOrigin || base === "" ? "include" : "omit",
+    headers,
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `样张预览渲染失败 (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // ignore non-json error body
+    }
+    throw new ApiHttpError(res.status, detail);
+  }
+  return res.blob();
+}
+
+export async function processScan(payload: ScanProcessReq): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>("/api/v1/scan/process", {
     method: "POST",
     body: JSON.stringify(payload),
   });
@@ -696,6 +911,10 @@ export async function getTask(taskId: string): Promise<TaskRecord> {
 
 export async function cancelTask(taskId: string): Promise<void> {
   await requestJson(`/api/v1/tasks/${taskId}/cancel`, { method: "POST" });
+}
+
+export async function deleteTask(taskId: string): Promise<void> {
+  await requestJson(`/api/v1/tasks/${taskId}`, { method: "DELETE" });
 }
 
 export async function clearFinishedTasks(): Promise<void> {
@@ -952,4 +1171,195 @@ export function subscribeTaskEvents(
   });
 
   return cleanup;
+}
+
+/** Promote a finished task output into the shared file registry for instant cross-tool handoff. */
+export async function promoteTaskOutput(taskId: string): Promise<UploadedFile> {
+  const data = await requestJson<{ file: UploadedFile }>(
+    `/api/v1/tasks/${taskId}/promote`,
+    { method: "POST" },
+  );
+  return data.file;
+}
+
+/** Bundle multiple finished task outputs into one ZIP and trigger a browser download. */
+export async function batchDownloadTasks(taskIds: string[]): Promise<void> {
+  if (taskIds.length === 0) return;
+  const base = getApiBase();
+  await ensureDesktopSession();
+  const headers = await buildAuthHeaders(base, {
+    "Content-Type": "application/json",
+  });
+  const res = await fetch(`${base}/api/v1/tasks/batch-download`, {
+    method: "POST",
+    redirect: "error",
+    credentials: base === trustedEngineOrigin || base === "" ? "include" : "omit",
+    headers,
+    body: JSON.stringify({ task_ids: taskIds }),
+  });
+  if (!res.ok) {
+    let detail = `批量打包下载失败 (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      // ignore
+    }
+    throw new ApiHttpError(res.status, detail);
+  }
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `OmniToolbox_outputs_${taskIds.length}.zip`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+// ---------------------------------------------------------------------------
+// Modular Plugin System & Audio Adapter Extensions
+// ---------------------------------------------------------------------------
+
+export type AppEdition = "public" | "dev";
+export type PluginTier = "standard" | "dev" | "local";
+export type PluginStatus = "loaded" | "disabled" | "error" | "incompatible";
+
+export interface PluginWorkflowNodeDescriptor {
+  kind: string;
+  plugin_id: string;
+  plugin_name: string;
+  plugin_version: string;
+  node_key: string;
+  title: string;
+  short_desc: string;
+  category: "plugin";
+  icon_name: string;
+  input_type: "any" | "video" | "audio" | "pdf" | "office" | "image";
+  output_type: "any" | "video" | "audio" | "pdf" | "office" | "image";
+  multi_input: boolean;
+  default_params: Record<string, unknown>;
+  fields: {
+    key: string;
+    label: string;
+    type: "text" | "password" | "select" | "number" | "toggle" | "files" | "logo_file" | "time";
+    placeholder?: string;
+    options?: { value: string; label: string }[];
+    min?: number;
+    max?: number;
+    step?: number;
+    helper?: string;
+  }[];
+}
+
+export interface BackendPluginRecord {
+  id: string;
+  name: string;
+  version: string;
+  api_version: string;
+  tier: PluginTier;
+  source: "builtin" | "dev" | "local";
+  description: string;
+  author: string;
+  capabilities: string[];
+  status: PluginStatus;
+  enabled: boolean;
+  error: string | null;
+  loaded_at: number | null;
+  workflow_nodes: PluginWorkflowNodeDescriptor[];
+}
+
+export interface AudioAdapterRecord {
+  adapter_id: string;
+  plugin_id: string;
+  display_name: string;
+  extensions: string[];
+  priority: number;
+  is_authorized_decoder: boolean;
+  description: string;
+}
+
+export interface PluginRegistrySnapshot {
+  edition: AppEdition;
+  locked: boolean;
+  allow_local_plugins: boolean;
+  allow_dev_tools: boolean;
+  api_version: string;
+  local_plugins_dir: string | null;
+  plugins: BackendPluginRecord[];
+  audio_adapters: AudioAdapterRecord[];
+  workflow_nodes: PluginWorkflowNodeDescriptor[];
+}
+
+export interface PluginDiagnosticsSnapshot {
+  edition: {
+    edition: AppEdition;
+    locked: boolean;
+    allow_local_plugins: boolean;
+    allow_dev_tools: boolean;
+    dev_modules_present: boolean;
+  };
+  api_version: string;
+  local_plugins_dir: string;
+  plugin_counts: {
+    total: number;
+    loaded: number;
+    disabled: number;
+    error: number;
+    incompatible: number;
+  };
+  audio_adapter_count: number;
+  workflow_node_count: number;
+}
+
+export async function fetchPlugins(): Promise<PluginRegistrySnapshot> {
+  return requestJson<PluginRegistrySnapshot>("/api/v1/plugins");
+}
+
+export async function enablePlugin(pluginId: string): Promise<{
+  plugin: BackendPluginRecord;
+  audio_adapters: AudioAdapterRecord[];
+  workflow_nodes: PluginWorkflowNodeDescriptor[];
+}> {
+  return requestJson(`/api/v1/plugins/${encodeURIComponent(pluginId)}/enable`, {
+    method: "POST",
+  });
+}
+
+export async function disablePlugin(pluginId: string): Promise<{
+  plugin: BackendPluginRecord;
+  audio_adapters: AudioAdapterRecord[];
+  workflow_nodes: PluginWorkflowNodeDescriptor[];
+}> {
+  return requestJson(`/api/v1/plugins/${encodeURIComponent(pluginId)}/disable`, {
+    method: "POST",
+  });
+}
+
+export async function reloadLocalPlugins(): Promise<{
+  plugins: BackendPluginRecord[];
+  audio_adapters: AudioAdapterRecord[];
+  workflow_nodes: PluginWorkflowNodeDescriptor[];
+}> {
+  return requestJson("/api/v1/plugins/reload", { method: "POST" });
+}
+
+export async function fetchPluginDiagnostics(): Promise<PluginDiagnosticsSnapshot> {
+  return requestJson<PluginDiagnosticsSnapshot>("/api/v1/plugins/diagnostics");
+}
+
+export async function executePluginWorkflowNode(payload: {
+  node_kind: string;
+  file_ids: string[];
+  params: Record<string, unknown>;
+}): Promise<TaskRecord[]> {
+  const data = await requestJson<{ tasks: TaskRecord[] }>(
+    "/api/v1/plugins/workflow/execute",
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    },
+  );
+  return data.tasks;
 }

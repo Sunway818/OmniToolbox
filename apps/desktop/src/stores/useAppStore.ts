@@ -1,7 +1,9 @@
 import { create } from "zustand";
 import {
+  ApiHttpError,
   cancelTask,
   clearFinishedTasks,
+  deleteTask,
   ensureDesktopSession,
   fetchHealth,
   HealthStatus,
@@ -20,6 +22,7 @@ export interface WorkflowSessionDraft {
   selectedNodeId: string | null;
   nodes: unknown[];
   edges: unknown[];
+  groups?: unknown[];
 }
 
 export type StudioDomain = "docs" | "image" | "audio" | "workflow";
@@ -32,9 +35,11 @@ export type ZoneId =
   | "img-compress"
   | "img-convert"
   | "img-resize"
+  | "img-crop"
   | "img-watermark"
   | "img-pdf"
   | "img-ocr"
+  | "img-scan"
   | "audio-extract"
   | "audio-transcode"
   | "audio-edit"
@@ -91,9 +96,12 @@ export function mergeTaskRecord(
   return incoming;
 }
 
+export type HealthStatusKind = "unknown" | "ok" | "unpaired" | "offline";
+
 interface AppState {
   domain: StudioDomain;
   activeZone: ZoneId;
+  previousZoneBeforeSettings: ZoneId | null;
   pendingAction: string | null;
   lastZoneByDomain: Record<StudioDomain, ZoneId>;
   darkMode: boolean;
@@ -102,6 +110,7 @@ interface AppState {
   health: HealthStatus | null;
   healthLoading: boolean;
   healthError: string | null;
+  healthStatusKind: HealthStatusKind;
   tasks: TaskRecord[];
   /** Per-workspace/tool-bucket persisted file queues (survive switching studios & sub-zones). */
   zoneFiles: Record<string, UploadedFile[]>;
@@ -122,7 +131,14 @@ interface AppState {
   setWorkflowSessionDraft: (draft: WorkflowSessionDraft | null) => void;
   setDomain: (domain: StudioDomain) => void;
   setActiveZone: (zone: ZoneId) => void;
+  exitSettings: () => void;
   jumpToTool: (zone: ZoneId, subAction?: string) => void;
+  handoffFileToTool: (
+    file: UploadedFile,
+    targetZone: ZoneId,
+    subAction?: string,
+    singleFileMode?: boolean,
+  ) => void;
   consumePendingAction: () => string | null;
   setSpotlightOpen: (open: boolean) => void;
   setMobileNavOpen: (open: boolean) => void;
@@ -131,6 +147,7 @@ interface AppState {
   loadTasks: () => Promise<void>;
   enqueueTasks: (newTasks: TaskRecord[]) => void;
   cancelTaskById: (taskId: string) => Promise<void>;
+  removeTaskById: (taskId: string) => Promise<void>;
   clearDoneTasks: () => Promise<void>;
 }
 
@@ -216,6 +233,7 @@ export const useAppStore = create<AppState>((set, get) => {
   return {
     domain: "docs",
     activeZone: "doc-pdf",
+    previousZoneBeforeSettings: null,
     pendingAction: null,
     lastZoneByDomain: {
       docs: "doc-pdf",
@@ -229,6 +247,7 @@ export const useAppStore = create<AppState>((set, get) => {
     health: null,
     healthLoading: false,
     healthError: null,
+    healthStatusKind: "unknown",
     tasks: [],
     zoneFiles: {},
     zoneRecentTaskIds: {},
@@ -291,13 +310,31 @@ export const useAppStore = create<AppState>((set, get) => {
       set((state) => ({
         domain,
         activeZone: state.lastZoneByDomain[domain],
+        previousZoneBeforeSettings: null,
         pendingAction: null,
       })),
 
     setActiveZone: (zone) =>
       set((state) => {
         if (zone === "settings") {
-          return { activeZone: "settings", pendingAction: null, mobileNavOpen: false };
+          if (state.activeZone === "settings") {
+            const back =
+              state.previousZoneBeforeSettings ||
+              state.lastZoneByDomain[state.domain] ||
+              "doc-pdf";
+            return {
+              activeZone: back,
+              previousZoneBeforeSettings: null,
+              pendingAction: null,
+              mobileNavOpen: false,
+            };
+          }
+          return {
+            activeZone: "settings",
+            previousZoneBeforeSettings: state.activeZone,
+            pendingAction: null,
+            mobileNavOpen: false,
+          };
         }
         const nextDomain: StudioDomain =
           zone.startsWith("audio-") || zone.startsWith("video-")
@@ -310,6 +347,7 @@ export const useAppStore = create<AppState>((set, get) => {
         return {
           domain: nextDomain,
           activeZone: zone,
+          previousZoneBeforeSettings: null,
           pendingAction: null,
           mobileNavOpen: false,
           lastZoneByDomain: {
@@ -319,11 +357,39 @@ export const useAppStore = create<AppState>((set, get) => {
         };
       }),
 
+    exitSettings: () =>
+      set((state) => {
+        if (state.activeZone !== "settings") return {};
+        const back =
+          state.previousZoneBeforeSettings ||
+          state.lastZoneByDomain[state.domain] ||
+          "doc-pdf";
+        const nextDomain: StudioDomain =
+          back.startsWith("audio-") || back.startsWith("video-")
+            ? "audio"
+            : back.startsWith("img-")
+              ? "image"
+              : back === "workflow-studio"
+                ? "workflow"
+                : "docs";
+        return {
+          domain: nextDomain,
+          activeZone: back,
+          previousZoneBeforeSettings: null,
+          pendingAction: null,
+          mobileNavOpen: false,
+        };
+      }),
+
     jumpToTool: (zone, subAction) =>
       set((state) => {
         if (zone === "settings") {
           return {
             activeZone: "settings",
+            previousZoneBeforeSettings:
+              state.activeZone === "settings"
+                ? state.previousZoneBeforeSettings
+                : state.activeZone,
             pendingAction: null,
             spotlightOpen: false,
             mobileNavOpen: false,
@@ -340,12 +406,71 @@ export const useAppStore = create<AppState>((set, get) => {
         return {
           domain: nextDomain,
           activeZone: zone,
+          previousZoneBeforeSettings: null,
           pendingAction: subAction ?? null,
           spotlightOpen: false,
           mobileNavOpen: false,
           lastZoneByDomain: {
             ...state.lastZoneByDomain,
             [nextDomain]: zone,
+          },
+        };
+      }),
+
+    handoffFileToTool: (file, targetZone, subAction, singleFileMode = false) =>
+      set((state) => {
+        const nextDomain: StudioDomain =
+          targetZone.startsWith("audio-") || targetZone.startsWith("video-")
+            ? "audio"
+            : targetZone.startsWith("img-")
+              ? "image"
+              : targetZone === "workflow-studio"
+                ? "workflow"
+                : "docs";
+
+        let bucket = "";
+        if (targetZone.startsWith("doc-")) {
+          const act =
+            subAction ||
+            (targetZone === "doc-word"
+              ? "pdf-to-word"
+              : targetZone === "doc-ppt"
+                ? "pdf-to-ppt"
+                : targetZone === "doc-images"
+                  ? "pdf-to-images"
+                  : "pdf-compress");
+          bucket = `doc:${act}`;
+        } else if (targetZone.startsWith("img-")) {
+          bucket = `img:${targetZone}`;
+        } else if (targetZone === "audio-edit") {
+          bucket = `audio:audio-edit:${subAction === "concat" ? "concat" : "trim"}`;
+        } else if (targetZone.startsWith("audio-")) {
+          bucket = `audio:${targetZone}`;
+        } else if (targetZone.startsWith("video-")) {
+          bucket = `video:${targetZone}`;
+        }
+
+        const prevFiles = bucket ? (state.zoneFiles[bucket] ?? []) : [];
+        const nextFiles = singleFileMode
+          ? [file]
+          : [file, ...prevFiles.filter((f) => f.file_id !== file.file_id)];
+
+        return {
+          domain: nextDomain,
+          activeZone: targetZone,
+          previousZoneBeforeSettings: null,
+          pendingAction: subAction ?? null,
+          spotlightOpen: false,
+          mobileNavOpen: false,
+          zoneSubAction: subAction
+            ? { ...state.zoneSubAction, [targetZone]: subAction }
+            : state.zoneSubAction,
+          zoneFiles: bucket
+            ? { ...state.zoneFiles, [bucket]: nextFiles }
+            : state.zoneFiles,
+          lastZoneByDomain: {
+            ...state.lastZoneByDomain,
+            [nextDomain]: targetZone,
           },
         };
       }),
@@ -362,7 +487,14 @@ export const useAppStore = create<AppState>((set, get) => {
     toggleDarkMode: () =>
       set((state) => {
         const next = !state.darkMode;
-        document.documentElement.classList.toggle("dark", next);
+        const root = document.documentElement;
+        root.classList.add("theme-switching");
+        root.classList.toggle("dark", next);
+        // Force synchronous style flush so CSS variables update in one atomic frame (no white-on-white flash)
+        void root.offsetHeight;
+        window.requestAnimationFrame(() => {
+          root.classList.remove("theme-switching");
+        });
         localStorage.setItem("omni_theme", next ? "dark" : "light");
         return { darkMode: next };
       }),
@@ -372,11 +504,18 @@ export const useAppStore = create<AppState>((set, get) => {
       try {
         await ensureDesktopSession();
         const health = await fetchHealth();
-        set({ health, healthError: null, healthLoading: false });
+        set({
+          health,
+          healthError: null,
+          healthStatusKind: "ok",
+          healthLoading: false,
+        });
       } catch (err) {
+        const isUnpaired = err instanceof ApiHttpError && err.status === 401;
         set({
           health: null,
           healthError: err instanceof Error ? err.message : "无法连接到本地引擎",
+          healthStatusKind: isUnpaired ? "unpaired" : "offline",
           healthLoading: false,
         });
       }
@@ -442,6 +581,22 @@ export const useAppStore = create<AppState>((set, get) => {
 
     cancelTaskById: async (taskId) => {
       await cancelTask(taskId);
+    },
+
+    removeTaskById: async (taskId) => {
+      try {
+        await deleteTask(taskId);
+      } catch {
+        // If already cleaned on backend (e.g. after engine restart), still remove local snapshot
+      }
+      const unsub = activeSubscriptions.get(taskId);
+      if (unsub) {
+        activeSubscriptions.delete(taskId);
+        unsub();
+      }
+      set((state) => ({
+        tasks: state.tasks.filter((t) => t.task_id !== taskId),
+      }));
     },
 
     clearDoneTasks: async () => {

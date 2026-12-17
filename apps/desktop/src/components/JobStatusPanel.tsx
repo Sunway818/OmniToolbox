@@ -1,6 +1,8 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertCircle,
+  Archive,
   Check,
   ChevronDown,
   ChevronUp,
@@ -10,27 +12,106 @@ import {
   Download,
   Eye,
   FolderOpen,
+  Forward,
+  Loader2,
   Lock,
   Play,
   RotateCcw,
   X,
 } from "lucide-react";
 import {
+  batchDownloadTasks,
   fetchTaskRawText,
   getDownloadUrl,
   getTaskRawUrl,
   isTauriRuntime,
+  promoteTaskOutput,
   TaskRecord,
 } from "../api/client";
-import { useAppStore } from "../stores/useAppStore";
+import { useAppStore, ZoneId } from "../stores/useAppStore";
 import { InlineAudioPlayer } from "./preview/InlineAudioPlayer";
 import { OcrCompareModal } from "./preview/OcrCompareModal";
 import { QuickLookModal } from "./preview/QuickLookModal";
+
+interface HandoffTarget {
+  label: string;
+  zone: ZoneId;
+  subAction?: string;
+  singleFileMode?: boolean;
+}
+
+const IMAGE_HANDOFF_EXTS = new Set([".png", ".jpg", ".jpeg", ".webp", ".bmp"]);
+const VIDEO_HANDOFF_EXTS = new Set([".mp4", ".mov", ".mkv", ".webm", ".avi", ".flv"]);
+
+function getHandoffTargets(ext: string, isEncrypted: boolean): HandoffTarget[] {
+  if (ext === ".pdf") {
+    if (isEncrypted) {
+      return [
+        { label: "PDF 解密", zone: "doc-pdf", subAction: "pdf-security", singleFileMode: true },
+      ];
+    }
+    return [
+      { label: "PDF 体积压缩", zone: "doc-pdf", subAction: "pdf-compress" },
+      { label: "PDF 拆分 · 旋转", zone: "doc-pdf", subAction: "pdf-split", singleFileMode: true },
+      { label: "PDF 添加水印", zone: "doc-pdf", subAction: "pdf-watermark" },
+      { label: "PDF 加密保护", zone: "doc-pdf", subAction: "pdf-security", singleFileMode: true },
+      { label: "PDF 扫描件处理", zone: "doc-pdf", subAction: "pdf-scan" },
+      { label: "PDF 离线 OCR", zone: "doc-pdf", subAction: "pdf-ocr" },
+      { label: "PDF 转 Word", zone: "doc-word", subAction: "pdf-to-word" },
+      { label: "PDF 转高清图片", zone: "doc-images", subAction: "pdf-to-images" },
+    ];
+  }
+  if (IMAGE_HANDOFF_EXTS.has(ext)) {
+    return [
+      { label: "图片压缩瘦身", zone: "img-compress" },
+      { label: "图片格式互转", zone: "img-convert" },
+      { label: "缩放与旋转", zone: "img-resize" },
+      { label: "图片裁剪", zone: "img-crop", singleFileMode: true },
+      { label: "图片加水印", zone: "img-watermark" },
+      { label: "图片合成 PDF", zone: "img-pdf" },
+      { label: "扫描件制作", zone: "img-scan" },
+      { label: "图片识字 (OCR)", zone: "img-ocr" },
+    ];
+  }
+  if (AUDIO_OUTPUT_EXTS.has(ext)) {
+    return [
+      { label: "音频格式互转", zone: "audio-transcode" },
+      { label: "音频精准裁剪", zone: "audio-edit", subAction: "trim", singleFileMode: true },
+      { label: "多段音频拼接", zone: "audio-edit", subAction: "concat" },
+      { label: "压缩与响度标准化", zone: "audio-enhance" },
+    ];
+  }
+  if (VIDEO_HANDOFF_EXTS.has(ext)) {
+    return [
+      { label: "视频压缩瘦身", zone: "video-compress" },
+      { label: "视频精准裁剪", zone: "video-trim", singleFileMode: true },
+      { label: "视频格式互转", zone: "video-convert" },
+      { label: "视频转高清 GIF", zone: "video-gif", singleFileMode: true },
+      { label: "视频提取音频", zone: "audio-extract" },
+    ];
+  }
+  return [];
+}
 
 interface JobStatusPanelProps {
   taskIds: string[];
   onReprocess: () => void;
   onDismiss: () => void;
+  onForceOcr?: () => void;
+}
+
+const SIZE_COMPARE_EXCLUDED_KINDS = new Set([
+  "ocr_extract",
+  "audio_extract",
+  "pdf_to_images",
+  "pdf_to_word",
+  "pdf_to_ppt",
+  "video_to_gif",
+]);
+
+function cleanDisplayName(name?: string | null): string {
+  if (!name) return "";
+  return name.replace(/^(?:[0-9a-f]{12}_)+/i, "") || name;
 }
 
 const AUDIO_OUTPUT_EXTS = new Set([".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"]);
@@ -69,13 +150,66 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
   taskIds,
   onReprocess,
   onDismiss,
+  onForceOcr,
 }) => {
-  const { tasks, cancelTaskById } = useAppStore();
+  const { tasks, activeZone, zoneSubAction, cancelTaskById, handoffFileToTool } = useAppStore();
   const [auditionTaskId, setAuditionTaskId] = useState<string | null>(null);
   const [previewTask, setPreviewTask] = useState<TaskRecord | null>(null);
   const [compareTask, setCompareTask] = useState<TaskRecord | null>(null);
   const [expandedOcrIds, setExpandedOcrIds] = useState<Record<string, boolean>>({});
   const [copiedTaskId, setCopiedTaskId] = useState<string | null>(null);
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [handoffBusyId, setHandoffBusyId] = useState<string | null>(null);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [handoffMenu, setHandoffMenu] = useState<{
+    task: TaskRecord;
+    targets: HandoffTarget[];
+    top: number;
+    left: number;
+    openUp: boolean;
+  } | null>(null);
+  const handoffMenuRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const prevTaskSigRef = useRef<string>("");
+  const taskSig = taskIds.join(",");
+
+  useEffect(() => {
+    if (!taskSig) {
+      prevTaskSigRef.current = "";
+      return;
+    }
+    if (prevTaskSigRef.current && prevTaskSigRef.current !== taskSig) {
+      const id = window.requestAnimationFrame(() => {
+        panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+      prevTaskSigRef.current = taskSig;
+      return () => window.cancelAnimationFrame(id);
+    }
+    if (!prevTaskSigRef.current) {
+      const id = window.requestAnimationFrame(() => {
+        panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      });
+      prevTaskSigRef.current = taskSig;
+      return () => window.cancelAnimationFrame(id);
+    }
+  }, [taskSig]);
+
+  useEffect(() => {
+    if (!handoffMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (handoffMenuRef.current?.contains(e.target as Node)) return;
+      setHandoffMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setHandoffMenu(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [handoffMenu]);
 
   if (taskIds.length === 0) return null;
 
@@ -84,6 +218,53 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
     .filter((t): t is TaskRecord => Boolean(t));
 
   if (matched.length === 0) return null;
+
+  const doneTasks = matched.filter((t) => t.status === "done");
+
+  const handleBatchDownload = async () => {
+    if (doneTasks.length < 2 || batchBusy) return;
+    setBatchBusy(true);
+    setHandoffError(null);
+    try {
+      await batchDownloadTasks(doneTasks.map((t) => t.task_id));
+    } catch (err) {
+      setHandoffError(err instanceof Error ? err.message : "打包下载失败");
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const openHandoffMenu = (
+    e: React.MouseEvent<HTMLButtonElement>,
+    task: TaskRecord,
+    targets: HandoffTarget[],
+  ) => {
+    if (handoffMenu?.task.task_id === task.task_id) {
+      setHandoffMenu(null);
+      return;
+    }
+    const rect = e.currentTarget.getBoundingClientRect();
+    const estH = Math.min(280, targets.length * 34 + 16);
+    const openUp = window.innerHeight - rect.bottom - 12 < estH && rect.top > estH;
+    const width = 188;
+    const left = Math.max(10, Math.min(rect.right - width, window.innerWidth - width - 10));
+    const top = openUp ? rect.top - 6 : rect.bottom + 6;
+    setHandoffMenu({ task, targets, top, left, openUp });
+  };
+
+  const executeHandoff = async (task: TaskRecord, target: HandoffTarget) => {
+    setHandoffMenu(null);
+    setHandoffBusyId(task.task_id);
+    setHandoffError(null);
+    try {
+      const promoted = await promoteTaskOutput(task.task_id);
+      handoffFileToTool(promoted, target.zone, target.subAction, Boolean(target.singleFileMode));
+    } catch (err) {
+      setHandoffError(err instanceof Error ? err.message : "发送至下一步工具失败");
+    } finally {
+      setHandoffBusyId(null);
+    }
+  };
 
   const copyOcrText = async (task: TaskRecord) => {
     const preview = typeof task.meta?.ocr_text === "string" ? task.meta.ocr_text : "";
@@ -116,29 +297,54 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
 
   return (
     <div
+      ref={panelRef}
       className="animate-float-in mt-5 space-y-3 pt-5"
       style={{ borderTop: "1px solid var(--hairline)" }}
     >
-      <div className="flex items-center justify-between px-1">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1">
         <span
           className="text-[12px] font-medium"
           style={{ color: "var(--ink-secondary)" }}
         >
           处理成果
         </span>
-        <button
-          type="button"
-          onClick={() => {
-            setAuditionTaskId(null);
-            setPreviewTask(null);
-            onDismiss();
-          }}
-          className="cursor-pointer text-[11.5px] opacity-70 hover:opacity-100"
-          style={{ color: "var(--ink-muted)" }}
-        >
-          隐藏
-        </button>
+        <div className="flex items-center gap-2.5">
+          {doneTasks.length >= 2 && (
+            <button
+              type="button"
+              disabled={batchBusy}
+              onClick={() => void handleBatchDownload()}
+              className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium disabled:opacity-50"
+            >
+              {batchBusy ? (
+                <Loader2 size={12} className="animate-spin" />
+              ) : (
+                <Archive size={12} />
+              )}
+              <span>打包下载全部 ({doneTasks.length})</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              setAuditionTaskId(null);
+              setPreviewTask(null);
+              setHandoffMenu(null);
+              onDismiss();
+            }}
+            className="cursor-pointer text-[11.5px] opacity-70 hover:opacity-100"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            隐藏
+          </button>
+        </div>
       </div>
+
+      {handoffError && (
+        <div className="rounded-2xl border border-rose-500/20 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+          {handoffError}
+        </div>
+      )}
 
       {matched.map((t) => {
         const isActive = t.status === "queued" || t.status === "running";
@@ -154,17 +360,34 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
           PREVIEWABLE_OUTPUT_EXTS.has(outExt);
         const auditionOpen = isAudioOutput && auditionTaskId === t.task_id;
 
-        const hasSizeStats =
+        const isCrossMediumTask = SIZE_COMPARE_EXCLUDED_KINDS.has(
+          (t.kind || "").toLowerCase(),
+        );
+        const hasOutputSize =
           t.status === "done" &&
-          typeof t.input_size_bytes === "number" &&
-          t.input_size_bytes > 0 &&
           typeof t.output_size_bytes === "number" &&
           t.output_size_bytes > 0;
+        const hasSizeStats =
+          !isCrossMediumTask &&
+          hasOutputSize &&
+          typeof t.input_size_bytes === "number" &&
+          t.input_size_bytes > 0;
 
         const savedPct =
           hasSizeStats && t.output_size_bytes! < t.input_size_bytes!
             ? ((1 - t.output_size_bytes! / t.input_size_bytes!) * 100).toFixed(1)
             : null;
+        const ocrNativePages = Number(t.meta?.ocr_native_pages ?? 0);
+        const ocrRunPages = Number(t.meta?.ocr_ocr_pages ?? 0);
+        const isOcrNoText =
+          t.status === "done" &&
+          (Boolean(t.meta?.ocr_no_text) ||
+            (typeof t.meta?.ocr_text === "string" &&
+              Number(t.meta?.ocr_char_count ?? 0) === 0));
+        const displayTitle =
+          t.output_name && t.status === "done"
+            ? cleanDisplayName(t.output_name)
+            : cleanDisplayName(t.title);
 
         return (
           <div
@@ -209,14 +432,17 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         className="truncate text-[13.5px] font-semibold"
                         style={{ color: "var(--ink-primary)" }}
                       >
-                        {t.output_name && t.status === "done" ? t.output_name : t.title}
+                        {displayTitle}
                       </span>
                       {hasRealProgress && (
                         <span
-                          className="tabular-nums shrink-0 text-[11.5px] font-semibold"
-                          style={{ color: "var(--zone-accent)" }}
+                          className="tabular-nums shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                          style={{
+                            background: "var(--zone-accent-soft)",
+                            color: "var(--zone-accent)",
+                          }}
                         >
-                          {Math.round(t.progress)}%
+                          {" "}{Math.round(t.progress)}%
                         </span>
                       )}
                     </div>
@@ -224,7 +450,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                     {/* Real Outcome Metrics Strip when done; real status message otherwise */}
                     {t.status === "done" ? (
                       <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px]">
-                        {hasSizeStats && (
+                        {hasSizeStats ? (
                           <span
                             className="tabular-nums font-medium"
                             style={{ color: "var(--ink-secondary)" }}
@@ -234,7 +460,17 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                               {fmtBytes(t.output_size_bytes!)}
                             </strong>
                           </span>
-                        )}
+                        ) : hasOutputSize ? (
+                          <span
+                            className="tabular-nums font-medium"
+                            style={{ color: "var(--ink-secondary)" }}
+                          >
+                            输出{" "}
+                            <strong style={{ color: "var(--ink-primary)" }}>
+                              {fmtBytes(t.output_size_bytes!)}
+                            </strong>
+                          </span>
+                        ) : null}
                         {savedPct && Number(savedPct) >= 1 && (
                           <span
                             className="tabular-nums rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
@@ -244,6 +480,45 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                             }}
                           >
                             减小 {savedPct}%
+                          </span>
+                        )}
+                        {t.kind === "ocr_extract" && (ocrRunPages > 0 || ocrNativePages > 0) && (
+                          <span
+                            className="tabular-nums rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                            style={{
+                              background: "var(--glass-well)",
+                              color: "var(--ink-secondary)",
+                              border: "1px solid var(--hairline)",
+                            }}
+                          >
+                            {ocrNativePages > 0 && ocrRunPages > 0
+                              ? `OCR 识别 ${ocrRunPages} 页 · 原生提取 ${ocrNativePages} 页`
+                              : ocrNativePages > 0
+                                ? `原生文本提取 ${ocrNativePages} 页`
+                                : `OCR 识别 ${ocrRunPages} 页`}
+                          </span>
+                        )}
+                        {t.kind === "ocr_extract" && ocrNativePages > 0 && onForceOcr && (
+                          <button
+                            type="button"
+                            onClick={onForceOcr}
+                            className="cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium underline decoration-dotted underline-offset-2 transition-opacity hover:opacity-80"
+                            style={{ color: "var(--zone-accent)" }}
+                            title="若页面含内嵌图片文字未提取，可强制逐页重新识别"
+                          >
+                            强制全页重识
+                          </button>
+                        )}
+                        {isOcrNoText && (
+                          <span
+                            className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                            style={{
+                              background: "var(--glass-well)",
+                              color: "var(--ink-secondary)",
+                              border: "1px solid var(--hairline)",
+                            }}
+                          >
+                            未识别到文字
                           </span>
                         )}
                         {typeof t.elapsed_sec === "number" && (
@@ -260,11 +535,15 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       </div>
                     ) : (
                       <div
-                        className="mt-0.5 truncate text-[12px]"
+                        className={`mt-0.5 truncate text-[12px] ${
+                          t.status === "error"
+                            ? "text-rose-700 dark:text-rose-300"
+                            : ""
+                        }`}
                         style={{
                           color:
                             t.status === "error"
-                              ? "#b91c1c"
+                              ? undefined
                               : "var(--ink-secondary)",
                         }}
                       >
@@ -338,6 +617,36 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           目录
                         </button>
                       )}
+
+                      {(() => {
+                        const currentSub = zoneSubAction[activeZone];
+                        const targets = getHandoffTargets(outExt, isEncryptedOutput).filter(
+                          (target) => {
+                            if (target.zone !== activeZone) return true;
+                            if (!target.subAction) return false;
+                            return target.subAction !== currentSub;
+                          },
+                        );
+                        if (targets.length === 0) return null;
+                        const busyThis = handoffBusyId === t.task_id;
+                        return (
+                          <button
+                            type="button"
+                            disabled={busyThis}
+                            onClick={(e) => openHandoffMenu(e, t, targets)}
+                            className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
+                            title="直接将此成品送入下一个工具继续处理（无需重新上传）"
+                          >
+                            {busyThis ? (
+                              <Loader2 size={12} className="animate-spin" />
+                            ) : (
+                              <Forward size={12} />
+                            )}
+                            <span>继续处理</span>
+                            <ChevronDown size={11} className="opacity-70" />
+                          </button>
+                        );
+                      })()}
 
                       <button
                         type="button"
@@ -495,7 +804,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    未在画面中识别到可读文字（可尝试提高清晰度或确认图片方向）。
+                    未识别到文字（可尝试提高清晰度或确认图片方向）。
                   </div>
                 )}
               </div>
@@ -503,6 +812,42 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
           </div>
         );
       })}
+
+      {handoffMenu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            ref={handoffMenuRef}
+            className="glass-floating fixed z-[230] w-[188px] overflow-hidden rounded-[14px] p-1.5"
+            style={{
+              top: handoffMenu.top,
+              left: handoffMenu.left,
+              transform: handoffMenu.openUp ? "translateY(-100%)" : undefined,
+            }}
+          >
+            <div
+              className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider uppercase"
+              style={{ color: "var(--ink-muted)" }}
+            >
+              送往下一工具
+            </div>
+            <div className="space-y-0.5">
+              {handoffMenu.targets.map((target) => (
+                <button
+                  key={`${target.zone}-${target.subAction || ""}`}
+                  type="button"
+                  onClick={() => void executeHandoff(handoffMenu.task, target)}
+                  className="flex w-full cursor-pointer items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] font-medium transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                  style={{ color: "var(--ink-primary)" }}
+                >
+                  <span>{target.label}</span>
+                  <Forward size={11.5} className="opacity-45" />
+                </button>
+              ))}
+            </div>
+          </div>,
+          document.body,
+        )}
 
       <QuickLookModal task={previewTask} onClose={() => setPreviewTask(null)} />
       <OcrCompareModal task={compareTask} onClose={() => setCompareTask(null)} />

@@ -1,6 +1,6 @@
 import React from "react";
 
-export type EmblemKind = "pdf" | "word" | "ppt" | "images" | "audio";
+export type EmblemKind = "pdf" | "word" | "ppt" | "images" | "audio" | "video";
 
 interface ZoneEmblemProps {
   kind: EmblemKind;
@@ -250,6 +250,76 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
             <circle cx="43" cy="13" r="4.5" fill="var(--zone-accent)" opacity="0.55" />
             <path d="M0 44 L19 21 L34 35 L44 26 L60 44 Z" fill="var(--zone-accent)" opacity="0.72" />
           </svg>
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "video") {
+    // Architectural cinema film frame with side sprocket notches and crisp play glyph
+    return (
+      <div className="relative flex h-[86px] w-[124px] items-center justify-center">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-95"
+          style={{ background: "var(--zone-accent-soft)", opacity: dragging ? 1 : 0.6 }}
+        />
+
+        {/* Back Film Frame */}
+        <div
+          className="absolute h-[54px] w-[84px] rounded-[11px] transition-transform duration-500 group-hover:-translate-x-3 group-hover:-translate-y-2 group-hover:-rotate-[6deg]"
+          style={{
+            background: "var(--emblem-paper-back)",
+            border: "1px solid var(--hairline-strong)",
+            boxShadow: "0 8px 18px -8px rgba(32, 52, 44, 0.16)",
+            transform: dragging ? "rotate(0deg)" : "translate(-7px, -5px) rotate(-4deg)",
+            transitionTimingFunction: "var(--spring-snappy)",
+          }}
+        />
+
+        {/* Front Cinema Frame */}
+        <div
+          className="relative z-10 flex h-[58px] w-[92px] items-center justify-between rounded-[12px] px-2 py-2 transition-transform duration-500 group-hover:translate-x-1.5 group-hover:-translate-y-1 group-hover:rotate-[2deg]"
+          style={{
+            background: "var(--emblem-paper)",
+            border: "1px solid var(--glass-border)",
+            boxShadow:
+              "0 14px 28px -10px rgba(32, 52, 44, 0.22), inset 0 1px 0 rgba(255,255,255,0.88)",
+            transform: dragging ? "scale(1.06)" : "translate(4px, 3px)",
+            transitionTimingFunction: "var(--spring-snappy)",
+          }}
+        >
+          {/* Left Sprocket Holes */}
+          <div className="flex h-full flex-col justify-between py-0.5">
+            {[0, 1, 2].map((n) => (
+              <span
+                key={n}
+                className="h-[6px] w-[4px] rounded-[1.5px]"
+                style={{ background: "var(--emblem-line)" }}
+              />
+            ))}
+          </div>
+
+          {/* Center Play Viewport */}
+          <div
+            className="flex h-[40px] w-[58px] items-center justify-center rounded-[7px]"
+            style={{ background: "var(--zone-accent-soft)" }}
+          >
+            <svg viewBox="0 0 24 24" className="h-5 w-5 translate-x-[1px]">
+              <path d="M7 5.5v13l11-6.5-11-6.5z" fill="var(--zone-accent)" />
+            </svg>
+          </div>
+
+          {/* Right Sprocket Holes */}
+          <div className="flex h-full flex-col justify-between py-0.5">
+            {[0, 1, 2].map((n) => (
+              <span
+                key={n}
+                className="h-[6px] w-[4px] rounded-[1.5px]"
+                style={{ background: "var(--emblem-line)" }}
+              />
+            ))}
+          </div>
         </div>
       </div>
     );

@@ -66,11 +66,14 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
   const [splitPct, setSplitPct] = useState<number>(50);
   const [draggingSplit, setDraggingSplit] = useState<boolean>(false);
   const [editedMap, setEditedMap] = useState<Record<string, string>>({});
+  const [exportedEdits, setExportedEdits] = useState<boolean>(false);
+  const [confirmClose, setConfirmClose] = useState<boolean>(false);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const prevFocusRef = useRef<HTMLElement | null>(null);
+  const attemptCloseRef = useRef<() => void>(onClose);
 
   const taskId = task?.task_id ?? "";
 
@@ -97,6 +100,8 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
     setImgFit(true);
     setImgError(false);
     setEditedMap({});
+    setExportedEdits(false);
+    setConfirmClose(false);
     setCopiedKey(null);
 
     void fetchTaskOcrDetail(task.task_id, abort.signal)
@@ -140,7 +145,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
     if (!task) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        attemptCloseRef.current();
         return;
       }
       const target = e.target as HTMLElement | null;
@@ -160,7 +165,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [task, totalPages, safeIdx, onClose]);
+  }, [task, totalPages, safeIdx]);
 
   if (!task || !detail) return null;
 
@@ -171,6 +176,19 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
   const displayedText =
     editKey in editedMap ? editedMap[editKey] : originalRightText;
   const isEdited = editKey in editedMap && editedMap[editKey] !== originalRightText;
+
+  const hasAnyEdits =
+    ("__all__" in editedMap && editedMap.__all__ !== detail.full_text) ||
+    pages.some((p, idx) => `p_${idx}` in editedMap && editedMap[`p_${idx}`] !== p.text);
+  const hasUnsavedEdits = hasAnyEdits && !exportedEdits;
+
+  attemptCloseRef.current = () => {
+    if (hasUnsavedEdits) {
+      setConfirmClose(true);
+    } else {
+      onClose();
+    }
+  };
 
   // Assemble latest full text (honoring any user typo corrections made per page)
   const buildMergedFullText = (): string => {
@@ -187,6 +205,23 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
       })
       .join("\n\n")
       .trim();
+  };
+
+  const handleExportProofreadTxt = () => {
+    const text = buildMergedFullText();
+    const rawName = (task.output_name || task.title || "ocr_result").replace(/\.[^.]+$/, "");
+    const fileName = `${rawName}_校对版.txt`;
+    const blob = new Blob([`\uFEFF${text}`], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1500);
+    setExportedEdits(true);
+    setConfirmClose(false);
   };
 
   const handleCopy = async (key: string, text: string) => {
@@ -218,7 +253,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
         backdropFilter: "blur(14px)",
         WebkitBackdropFilter: "blur(14px)",
       }}
-      onClick={onClose}
+      onClick={() => attemptCloseRef.current()}
     >
       <div
         ref={dialogRef}
@@ -229,14 +264,14 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
         className="glass-floating animate-spring-pop flex h-[92vh] w-[96vw] max-w-[1440px] flex-col overflow-hidden rounded-[26px] focus:outline-none"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Top Modal Header */}
+        {/* Top Modal Header (stays clean single-row even during proofreading) */}
         <div
-          className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 sm:px-6"
+          className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:flex-nowrap sm:px-5"
           style={{ borderBottom: "1px solid var(--hairline)" }}
         >
-          <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex min-w-0 items-center gap-2">
             <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[10.5px] font-semibold tracking-wider"
               style={{
                 background: "var(--zone-accent-soft)",
                 color: "var(--zone-accent)",
@@ -246,13 +281,13 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
               OCR 对照
             </span>
             <h3
-              className="truncate text-[14px] font-semibold sm:text-[15px]"
+              className="truncate text-[13.5px] font-semibold sm:text-[14.5px]"
               style={{ color: "var(--ink-primary)" }}
             >
               {task.output_name || task.title}
             </h3>
             <span
-              className="tabular-nums hidden text-[12px] md:inline"
+              className="tabular-nums hidden shrink-0 text-[12px] lg:inline"
               style={{ color: "var(--ink-muted)" }}
             >
               共 {detail.char_count} 字
@@ -260,7 +295,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {/* Multi-page pagination controls */}
             {totalPages > 1 && (
               <div
@@ -301,18 +336,37 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
               </div>
             )}
 
+            {hasAnyEdits && (
+              <button
+                type="button"
+                onClick={handleExportProofreadTxt}
+                className="btn-espresso inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium"
+                title="将你手工校对后的完整文本保存为本地 .txt 文件"
+              >
+                <Download size={13} />
+                导出校对版 (.txt)
+              </button>
+            )}
+
             <a
               href={getDownloadUrl(task.task_id)}
               download={task.output_name || undefined}
-              className="btn-espresso inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium"
+              className={`${
+                hasAnyEdits ? "btn-ghost-glass" : "btn-espresso"
+              } inline-flex h-8 items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium`}
+              title={
+                hasAnyEdits
+                  ? "下载引擎原始识别成品（不含刚才的手工校对）"
+                  : "下载识别成品"
+              }
             >
               <Download size={13} />
-              下载成品
+              {hasAnyEdits ? "下载原成品" : "下载成品"}
             </a>
 
             <button
               type="button"
-              onClick={onClose}
+              onClick={() => attemptCloseRef.current()}
               className="btn-ghost-glass flex h-8 w-8 cursor-pointer items-center justify-center rounded-full"
               title="关闭对照窗口 (Esc)"
               aria-label="关闭对照窗口"
@@ -322,16 +376,60 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
           </div>
         </div>
 
-        {/* Main Split Comparison Body */}
+        {/* Unsaved Proofread Confirmation Banner */}
+        {confirmClose && (
+          <div
+            className="animate-float-in flex flex-wrap items-center justify-between gap-3 px-5 py-2.5 text-[12.5px] sm:px-6"
+            style={{
+              background: "rgba(179, 118, 42, 0.12)",
+              borderBottom: "1px solid rgba(179, 118, 42, 0.25)",
+              color: "var(--ink-primary)",
+            }}
+          >
+            <span className="font-medium">
+              你有尚未导出的手工校对修改，关闭后将不会自动保留。
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  handleExportProofreadTxt();
+                  onClose();
+                }}
+                className="btn-espresso inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-3 text-[11.5px] font-medium"
+              >
+                <Download size={12} />
+                导出校对版并关闭
+              </button>
+              <button
+                type="button"
+                onClick={onClose}
+                className="btn-ghost-glass inline-flex h-7 cursor-pointer items-center rounded-full px-3 text-[11.5px] font-medium"
+              >
+                放弃修改并关闭
+              </button>
+              <button
+                type="button"
+                onClick={() => setConfirmClose(false)}
+                className="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-medium opacity-75 hover:opacity-100"
+                style={{ color: "var(--ink-secondary)" }}
+              >
+                继续校对
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Split Comparison Body (side-by-side from md/768px upward) */}
         <div
           ref={bodyRef}
-          className="flex min-h-0 flex-1 flex-col lg:flex-row"
+          className="flex min-h-0 flex-1 flex-col md:flex-row"
           style={{ background: "var(--glass-subsurface)" }}
         >
           {/* Left Pane: Original PDF Page / Image */}
           <section
             aria-label="原文件对照视图"
-            className="flex min-h-[42%] min-w-0 flex-1 flex-col border-b lg:min-h-0 lg:flex-none lg:border-b-0"
+            className="flex min-h-[42%] min-w-0 flex-1 flex-col border-b md:min-h-0 md:flex-none md:border-b-0"
             style={{
               flexBasis: `${splitPct}%`,
               borderColor: "var(--hairline)",
@@ -390,7 +488,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
                     type="button"
                     onClick={() => {
                       setImgFit(false);
-                      setImgZoom((z) => Math.max(60, z - 20));
+                      setImgZoom((z) => Math.max(40, (imgFit ? 100 : z) - 20));
                     }}
                     className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                     style={{ color: "var(--ink-secondary)" }}
@@ -408,7 +506,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
                     type="button"
                     onClick={() => {
                       setImgFit(false);
-                      setImgZoom((z) => Math.min(220, z + 20));
+                      setImgZoom((z) => Math.min(240, (imgFit ? 100 : z) + 20));
                     }}
                     className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                     style={{ color: "var(--ink-secondary)" }}
@@ -420,52 +518,70 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
               )}
             </div>
 
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-auto p-4 sm:p-5">
-              {!sourceImgUrl ? (
-                <div
-                  className="text-center text-[13px]"
-                  style={{ color: "var(--ink-muted)" }}
-                >
-                  未关联到原始页面文件（引擎重启后旧任务源文件可能已释放）
-                </div>
-              ) : imgError ? (
-                <div
-                  className="text-center text-[13px]"
-                  style={{ color: "var(--ink-muted)" }}
-                >
-                  原页面加载失败，请确认本地引擎连接正常
-                </div>
-              ) : (
-                <>
-                  {imgLoading && (
-                    <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
-                      <Loader2
-                        size={22}
-                        className="animate-spin"
-                        style={{ color: "var(--ink-secondary)" }}
-                      />
-                    </div>
-                  )}
-                  <img
-                    key={sourceImgUrl}
-                    src={sourceImgUrl}
-                    alt={activePage?.heading || "原文件页面"}
-                    onLoad={() => setImgLoading(false)}
-                    onError={() => {
-                      setImgLoading(false);
-                      setImgError(true);
-                    }}
-                    className={`rounded-[12px] bg-white object-contain transition-all duration-150 ${
-                      imgFit ? "max-h-full max-w-full h-auto w-auto" : "max-w-none"
-                    }`}
-                    style={{
-                      width: imgFit ? undefined : `${Math.round(imgZoom * 6.4)}px`,
-                      boxShadow:
-                        "0 18px 46px -16px rgba(38, 29, 20, 0.22), 0 2px 6px rgba(0, 0, 0, 0.05)",
-                    }}
+            <div
+              className="relative min-h-0 flex-1 overflow-hidden"
+              onWheel={(e) => {
+                if (!e.ctrlKey && !e.metaKey) return;
+                e.preventDefault();
+                const delta = e.deltaY < 0 ? 15 : -15;
+                setImgFit(false);
+                setImgZoom((z) => Math.max(40, Math.min(240, (imgFit ? 100 : z) + delta)));
+              }}
+            >
+              {imgLoading && sourceImgUrl && !imgError && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+                  <Loader2
+                    size={22}
+                    className="animate-spin"
+                    style={{ color: "var(--ink-secondary)" }}
                   />
-                </>
+                </div>
               )}
+
+              <div className="h-full w-full overflow-auto">
+                {!sourceImgUrl ? (
+                  <div
+                    className="flex h-full w-full items-center justify-center p-4 text-center text-[13px] sm:p-5"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    未关联到原始页面文件（引擎重启后旧任务源文件可能已释放）
+                  </div>
+                ) : imgError ? (
+                  <div
+                    className="flex h-full w-full items-center justify-center p-4 text-center text-[13px] sm:p-5"
+                    style={{ color: "var(--ink-muted)" }}
+                  >
+                    原页面加载失败，请确认本地引擎连接正常
+                  </div>
+                ) : (
+                  <div
+                    className={
+                      imgFit
+                        ? "flex h-full w-full items-center justify-center p-4 sm:p-5"
+                        : "inline-flex min-h-full min-w-full items-center justify-center p-4 sm:p-5"
+                    }
+                  >
+                    <img
+                      key={sourceImgUrl}
+                      src={sourceImgUrl}
+                      alt={activePage?.heading || "原文件页面"}
+                      onLoad={() => setImgLoading(false)}
+                      onError={() => {
+                        setImgLoading(false);
+                        setImgError(true);
+                      }}
+                      className={`block shrink-0 rounded-[12px] bg-white object-contain transition-all duration-150 dark:brightness-[0.94] ${
+                        imgFit ? "max-h-full w-full max-w-full" : "max-w-none h-auto"
+                      }`}
+                      style={{
+                        width: imgFit ? undefined : `${Math.round(imgZoom * 6.4)}px`,
+                        boxShadow:
+                          "0 18px 46px -16px rgba(38, 29, 20, 0.22), 0 2px 6px rgba(0, 0, 0, 0.05)",
+                      }}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
           </section>
 
@@ -490,7 +606,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
             }}
             onPointerCancel={() => setDraggingSplit(false)}
             onDoubleClick={() => setSplitPct(50)}
-            className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center transition-colors hover:bg-black/[0.04] lg:flex dark:hover:bg-white/[0.05]"
+            className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center transition-colors hover:bg-black/[0.04] md:flex dark:hover:bg-white/[0.05]"
             style={{
               borderLeft: "1px solid var(--hairline)",
               borderRight: "1px solid var(--hairline)",
@@ -510,7 +626,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
           {/* Right Pane: Synced OCR Result */}
           <section
             aria-label="OCR 识别结果视图"
-            className="flex min-h-[45%] min-w-0 flex-1 flex-col lg:min-h-0"
+            className="flex min-h-[45%] min-w-0 flex-1 flex-col md:min-h-0"
           >
             <div
               className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5"
@@ -519,7 +635,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
                 borderBottom: "1px solid var(--hairline)",
               }}
             >
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <span
                   className="rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
                   style={{
@@ -529,6 +645,20 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
                 >
                   OCR 识别结果
                 </span>
+
+                {hasAnyEdits && (
+                  <span
+                    className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                    style={{
+                      background: exportedEdits
+                        ? "rgba(45, 102, 82, 0.14)"
+                        : "rgba(179, 118, 42, 0.14)",
+                      color: exportedEdits ? "#2d6652" : "#b3762a",
+                    }}
+                  >
+                    {exportedEdits ? "校对版已导出" : "已手工校对 · 未导出"}
+                  </span>
+                )}
 
                 {totalPages > 1 && (
                   <div
@@ -662,12 +792,14 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
             <div className="flex min-h-0 flex-1 flex-col p-4 sm:p-5">
               <textarea
                 value={displayedText}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setExportedEdits(false);
+                  setConfirmClose(false);
                   setEditedMap((prev) => ({
                     ...prev,
                     [editKey]: e.target.value,
-                  }))
-                }
+                  }));
+                }}
                 placeholder="未识别到可读文字"
                 spellCheck={false}
                 className="min-h-0 w-full flex-1 resize-none rounded-[16px] p-4 font-sans leading-relaxed focus:outline-none"
@@ -684,7 +816,7 @@ export const OcrCompareModal: React.FC<OcrCompareModalProps> = ({
                 className="mt-2 flex items-center justify-between px-1 text-[11px]"
                 style={{ color: "var(--ink-muted)" }}
               >
-                <span>支持直接核对并手工修正错字后再复制</span>
+                <span>支持直接核对并手工修正错字，可一键复制或顶部导出校对版 (.txt)</span>
                 {totalPages > 1 && <span>按 ← / → 键快速翻页对照</span>}
               </div>
             </div>

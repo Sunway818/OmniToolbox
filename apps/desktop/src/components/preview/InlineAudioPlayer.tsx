@@ -17,6 +17,52 @@ interface InlineAudioPlayerProps {
 }
 
 const RATES = [1, 1.25, 1.5, 2, 0.75];
+const WAVEFORM_BAR_COUNT = 52;
+const WAVEFORM_CACHE = new Map<string, number[]>();
+
+async function decodeMiniWaveform(url: string, signal: AbortSignal): Promise<number[] | null> {
+  if (WAVEFORM_CACHE.has(url)) return WAVEFORM_CACHE.get(url)!;
+  if (typeof window === "undefined") return null;
+  const AudioCtx =
+    window.AudioContext ||
+    (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AudioCtx) return null;
+  try {
+    const res = await fetch(url, { credentials: "include", signal });
+    if (!res.ok) return null;
+    const lenHeader = Number(res.headers.get("content-length") || 0);
+    if (lenHeader > 35 * 1024 * 1024) return null;
+    const buf = await res.arrayBuffer();
+    if (signal.aborted || buf.byteLength === 0 || buf.byteLength > 35 * 1024 * 1024) return null;
+    const ctx = new AudioCtx();
+    try {
+      const decoded = await ctx.decodeAudioData(buf.slice(0));
+      const ch = decoded.getChannelData(0);
+      const step = Math.max(1, Math.floor(ch.length / WAVEFORM_BAR_COUNT));
+      const peaks: number[] = [];
+      let maxVal = 0.01;
+      for (let i = 0; i < WAVEFORM_BAR_COUNT; i += 1) {
+        const start = i * step;
+        const end = Math.min(ch.length, start + step);
+        let peak = 0;
+        const stride = Math.max(1, Math.floor((end - start) / 64));
+        for (let j = start; j < end; j += stride) {
+          const v = Math.abs(ch[j]);
+          if (v > peak) peak = v;
+        }
+        if (peak > maxVal) maxVal = peak;
+        peaks.push(peak);
+      }
+      const norm = peaks.map((p) => Math.max(0.14, Math.min(1, p / maxVal)));
+      WAVEFORM_CACHE.set(url, norm);
+      return norm;
+    } finally {
+      void ctx.close().catch(() => {});
+    }
+  } catch {
+    return null;
+  }
+}
 
 export function formatSecToHms(sec: number, precise = false): string {
   if (!Number.isFinite(sec) || sec < 0) return "00:00:00";
@@ -73,6 +119,17 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
   const [dragging, setDragging] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPct, setHoverPct] = useState(0);
+  const [waveBars, setWaveBars] = useState<number[] | null>(() => WAVEFORM_CACHE.get(src) ?? null);
+
+  useEffect(() => {
+    if (compact) return;
+    const ac = new AbortController();
+    setWaveBars(WAVEFORM_CACHE.get(src) ?? null);
+    void decodeMiniWaveform(src, ac.signal).then((bars) => {
+      if (!ac.signal.aborted && bars) setWaveBars(bars);
+    });
+    return () => ac.abort();
+  }, [src, compact]);
 
   useEffect(() => {
     const audio = audioRef.current;
@@ -312,35 +369,72 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
             </div>
           )}
 
-          {/* Base Rail */}
-          <div
-            className="relative h-[6px] w-full overflow-hidden rounded-full transition-all duration-150 group-hover/track:h-[7px]"
-            style={{ background: "var(--glass-well)" }}
-          >
-            {/* Pine-Sage Highlighted Trim Slice */}
-            {hasValidTrimRange && (
+          {/* Base Rail or Decoded Mini Waveform */}
+          {waveBars && !compact ? (
+            <div className="relative flex h-7 w-full items-center gap-[2px] overflow-hidden rounded-md px-0.5">
+              {hasValidTrimRange && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0 rounded-sm"
+                  style={{
+                    left: `${trimLeftPct}%`,
+                    width: `${trimWidthPct}%`,
+                    background: "var(--zone-accent)",
+                    opacity: 0.16,
+                  }}
+                />
+              )}
+              {waveBars.map((amp, idx) => {
+                const barPct = ((idx + 0.5) / waveBars.length) * 100;
+                const played = barPct <= progressPct;
+                return (
+                  <span
+                    key={idx}
+                    aria-hidden="true"
+                    className="relative z-10 flex-1 rounded-full transition-colors duration-75"
+                    style={{
+                      height: `${Math.max(18, Math.round(amp * 100))}%`,
+                      background: played
+                        ? trimControl
+                          ? "var(--zone-accent)"
+                          : "var(--ink-primary)"
+                        : "var(--hairline-strong)",
+                      opacity: played ? 0.92 : 0.72,
+                    }}
+                  />
+                );
+              })}
+            </div>
+          ) : (
+            <div
+              className="relative h-[6px] w-full overflow-hidden rounded-full transition-all duration-150 group-hover/track:h-[7px]"
+              style={{ background: "var(--glass-well)" }}
+            >
+              {/* Pine-Sage Highlighted Trim Slice */}
+              {hasValidTrimRange && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute top-0 bottom-0"
+                  style={{
+                    left: `${trimLeftPct}%`,
+                    width: `${trimWidthPct}%`,
+                    background: "var(--zone-accent)",
+                    opacity: 0.32,
+                  }}
+                />
+              )}
+
+              {/* Played Progress */}
               <div
-                aria-hidden="true"
-                className="pointer-events-none absolute top-0 bottom-0"
+                className="relative z-10 h-full rounded-full"
                 style={{
-                  left: `${trimLeftPct}%`,
-                  width: `${trimWidthPct}%`,
-                  background: "var(--zone-accent)",
-                  opacity: 0.32,
+                  width: `${progressPct}%`,
+                  background: trimControl ? "var(--zone-accent)" : "var(--ink-primary)",
+                  opacity: trimControl ? 0.85 : 1,
                 }}
               />
-            )}
-
-            {/* Played Progress */}
-            <div
-              className="relative z-10 h-full rounded-full"
-              style={{
-                width: `${progressPct}%`,
-                background: trimControl ? "var(--zone-accent)" : "var(--ink-primary)",
-                opacity: trimControl ? 0.85 : 1,
-              }}
-            />
-          </div>
+            </div>
+          )}
 
           {/* Trim Start / End Vertical Marker Ticks */}
           {hasValidTrimRange && (

@@ -1,27 +1,62 @@
-import React, { useRef } from "react";
+import React, { useEffect, useRef } from "react";
 
 interface GlassStageProps {
   children: React.ReactNode;
   className?: string;
 }
 
-/** Expansive frosted alabaster glass container with subtle cursor-tracking daylight sheen. */
+/** Expansive frosted alabaster glass container with rAF-throttled daylight sheen (zero layout thrash). */
 export const GlassStage: React.FC<GlassStageProps> = ({ children, className = "" }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const rectRef = useRef<DOMRect | null>(null);
+  const rafRef = useRef<number | null>(null);
+  const pendingRef = useRef<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    const invalidate = () => {
+      rectRef.current = null;
+    };
+    window.addEventListener("resize", invalidate, { passive: true });
+    window.addEventListener("scroll", invalidate, { passive: true, capture: true });
+    return () => {
+      window.removeEventListener("resize", invalidate);
+      window.removeEventListener("scroll", invalidate, true);
+      if (rafRef.current !== null) {
+        cancelAnimationFrame(rafRef.current);
+      }
+    };
+  }, []);
+
+  const handleMouseEnter = () => {
+    const el = ref.current;
+    if (el) {
+      rectRef.current = el.getBoundingClientRect();
+    }
+  };
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = ref.current;
     if (!el) return;
-    const rect = el.getBoundingClientRect();
-    el.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-    el.style.setProperty("--my", `${e.clientY - rect.top}px`);
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const rect = rectRef.current ?? el.getBoundingClientRect();
+    rectRef.current = rect;
+    pendingRef.current = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+    if (rafRef.current !== null) return;
+    rafRef.current = requestAnimationFrame(() => {
+      rafRef.current = null;
+      const pt = pendingRef.current;
+      if (!pt || !ref.current) return;
+      ref.current.style.setProperty("--mx", `${pt.x}px`);
+      ref.current.style.setProperty("--my", `${pt.y}px`);
+    });
   };
 
   return (
     <div
       ref={ref}
+      onMouseEnter={handleMouseEnter}
       onMouseMove={handleMouseMove}
-      className={`glass-stage overflow-hidden rounded-[32px] ${className}`}
+      className={`glass-stage overflow-hidden rounded-[28px] ${className}`}
     >
       <div className="glass-sheen" aria-hidden="true" />
       <div className="relative z-10">{children}</div>

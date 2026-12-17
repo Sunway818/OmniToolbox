@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Forward, Scissors } from "lucide-react";
 import {
   compressNormalizeAudio,
   concatAudio,
@@ -15,6 +15,7 @@ import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { SegmentedControl, SegmentOption } from "../components/ui/SegmentedControl";
 import { useAppStore } from "../stores/useAppStore";
+import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
 
 const EMPTY_FILES: UploadedFile[] = [];
 const EMPTY_TASK_IDS: string[] = [];
@@ -45,8 +46,23 @@ interface AudioZoneProps {
   zone: AudioZoneId;
 }
 
+const AUDIO_BUCKET_LABELS: { bucket: string; label: string }[] = [
+  { bucket: "audio:audio-transcode", label: "音频格式互转" },
+  { bucket: "audio:audio-edit:trim", label: "音频裁剪" },
+  { bucket: "audio:audio-edit:concat", label: "多段拼接" },
+  { bucket: "audio:audio-enhance", label: "压缩与响度" },
+];
+
+const VIDEO_SOURCE_BUCKETS: { bucket: string; label: string }[] = [
+  { bucket: "video:video-compress", label: "视频压缩瘦身" },
+  { bucket: "video:video-trim", label: "视频精准裁剪" },
+  { bucket: "video:video-convert", label: "视频格式互转" },
+  { bucket: "video:video-gif", label: "视频转高清 GIF" },
+];
+
 export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const enqueueTasks = useAppStore((s) => s.enqueueTasks);
+  const zoneFiles = useAppStore((s) => s.zoneFiles);
   const pendingAction = useAppStore((s) => s.pendingAction);
   const consumePendingAction = useAppStore((s) => s.consumePendingAction);
   const savedSubMode = useAppStore((s) => s.zoneSubAction["audio-edit"]);
@@ -105,6 +121,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   );
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [timelineOpen, setTimelineOpen] = useState(false);
   const lastTrimFileIdRef = useRef<string | null>(files[0]?.file_id ?? null);
   const paramsBucketRef = useRef(bucket);
 
@@ -224,6 +241,19 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
   const isTrim = zone === "audio-edit" && editMode === "trim";
   const isConcat = zone === "audio-edit" && editMode === "concat";
 
+  const carryOverSource = useMemo(() => {
+    if (files.length > 0) return null;
+    const pool = isExtract ? VIDEO_SOURCE_BUCKETS : AUDIO_BUCKET_LABELS;
+    for (const candidate of pool) {
+      if (candidate.bucket === bucket) continue;
+      const list = zoneFiles[candidate.bucket];
+      if (list && list.length > 0) {
+        return { label: candidate.label, files: list };
+      }
+    }
+    return null;
+  }, [files.length, isExtract, bucket, zoneFiles]);
+
   useEffect(() => {
     if (!isTrim) return;
     const currentId = files[0]?.file_id ?? null;
@@ -262,8 +292,6 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
           ? `开始拼接 (${files.length})`
           : `开始处理 (${files.length})`;
 
-  const morphKey = zone === "audio-edit" ? `${zone}-${editMode}` : zone;
-
   return (
     <div className="space-y-5">
       {zone === "audio-edit" && (
@@ -274,52 +302,95 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
         />
       )}
 
-      <GlassStage className="p-5 sm:p-8">
-        <div key={morphKey} className="animate-stage-morph">
-          <FileDropzone
-            accept={
-              isExtract
-                ? ".mp4,.mkv,.mov,.avi,.webm,.flv"
-                : ".mp3,.wav,.flac,.aac,.m4a,.ogg"
-            }
-            extensions={
-              isExtract
-                ? ["mp4", "mkv", "mov", "avi", "webm", "flv"]
-                : ["mp3", "wav", "flac", "aac", "m4a", "ogg"]
-            }
-            multiple={!isTrim}
-            reorderable={isConcat}
-            maxFiles={isTrim ? 1 : 20}
-            maxFileSizeMB={isExtract ? 1024 : 300}
-            emblemKind="audio"
-            label={label}
-            hint={hint}
-            formatTags={
-              isExtract
-                ? ["MP4", "MKV", "MOV", "AVI", "WEBM"]
-                : ["MP3", "WAV", "FLAC", "AAC", "M4A", "OGG"]
-            }
-            files={files}
-            onFilesChange={setFiles}
-            autoExpandAudio={isTrim}
-            trimControl={
-              isTrim
-                ? {
-                    startTime,
-                    endTime,
-                    onSetStart: setStartTime,
-                    onSetEnd: setEndTime,
-                  }
-                : undefined
-            }
-          />
-        </div>
-
-        {files.length > 0 && (
+      <GlassStage className="p-5 sm:p-6">
+        {carryOverSource && (
           <div
-            className="animate-float-in mt-6 flex flex-col gap-4 pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
-            style={{ borderTop: "1px solid var(--hairline)" }}
+            className="animate-float-in mb-3.5 flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] px-3.5 py-2"
+            style={{
+              background: "var(--zone-accent-soft)",
+              border: "1px solid var(--zone-accent-border)",
+            }}
           >
+            <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+              刚才在「{carryOverSource.label}」导入了 {carryOverSource.files.length} 个
+              {isExtract ? "视频" : "音频"}文件
+              {isTrim && carryOverSource.files.length > 1 ? "（单文件模式将带入第 1 个）" : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setFiles(
+                  isTrim
+                    ? [carryOverSource.files[0]]
+                    : carryOverSource.files.slice(0, 20),
+                )
+              }
+              className="btn-ghost-glass inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium"
+              style={{
+                background: "var(--glass-elevated)",
+                color: "var(--zone-accent)",
+              }}
+            >
+              <Forward size={12} />
+              一键带入当前工具
+            </button>
+          </div>
+        )}
+
+        <FileDropzone
+          accept={
+            isExtract
+              ? ".mp4,.mkv,.mov,.avi,.webm,.flv"
+              : ".mp3,.wav,.flac,.aac,.m4a,.ogg"
+          }
+          extensions={
+            isExtract
+              ? ["mp4", "mkv", "mov", "avi", "webm", "flv"]
+              : ["mp3", "wav", "flac", "aac", "m4a", "ogg"]
+          }
+          multiple={!isTrim}
+          reorderable={isConcat}
+          maxFiles={isTrim ? 1 : 20}
+          maxFileSizeMB={isExtract ? 1024 : 300}
+          emblemKind={isExtract ? "video" : "audio"}
+          label={label}
+          hint={hint}
+          formatTags={
+            isExtract
+              ? ["MP4", "MKV", "MOV", "AVI", "WEBM"]
+              : ["MP3", "WAV", "FLAC", "AAC", "M4A", "OGG"]
+          }
+          files={files}
+          onFilesChange={setFiles}
+          autoExpandAudio={isTrim}
+          trimControl={
+            isTrim
+              ? {
+                  startTime,
+                  endTime,
+                  onSetStart: setStartTime,
+                  onSetEnd: setEndTime,
+                }
+              : undefined
+          }
+        />
+
+        <div
+          className="mt-5 space-y-3.5 pt-4"
+          style={{ borderTop: "1px solid var(--hairline)" }}
+        >
+          {files.length === 0 && (
+            <div className="flex items-center justify-between px-0.5">
+              <span
+                className="text-[11.5px] font-medium"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                处理参数 · 导入文件前可预先设定
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-3.5">
               <MacSelect
                 label="输出"
@@ -357,6 +428,15 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
 
               {isTrim && (
                 <>
+                  <button
+                    type="button"
+                    disabled={files.length === 0}
+                    onClick={() => setTimelineOpen(true)}
+                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    <Scissors size={13.5} />
+                    <span>打开波形时间轴精裁</span>
+                  </button>
                   <label className="inline-flex items-center gap-2 text-[13px]">
                     <span style={{ color: "var(--ink-secondary)" }}>起点</span>
                     <input
@@ -415,15 +495,21 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
 
             <button
               type="button"
-              disabled={(isConcat && files.length < 2) || busy}
+              disabled={files.length === 0 || (isConcat && files.length < 2) || busy}
               onClick={() => void handleStart()}
-              className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
+              className="btn-espresso inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
             >
-              <span>{busy ? "正在提交..." : ctaLabel}</span>
+              <span>
+                {busy
+                  ? "正在提交..."
+                  : files.length === 0
+                    ? "导入文件后开始"
+                    : ctaLabel}
+              </span>
               <ArrowRight size={15} />
             </button>
           </div>
-        )}
+        </div>
 
         {isConcat && files.length === 1 && (
           <div className="mt-3 text-[12px]" style={{ color: "var(--ink-muted)" }}>
@@ -443,6 +529,22 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
           onDismiss={() => setRecentTaskIds([])}
         />
       </GlassStage>
+
+      {isTrim && (
+        <TrimTimelineModal
+          open={timelineOpen && Boolean(files[0])}
+          nodeLabel="音频精准裁剪"
+          file={files[0] || null}
+          sourceHint="波形时间轴精裁"
+          initialStartTime={startTime}
+          initialEndTime={endTime}
+          onApply={(s, e) => {
+            setStartTime(s);
+            setEndTime(e);
+          }}
+          onClose={() => setTimelineOpen(false)}
+        />
+      )}
     </div>
   );
 };

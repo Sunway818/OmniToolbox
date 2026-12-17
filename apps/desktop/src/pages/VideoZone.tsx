@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from "react";
-import { ArrowRight, Scissors } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Forward, Scissors } from "lucide-react";
 import {
   compressVideos,
   convertVideos,
@@ -9,6 +9,7 @@ import {
 } from "../api/client";
 import { FileDropzone, type FilesStateUpdate } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
+import { formatSecToHms } from "../components/preview/InlineAudioPlayer";
 import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
@@ -17,6 +18,14 @@ import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
 
 const EMPTY_FILES: UploadedFile[] = [];
 const EMPTY_TASK_IDS: string[] = [];
+
+const VIDEO_BUCKET_LABELS: { bucket: string; label: string }[] = [
+  { bucket: "video:video-compress", label: "视频压缩瘦身" },
+  { bucket: "video:video-trim", label: "视频精准裁剪" },
+  { bucket: "video:video-convert", label: "视频格式互转" },
+  { bucket: "video:video-gif", label: "视频转高清 GIF" },
+  { bucket: "audio:audio-extract", label: "视频提音" },
+];
 
 export type VideoZoneId =
   | "video-compress"
@@ -32,6 +41,7 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
   const bucket = `video:${zone}`;
   const enqueueTasks = useAppStore((s) => s.enqueueTasks);
   const health = useAppStore((s) => s.health);
+  const zoneFiles = useAppStore((s) => s.zoneFiles);
   const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
   const recentTaskIds = useAppStore(
     (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
@@ -74,7 +84,7 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
     typeof savedParams?.crf === "number" ? savedParams.crf : 26,
   );
 
-  // Trim & GIF range
+  // Trim & GIF range (auto-syncs to real video duration when loaded instead of hardcoded 00:00:10)
   const [startTime, setStartTime] = useState(
     typeof savedParams?.startTime === "string"
       ? savedParams.startTime
@@ -83,7 +93,7 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
   const [endTime, setEndTime] = useState(
     typeof savedParams?.endTime === "string"
       ? savedParams.endTime
-      : "00:00:10",
+      : "",
   );
   const [losslessTrim, setLosslessTrim] = useState(
     typeof savedParams?.losslessTrim === "boolean"
@@ -91,6 +101,7 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
       : false,
   );
   const [timelineOpen, setTimelineOpen] = useState(false);
+  const lastTimedFileIdRef = useRef<string | null>(null);
 
   // Convert
   const [targetFormat, setTargetFormat] = useState<
@@ -142,6 +153,38 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
     setErrMsg(null);
     setTimelineOpen(false);
   }, [zone]);
+
+  // Automatically align trim/GIF endTime to actual video duration when a video is loaded or replaced
+  useEffect(() => {
+    if (zone !== "video-trim" && zone !== "video-gif") return;
+    const first = files[0];
+    if (!first) {
+      lastTimedFileIdRef.current = null;
+      return;
+    }
+    if (lastTimedFileIdRef.current === first.file_id) return;
+    lastTimedFileIdRef.current = first.file_id;
+    const dur = first.meta.media?.duration || 0;
+    setStartTime("00:00:00");
+    if (dur > 0) {
+      const defaultEnd = zone === "video-gif" ? Math.min(dur, 10) : dur;
+      setEndTime(formatSecToHms(defaultEnd, dur < 10));
+    } else {
+      setEndTime("");
+    }
+  }, [zone, files]);
+
+  const carryOverSource = useMemo(() => {
+    if (files.length > 0) return null;
+    for (const candidate of VIDEO_BUCKET_LABELS) {
+      if (candidate.bucket === bucket) continue;
+      const list = zoneFiles[candidate.bucket];
+      if (list && list.length > 0) {
+        return { label: candidate.label, files: list };
+      }
+    }
+    return null;
+  }, [files.length, bucket, zoneFiles]);
 
   const ffmpegMissing = health && !health.dependencies.ffmpeg.available;
   const isSingleVideo = zone === "video-trim" || zone === "video-gif";
@@ -222,14 +265,49 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
         </div>
       )}
 
-      <GlassStage className="p-5 sm:p-8">
+      <GlassStage className="p-5 sm:p-6">
+        {carryOverSource && (
+          <div
+            className="animate-float-in mb-3.5 flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] px-3.5 py-2"
+            style={{
+              background: "var(--zone-accent-soft)",
+              border: "1px solid var(--zone-accent-border)",
+            }}
+          >
+            <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+              刚才在「{carryOverSource.label}」导入了 {carryOverSource.files.length} 个视频
+              {isSingleVideo && carryOverSource.files.length > 1
+                ? "（单视频模式将带入第 1 个）"
+                : ""}
+            </span>
+            <button
+              type="button"
+              onClick={() =>
+                setFiles(
+                  isSingleVideo
+                    ? [carryOverSource.files[0]]
+                    : carryOverSource.files.slice(0, 20),
+                )
+              }
+              className="btn-ghost-glass inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium"
+              style={{
+                background: "var(--glass-elevated)",
+                color: "var(--zone-accent)",
+              }}
+            >
+              <Forward size={12} />
+              一键带入当前工具
+            </button>
+          </div>
+        )}
+
         <FileDropzone
           accept=".mp4,.mkv,.mov,.avi,.webm,.flv"
           extensions={["mp4", "mkv", "mov", "avi", "webm", "flv"]}
           multiple={!isSingleVideo}
           maxFiles={isSingleVideo ? 1 : 20}
           maxFileSizeMB={1024}
-          emblemKind="audio"
+          emblemKind="video"
           label={dropCfg.label}
           hint={dropCfg.hint}
           formatTags={["MP4", "MOV", "MKV", "WEBM"]}
@@ -237,11 +315,22 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
           onFilesChange={setFiles}
         />
 
-        {files.length > 0 && (
-          <div
-            className="animate-float-in mt-6 flex flex-col gap-4 pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
-            style={{ borderTop: "1px solid var(--hairline)" }}
-          >
+        <div
+          className="mt-5 space-y-3.5 pt-4"
+          style={{ borderTop: "1px solid var(--hairline)" }}
+        >
+          {files.length === 0 && (
+            <div className="flex items-center justify-between px-0.5">
+              <span
+                className="text-[11.5px] font-medium"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                处理参数 · 导入视频前可预先设定
+              </span>
+            </div>
+          )}
+
+          <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
             <div className="flex flex-wrap items-center gap-3.5">
               {zone === "video-compress" && (
                 <>
@@ -275,7 +364,10 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                     ]}
                   />
                   {preset === "custom" && (
-                    <label className="inline-flex items-center gap-2 text-[13px]">
+                    <label
+                      className="inline-flex items-center gap-2 text-[13px]"
+                      title="CRF 数值越小画质越清晰、体积越大；日常推荐 22–26"
+                    >
                       <span style={{ color: "var(--ink-secondary)" }}>
                         CRF {crf}
                       </span>
@@ -285,10 +377,13 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                         max={38}
                         value={crf}
                         onChange={(e) => setCrf(Number(e.target.value))}
-                        className="w-24 accent-[#007AFF]"
+                        className="w-24 accent-[var(--zone-accent)]"
                       />
                     </label>
                   )}
+                  <span className="basis-full text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                    提示：CRF 数值越小画质越清晰、文件越大；日常分享推荐 22–26（数值越大体积越小）。
+                  </span>
                 </>
               )}
 
@@ -296,8 +391,9 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                 <>
                   <button
                     type="button"
+                    disabled={files.length === 0}
                     onClick={() => setTimelineOpen(true)}
-                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
+                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
                   >
                     <Scissors size={13.5} />
                     <span>打开音画时间轴精裁</span>
@@ -387,15 +483,21 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
 
             <button
               type="button"
-              disabled={busy}
+              disabled={files.length === 0 || busy}
               onClick={() => void handleStart()}
-              className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
+              className="btn-espresso inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:ml-auto sm:w-auto"
             >
-              <span>{busy ? "正在提交..." : dropCfg.cta}</span>
+              <span>
+                {busy
+                  ? "正在提交..."
+                  : files.length === 0
+                    ? "导入视频后开始"
+                    : dropCfg.cta}
+              </span>
               <ArrowRight size={15} />
             </button>
           </div>
-        )}
+        </div>
 
         {errMsg && (
           <div className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300">

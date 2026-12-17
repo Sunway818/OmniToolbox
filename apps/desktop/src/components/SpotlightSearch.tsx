@@ -4,6 +4,8 @@ import {
   ArrowLeftRight,
   Clapperboard,
   CornerDownLeft,
+  Crop,
+  Download,
   FileImage,
   FileType2,
   Film,
@@ -12,6 +14,7 @@ import {
   Maximize2,
   Minimize2,
   Presentation,
+  ScanLine,
   ScanText,
   Scissors,
   Search,
@@ -22,15 +25,21 @@ import {
   Workflow,
   X,
 } from "lucide-react";
+import { getDownloadUrl, TaskRecord } from "../api/client";
 import { useAppStore, ZoneId } from "../stores/useAppStore";
+import type { SavedWorkflow } from "../workflow/types";
+import { loadAndMigrateWorkflows } from "../workflow/workflowStorage";
 
 interface SearchEntry {
   id: string;
   title: string;
   subtitle: string;
-  category: "文档工具" | "图片工具" | "音视频工具" | "系统";
-  zone: ZoneId;
+  category: "文档工具" | "图片工具" | "音视频工具" | "工作流" | "最近成品" | "系统";
+  kind?: "tool" | "workflow" | "task";
+  zone?: ZoneId;
   subAction?: string;
+  workflowId?: string;
+  taskRecord?: TaskRecord;
   keywords: string[];
   icon: React.ReactNode;
 }
@@ -96,6 +105,16 @@ const TOOL_CATALOG: SearchEntry[] = [
     subAction: "pdf-ocr",
     keywords: ["pdf", "ocr", "扫描", "识字", "识别", "提取文字", "可搜索", "双层pdf"],
     icon: <ScanText size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "pdf-scan",
+    title: "PDF 扫描件增强与仿真扫描",
+    subtitle: "PDF 专区 · 扫描 PDF 去阴影清底，或将电子 PDF 转为逼真纸质扫描件",
+    category: "文档工具",
+    zone: "doc-pdf",
+    subAction: "pdf-scan",
+    keywords: ["pdf", "scan", "扫描", "扫描件", "仿真扫描", "去阴影", "清底", "纸质", "纠偏"],
+    icon: <ScanLine size={16} strokeWidth={1.8} />,
   },
   {
     id: "word-to-pdf",
@@ -223,6 +242,15 @@ const TOOL_CATALOG: SearchEntry[] = [
     icon: <ScanText size={16} strokeWidth={1.8} />,
   },
   {
+    id: "img-scan",
+    title: "图片扫描件制作（去阴影 / 仿真扫描）",
+    subtitle: "图片工作室 · 手机拍文档去阴影保留红章，或仿真扫描并合并标准 A4 扫描 PDF",
+    category: "图片工具",
+    zone: "img-scan",
+    keywords: ["image", "scan", "扫描", "扫描件", "拍照扫描", "去阴影", "仿真扫描", "红章", "纠偏"],
+    icon: <ScanLine size={16} strokeWidth={1.8} />,
+  },
+  {
     id: "img-convert",
     title: "图片格式互转",
     subtitle: "图片工作室 · JPG / PNG / WebP / BMP / ICO 批量互转",
@@ -239,6 +267,15 @@ const TOOL_CATALOG: SearchEntry[] = [
     zone: "img-resize",
     keywords: ["image", "resize", "rotate", "缩放", "尺寸", "旋转", "图片"],
     icon: <Maximize2 size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "img-crop",
+    title: "图片可视化裁剪",
+    subtitle: "图片工作室 · 自由拖拽选区与常用比例预设（1:1 / 4:3 / 16:9 / 3:4）",
+    category: "图片工具",
+    zone: "img-crop",
+    keywords: ["image", "crop", "cut", "裁剪", "裁切", "截取", "构图", "比例", "图片"],
+    icon: <Crop size={16} strokeWidth={1.8} />,
   },
   {
     id: "img-watermark",
@@ -288,7 +325,7 @@ const TOOL_CATALOG: SearchEntry[] = [
   {
     id: "workflow-studio",
     title: "工作流工作室",
-    subtitle: "系统 · 可视化节点画布编排文档与音频流水线",
+    subtitle: "系统 · 可视化节点画布编排文档、图片与音视频流水线",
     category: "系统",
     zone: "workflow-studio",
     keywords: ["workflow", "canvas", "node", "工作流", "画布", "节点", "流水线"],
@@ -306,42 +343,85 @@ const TOOL_CATALOG: SearchEntry[] = [
 ];
 
 export const SpotlightSearch: React.FC = () => {
-  const { spotlightOpen, setSpotlightOpen, jumpToTool } = useAppStore();
+  const { spotlightOpen, setSpotlightOpen, jumpToTool, tasks } = useAppStore();
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
+  const [savedWorkflows, setSavedWorkflows] = useState<SavedWorkflow[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Global Ctrl+K / Cmd+K shortcut
+  // Global Ctrl+K / Cmd+K shortcut (capture phase for reliable browser/webview handling)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key.toLowerCase() === "k" || e.code === "KeyK")) {
         e.preventDefault();
-        setSpotlightOpen(!spotlightOpen);
-      } else if (e.key === "Escape" && spotlightOpen) {
+        e.stopPropagation();
+        const curr = useAppStore.getState().spotlightOpen;
+        setSpotlightOpen(!curr);
+      } else if (e.key === "Escape" && useAppStore.getState().spotlightOpen) {
         e.preventDefault();
         setSpotlightOpen(false);
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [spotlightOpen, setSpotlightOpen]);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [setSpotlightOpen]);
 
   useEffect(() => {
     if (spotlightOpen) {
       setQuery("");
       setSelectedIdx(0);
+      try {
+        setSavedWorkflows(loadAndMigrateWorkflows(localStorage));
+      } catch {
+        setSavedWorkflows([]);
+      }
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [spotlightOpen]);
 
+  const allEntries = useMemo<SearchEntry[]>(() => {
+    const wfEntries: SearchEntry[] = savedWorkflows.map((wf) => ({
+      id: `wf:${wf.id}`,
+      kind: "workflow",
+      workflowId: wf.id,
+      title: wf.name,
+      subtitle: wf.description
+        ? `已保存工作流 · ${wf.description}`
+        : `已保存工作流 · ${wf.nodes.length} 个节点`,
+      category: "工作流",
+      keywords: ["workflow", "工作流", "流水线", wf.name, wf.description || ""],
+      icon: <Workflow size={16} strokeWidth={1.8} />,
+    }));
+
+    const taskEntries: SearchEntry[] = tasks
+      .filter((t) => t.status === "done" && Boolean(t.output_name) && t.output_exists !== false)
+      .slice(0, 8)
+      .map((t) => ({
+        id: `task:${t.task_id}`,
+        kind: "task",
+        taskRecord: t,
+        title: t.output_name || t.title,
+        subtitle: `最近成品 · ${t.title}（回车直接下载）`,
+        category: "最近成品",
+        keywords: ["task", "任务", "成品", "下载", t.title, t.output_name || ""],
+        icon: <Download size={15} strokeWidth={1.8} />,
+      }));
+
+    return [...TOOL_CATALOG, ...wfEntries, ...taskEntries];
+  }, [savedWorkflows, tasks]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    if (!q) return TOOL_CATALOG;
-    return TOOL_CATALOG.filter((item) => {
+    if (!q) {
+      const wfTop = allEntries.filter((e) => e.kind === "workflow").slice(0, 3);
+      const taskTop = allEntries.filter((e) => e.kind === "task").slice(0, 3);
+      return [...TOOL_CATALOG, ...wfTop, ...taskTop];
+    }
+    return allEntries.filter((item) => {
       const hay = `${item.title} ${item.subtitle} ${item.category} ${item.keywords.join(" ")}`.toLowerCase();
       return q.split(/\s+/).every((part) => hay.includes(part));
     });
-  }, [query]);
+  }, [query, allEntries]);
 
   useEffect(() => {
     setSelectedIdx(0);
@@ -350,7 +430,26 @@ export const SpotlightSearch: React.FC = () => {
   if (!spotlightOpen) return null;
 
   const handleSelect = (item: SearchEntry) => {
-    jumpToTool(item.zone, item.subAction);
+    if (item.kind === "workflow" && item.workflowId) {
+      jumpToTool("workflow-studio", `wf:${item.workflowId}`);
+      return;
+    }
+    if (item.kind === "task" && item.taskRecord) {
+      const a = document.createElement("a");
+      a.href = getDownloadUrl(
+        item.taskRecord.task_id,
+        item.taskRecord.output_name || undefined,
+      );
+      a.download = item.taskRecord.output_name || "";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setSpotlightOpen(false);
+      return;
+    }
+    if (item.zone) {
+      jumpToTool(item.zone, item.subAction);
+    }
   };
 
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -396,7 +495,7 @@ export const SpotlightSearch: React.FC = () => {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="搜索已有工具，例如：合并 PDF、PPT 转 PDF、视频提音..."
+            placeholder="搜索工具、已保存工作流或最近成品，如：合并 PDF、压缩、工作流..."
             className="w-full bg-transparent text-[15px] placeholder:opacity-55"
             style={{ color: "var(--ink-primary)" }}
           />
@@ -511,10 +610,10 @@ export const SpotlightSearch: React.FC = () => {
             color: "var(--ink-muted)",
           }}
         >
-          <span>共检索 {filtered.length} 项现有工具</span>
+          <span>共检索 {filtered.length} 项结果（工具 / 工作流 / 最近成品）</span>
           <span className="hidden items-center gap-3 sm:inline-flex">
             <span>↑↓ 选择</span>
-            <span>↵ 直达工具</span>
+            <span>↵ 直达或下载</span>
             <span>ESC 关闭</span>
           </span>
         </div>

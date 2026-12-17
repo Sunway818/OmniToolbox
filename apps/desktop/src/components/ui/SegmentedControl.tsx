@@ -1,20 +1,26 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ChevronLeft, ChevronRight } from "lucide-react";
 
 export interface SegmentOption<T extends string> {
   id: T;
-  label: string;
+  label: React.ReactNode;
   icon?: React.ReactNode;
 }
 
 interface SegmentedControlProps<T extends string> {
   options: SegmentOption<T>[];
-  value: T;
+  value: T | null;
   onChange: (value: T) => void;
   size?: "md" | "lg";
   className?: string;
 }
 
-/** macOS-grade pill segmented control with measured physical spring-sliding thumb. */
+/**
+ * macOS-grade pill segmented control with measured sliding thumb,
+ * auto-centering active tab, and clean edge scroll buttons when narrow.
+ * Avoids backdrop-filter on overflow-x scroll containers to prevent Chromium
+ * compositing shadow flashes when clicking tabs.
+ */
 export function SegmentedControl<T extends string>({
   options,
   value,
@@ -29,100 +35,199 @@ export function SegmentedControl<T extends string>({
     width: 0,
     ready: false,
   });
+  const [overflow, setOverflow] = useState<{ left: boolean; right: boolean }>({
+    left: false,
+    right: false,
+  });
 
-  const pad = size === "lg" ? 4 : 4;
+  const pad = 4;
+
+  const checkOverflow = useCallback(() => {
+    const track = trackRef.current;
+    if (!track) return;
+    const maxScroll = track.scrollWidth - track.clientWidth;
+    if (maxScroll <= 3) {
+      setOverflow((prev) => (prev.left || prev.right ? { left: false, right: false } : prev));
+      return;
+    }
+    const nextLeft = track.scrollLeft > 4;
+    const nextRight = track.scrollLeft < maxScroll - 4;
+    setOverflow((prev) =>
+      prev.left === nextLeft && prev.right === nextRight
+        ? prev
+        : { left: nextLeft, right: nextRight },
+    );
+  }, []);
 
   const measure = useCallback(() => {
     const track = trackRef.current;
-    const activeBtn = btnRefs.current[value];
-    if (!track || !activeBtn) return;
+    if (!track) return;
+    const activeBtn = value ? btnRefs.current[value] : null;
+    if (!activeBtn) {
+      setThumb((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+      checkOverflow();
+      return;
+    }
     setThumb({
       left: activeBtn.offsetLeft,
       width: activeBtn.offsetWidth,
       ready: true,
     });
-  }, [value]);
+    checkOverflow();
+  }, [value, checkOverflow]);
 
   useLayoutEffect(() => {
     measure();
   }, [measure, options]);
 
+  // Keep active tab visible inside horizontally scrollable tracks on narrow/split screens
+  useEffect(() => {
+    const activeBtn = value ? btnRefs.current[value] : null;
+    const track = trackRef.current;
+    if (!activeBtn || !track) return;
+    if (track.scrollWidth > track.clientWidth + 3) {
+      activeBtn.scrollIntoView({
+        inline: "nearest",
+        block: "nearest",
+        behavior: "smooth",
+      });
+    }
+  }, [value]);
+
   useEffect(() => {
     const track = trackRef.current;
-    if (!track || typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(() => measure());
+    let rafId = 0;
+    const scheduleMeasure = () => {
+      if (rafId) window.cancelAnimationFrame(rafId);
+      rafId = window.requestAnimationFrame(() => measure());
+    };
+    window.addEventListener("resize", scheduleMeasure);
+    const fontsReady =
+      typeof document !== "undefined" && "fonts" in document
+        ? document.fonts.ready.then(() => scheduleMeasure())
+        : null;
+    void fontsReady;
+    if (!track || typeof ResizeObserver === "undefined") {
+      return () => {
+        window.removeEventListener("resize", scheduleMeasure);
+        if (rafId) window.cancelAnimationFrame(rafId);
+      };
+    }
+    const observer = new ResizeObserver(() => scheduleMeasure());
     observer.observe(track);
-    return () => observer.disconnect();
-  }, [measure]);
+    Object.values(btnRefs.current).forEach((btn) => {
+      if (btn) observer.observe(btn);
+    });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", scheduleMeasure);
+      if (rafId) window.cancelAnimationFrame(rafId);
+    };
+  }, [measure, options]);
+
+  const nudgeScroll = (dir: -1 | 1) => {
+    const track = trackRef.current;
+    if (!track) return;
+    const step = Math.max(180, Math.round(track.clientWidth * 0.65));
+    const maxScroll = Math.max(0, track.scrollWidth - track.clientWidth);
+    const nextLeft = Math.max(0, Math.min(maxScroll, track.scrollLeft + dir * step));
+    track.scrollLeft = nextLeft;
+    checkOverflow();
+  };
 
   return (
-    <div
-      ref={trackRef}
-      role="tablist"
-      className={`no-scrollbar relative inline-flex max-w-full items-center overflow-x-auto rounded-full p-1 ${className}`}
-      style={{
-        background: "var(--glass-well)",
-        backdropFilter: "blur(20px)",
-        WebkitBackdropFilter: "blur(20px)",
-        border: "1px solid var(--hairline)",
-        boxShadow: "inset 0 1px 2px rgba(62, 48, 34, 0.055)",
-      }}
-    >
-      {thumb.ready && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute top-1 bottom-1 left-1 rounded-full"
-          style={{
-            transform: `translateX(${thumb.left - pad}px)`,
-            width: `${thumb.width}px`,
-            background: "var(--glass-elevated)",
-            border: "1px solid var(--hairline)",
-            boxShadow:
-              "0 3px 12px -2px rgba(52, 40, 26, 0.11), 0 1px 2px rgba(52, 40, 26, 0.04)",
-            transition:
-              "transform 420ms var(--spring-snappy), width 420ms var(--spring-snappy)",
-          }}
-        />
+    <div className={`inline-flex max-w-full min-w-0 items-center gap-1 ${className}`}>
+      {overflow.left && (
+        <button
+          type="button"
+          onClick={() => nudgeScroll(-1)}
+          aria-label="向左滚动标签"
+          className="btn-ghost-glass flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full"
+          style={{ color: "var(--ink-primary)" }}
+        >
+          <ChevronLeft size={14} />
+        </button>
       )}
 
-      {options.map((opt) => {
-        const active = opt.id === value;
-        return (
-          <button
-            key={opt.id}
-            ref={(el) => {
-              btnRefs.current[opt.id] = el;
-            }}
-            type="button"
-            role="tab"
-            aria-selected={active}
-            onClick={() => onChange(opt.id)}
-            className={`relative z-10 inline-flex shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full transition-colors duration-200 select-none active:scale-[0.97] ${
-              size === "lg"
-                ? "px-4 py-1.5 text-[13px] sm:px-5 sm:py-2 sm:text-[13.5px]"
-                : "px-3.5 py-1.5 text-[12.5px] sm:px-4 sm:text-[13px]"
-            }`}
+      <div
+        ref={trackRef}
+        role="tablist"
+        onScroll={checkOverflow}
+        className="no-scrollbar relative isolate flex min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden rounded-full p-1"
+        style={{
+          background: "var(--glass-well)",
+          border: "1px solid var(--hairline)",
+          boxShadow: "inset 0 1px 1.5px rgba(62, 48, 34, 0.04)",
+          overscrollBehaviorX: "contain",
+        }}
+      >
+        {thumb.ready && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 bottom-1 left-1 rounded-full"
             style={{
-              color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
-              fontWeight: active ? 600 : 500,
+              transform: `translate3d(${thumb.left - pad}px, 0, 0)`,
+              width: `${thumb.width}px`,
+              background: "var(--glass-elevated)",
+              border: "1px solid var(--hairline)",
+              boxShadow:
+                "0 1px 4px rgba(52, 40, 26, 0.08), 0 1px 1.5px rgba(52, 40, 26, 0.04)",
+              transition:
+                "transform 220ms var(--spring-smooth), width 220ms var(--spring-smooth)",
             }}
-          >
-            {opt.icon && (
-              <span
-                className="transition-transform duration-300"
-                style={{
-                  transform: active ? "scale(1.05)" : "scale(1)",
-                  opacity: active ? 1 : 0.68,
-                  transitionTimingFunction: "var(--spring-snappy)",
-                }}
-              >
-                {opt.icon}
-              </span>
-            )}
-            <span>{opt.label}</span>
-          </button>
-        );
-      })}
+          />
+        )}
+
+        {options.map((opt) => {
+          const active = opt.id === value;
+          return (
+            <button
+              key={opt.id}
+              ref={(el) => {
+                btnRefs.current[opt.id] = el;
+              }}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => onChange(opt.id)}
+              onMouseDown={(e) => e.preventDefault()}
+              className={`relative z-10 inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full font-medium transition-colors duration-180 select-none ${
+                size === "lg"
+                  ? "px-3.5 py-1.5 text-[13px] sm:gap-2 sm:px-4.5 sm:py-2 sm:text-[13.5px]"
+                  : "px-3 py-1.5 text-[12.5px] sm:px-3.5 sm:text-[13px]"
+              }`}
+              style={{
+                color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
+                textShadow: active ? "0 0 0.01px currentColor" : "none",
+              }}
+            >
+              {opt.icon && (
+                <span
+                  className="transition-opacity duration-180"
+                  style={{
+                    opacity: active ? 1 : 0.68,
+                  }}
+                >
+                  {opt.icon}
+                </span>
+              )}
+              <span>{opt.label}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {overflow.right && (
+        <button
+          type="button"
+          onClick={() => nudgeScroll(1)}
+          aria-label="向右滚动标签"
+          className="btn-ghost-glass flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full"
+          style={{ color: "var(--ink-primary)" }}
+        >
+          <ChevronRight size={14} />
+        </button>
+      )}
     </div>
   );
 }

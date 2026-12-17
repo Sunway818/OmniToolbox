@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowRight, ImagePlus, Loader2 } from "lucide-react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowRight, Columns2, Eye, Forward, Grid2x2, ImagePlus, Loader2 } from "lucide-react";
 import {
   batchConvertDocs,
   compressPdfs,
@@ -12,13 +12,24 @@ import {
   OcrPdfMode,
   organizePdf,
   PdfPageSizeMode,
+  processScan,
+  ScanColorMode,
+  ScanMode,
+  ScanParams,
   UploadedFile,
   uploadFiles,
   watermarkPdf,
 } from "../api/client";
 import { FileDropzone, type FilesStateUpdate } from "../components/FileDropzone";
 import { JobStatusPanel } from "../components/JobStatusPanel";
+import { PdfPagePickerModal } from "../components/preview/PdfPagePickerModal";
+import {
+  PdfWatermarkParams,
+  PdfWatermarkPreviewModal,
+} from "../components/preview/PdfWatermarkPreviewModal";
+import { ScanPreviewModal } from "../components/preview/ScanPreviewModal";
 import { GlassStage } from "../components/ui/GlassStage";
+import { ColorSwatchPicker } from "../components/ui/ColorSwatchPicker";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { SegmentedControl, SegmentOption } from "../components/ui/SegmentedControl";
@@ -36,6 +47,7 @@ type ActionId =
   | "pdf-watermark"
   | "pdf-security"
   | "pdf-ocr"
+  | "pdf-scan"
   | "word-to-pdf"
   | "pdf-to-word"
   | "ppt-to-pdf"
@@ -51,6 +63,7 @@ const ZONE_ACTIONS: Record<DocZoneId, SegmentOption<ActionId>[]> = {
     { id: "pdf-watermark", label: "添加水印" },
     { id: "pdf-security", label: "加密与解密" },
     { id: "pdf-ocr", label: "OCR 识别" },
+    { id: "pdf-scan", label: "扫描件处理" },
   ],
   "doc-word": [
     { id: "word-to-pdf", label: "Word → PDF" },
@@ -68,6 +81,31 @@ const ZONE_ACTIONS: Record<DocZoneId, SegmentOption<ActionId>[]> = {
 
 interface DocZoneProps {
   zone: DocZoneId;
+}
+
+function countSelectedPdfPages(spec: string, totalPages: number): number {
+  if (!spec.trim() || totalPages <= 0) return 0;
+  const picked = new Set<number>();
+  for (const rawPart of spec.replace(/，/g, ",").split(",")) {
+    const part = rawPart.trim();
+    if (!part) continue;
+    if (part.includes("-")) {
+      const [aRaw, bRaw] = part.split("-", 2);
+      const a = Number.parseInt(aRaw.trim(), 10);
+      const b = Number.parseInt(bRaw.trim(), 10);
+      if (Number.isFinite(a) && Number.isFinite(b)) {
+        const lo = Math.max(1, Math.min(a, b));
+        const hi = Math.min(totalPages, Math.max(a, b));
+        for (let p = lo; p <= hi; p += 1) picked.add(p);
+      }
+    } else {
+      const p = Number.parseInt(part, 10);
+      if (Number.isFinite(p) && p >= 1 && p <= totalPages) {
+        picked.add(p);
+      }
+    }
+  }
+  return picked.size;
 }
 
 export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
@@ -90,7 +128,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       : segments[0].id;
 
   const bucket = `doc:${action}`;
-  const files = useAppStore((s) => s.zoneFiles[bucket] ?? EMPTY_FILES);
+  const allZoneFiles = useAppStore((s) => s.zoneFiles);
+  const files = allZoneFiles[bucket] ?? EMPTY_FILES;
   const recentTaskIds = useAppStore(
     (s) => s.zoneRecentTaskIds[bucket] ?? EMPTY_TASK_IDS,
   );
@@ -98,6 +137,22 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     (s) => s.zoneLogos["doc:pdf-watermark:logo"] ?? null,
   );
   const savedParams = useAppStore((s) => s.zoneParams[bucket]);
+
+  // Same-zone PDF carry-over: if user already imported PDF(s) in another PDF tab, allow 1-click import here
+  const carryOverSource = useMemo(() => {
+    if (zone !== "doc-pdf" || files.length > 0) return null;
+    for (const seg of ZONE_ACTIONS["doc-pdf"]) {
+      if (seg.id === action) continue;
+      const otherFiles = allZoneFiles[`doc:${seg.id}`];
+      if (otherFiles && otherFiles.length > 0) {
+        return {
+          label: String(seg.label),
+          files: otherFiles,
+        };
+      }
+    }
+    return null;
+  }, [zone, action, files.length, allZoneFiles]);
 
   const setFiles = useCallback(
     (next: FilesStateUpdate) => setZoneFiles(bucket, next),
@@ -134,12 +189,57 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
   const [ocrPdfMode, setOcrPdfMode] = useState<OcrPdfMode>(
     (savedParams?.ocrPdfMode as OcrPdfMode) || "auto",
   );
+  const [ocrPageRange, setOcrPageRange] = useState<string>(
+    typeof savedParams?.ocrPageRange === "string" ? savedParams.ocrPageRange : "",
+  );
+  // PDF Document Scan params
+  const [scanMode, setScanMode] = useState<ScanMode>(
+    (savedParams?.scanMode as ScanMode) || "enhance",
+  );
+  const [scanColorMode, setScanColorMode] = useState<ScanColorMode>(
+    (savedParams?.scanColorMode as ScanColorMode) || "color",
+  );
+  const [scanStrength, setScanStrength] = useState<number>(
+    typeof savedParams?.scanStrength === "number" ? savedParams.scanStrength : 0.65,
+  );
+  const [scanAutoDeskew, setScanAutoDeskew] = useState<boolean>(
+    typeof savedParams?.scanAutoDeskew === "boolean"
+      ? savedParams.scanAutoDeskew
+      : true,
+  );
+  const [scanSharpen, setScanSharpen] = useState<boolean>(
+    typeof savedParams?.scanSharpen === "boolean" ? savedParams.scanSharpen : true,
+  );
+  const [scanTiltDeg, setScanTiltDeg] = useState<number>(
+    typeof savedParams?.scanTiltDeg === "number" ? savedParams.scanTiltDeg : 0.7,
+  );
+  const [scanPaperTexture, setScanPaperTexture] = useState<boolean>(
+    typeof savedParams?.scanPaperTexture === "boolean"
+      ? savedParams.scanPaperTexture
+      : true,
+  );
+  const [scanInkGrain, setScanInkGrain] = useState<boolean>(
+    typeof savedParams?.scanInkGrain === "boolean" ? savedParams.scanInkGrain : true,
+  );
+  const [scanSeed, setScanSeed] = useState<number>(
+    typeof savedParams?.scanSeed === "number" ? savedParams.scanSeed : 42,
+  );
+  const [scanDpi, setScanDpi] = useState<number>(
+    typeof savedParams?.scanDpi === "number" ? savedParams.scanDpi : 200,
+  );
+  const [scanPreviewOpen, setScanPreviewOpen] = useState(false);
+  const [wmPreviewOpen, setWmPreviewOpen] = useState(false);
+  const [pagePickerOpen, setPagePickerOpen] = useState(false);
   const [orgMode, setOrgMode] = useState<"every_page" | "ranges" | "delete" | "rotate">(
     (savedParams?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
       "every_page",
   );
   const [ranges, setRanges] = useState(
-    typeof savedParams?.ranges === "string" ? savedParams.ranges : "1-3",
+    typeof savedParams?.ranges === "string"
+      ? savedParams.ranges
+      : savedParams?.orgMode === "delete"
+        ? ""
+        : "1-3",
   );
   const [rotateAngle, setRotateAngle] = useState(
     typeof savedParams?.rotateAngle === "number" ? savedParams.rotateAngle : 90,
@@ -224,11 +324,29 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     );
     setOcrFormat((p?.ocrFormat as OcrOutputFormat) || "txt");
     setOcrPdfMode((p?.ocrPdfMode as OcrPdfMode) || "auto");
+    setOcrPageRange(typeof p?.ocrPageRange === "string" ? p.ocrPageRange : "");
+    setScanMode((p?.scanMode as ScanMode) || "enhance");
+    setScanColorMode((p?.scanColorMode as ScanColorMode) || "color");
+    setScanStrength(typeof p?.scanStrength === "number" ? p.scanStrength : 0.65);
+    setScanAutoDeskew(typeof p?.scanAutoDeskew === "boolean" ? p.scanAutoDeskew : true);
+    setScanSharpen(typeof p?.scanSharpen === "boolean" ? p.scanSharpen : true);
+    setScanTiltDeg(typeof p?.scanTiltDeg === "number" ? p.scanTiltDeg : 0.7);
+    setScanPaperTexture(typeof p?.scanPaperTexture === "boolean" ? p.scanPaperTexture : true);
+    setScanInkGrain(typeof p?.scanInkGrain === "boolean" ? p.scanInkGrain : true);
+    setScanSeed(typeof p?.scanSeed === "number" ? p.scanSeed : 42);
+    setScanDpi(typeof p?.scanDpi === "number" ? p.scanDpi : 200);
+    setScanPreviewOpen(false);
     setOrgMode(
       (p?.orgMode as "every_page" | "ranges" | "delete" | "rotate") ||
         "every_page",
     );
-    setRanges(typeof p?.ranges === "string" ? p.ranges : "1-3");
+    setRanges(
+      typeof p?.ranges === "string"
+        ? p.ranges
+        : p?.orgMode === "delete"
+          ? ""
+          : "1-3",
+    );
     setRotateAngle(typeof p?.rotateAngle === "number" ? p.rotateAngle : 90);
     setCompressLevel(
       (p?.compressLevel as "low" | "medium" | "high") || "medium",
@@ -265,6 +383,17 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       normalizeMergeA4,
       ocrFormat,
       ocrPdfMode,
+      ocrPageRange,
+      scanMode,
+      scanColorMode,
+      scanStrength,
+      scanAutoDeskew,
+      scanSharpen,
+      scanTiltDeg,
+      scanPaperTexture,
+      scanInkGrain,
+      scanSeed,
+      scanDpi,
       orgMode,
       ranges,
       rotateAngle,
@@ -290,6 +419,17 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     normalizeMergeA4,
     ocrFormat,
     ocrPdfMode,
+    ocrPageRange,
+    scanMode,
+    scanColorMode,
+    scanStrength,
+    scanAutoDeskew,
+    scanSharpen,
+    scanTiltDeg,
+    scanPaperTexture,
+    scanInkGrain,
+    scanSeed,
+    scanDpi,
     orgMode,
     ranges,
     rotateAngle,
@@ -337,11 +477,83 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     setErrMsg(null);
   };
 
-  const handleStart = async () => {
+  const currentScanParams: ScanParams = {
+    mode: scanMode,
+    color_mode: scanColorMode,
+    strength: scanStrength,
+    auto_deskew: scanAutoDeskew,
+    sharpen: scanSharpen,
+    tilt_deg: scanTiltDeg,
+    paper_texture: scanPaperTexture,
+    ink_grain: scanInkGrain,
+    seed: scanSeed,
+  };
+
+  const applyScanParams = (next: ScanParams) => {
+    setScanMode(next.mode);
+    setScanColorMode(next.color_mode);
+    setScanStrength(next.strength);
+    setScanAutoDeskew(next.auto_deskew);
+    setScanSharpen(next.sharpen);
+    setScanTiltDeg(next.tilt_deg);
+    setScanPaperTexture(next.paper_texture);
+    setScanInkGrain(next.ink_grain);
+    if (typeof next.seed === "number") setScanSeed(next.seed);
+  };
+
+  const handleScanModeSwitch = (nextMode: ScanMode) => {
+    const untouchedEnhance =
+      scanMode === "enhance" && Math.abs(scanStrength - 0.65) < 0.005;
+    const untouchedSim =
+      scanMode === "simulate" && Math.abs(scanStrength - 0.55) < 0.005;
+    if (nextMode === "simulate" && untouchedEnhance) setScanStrength(0.55);
+    else if (nextMode === "enhance" && untouchedSim) setScanStrength(0.65);
+    setScanMode(nextMode);
+  };
+
+  const currentWmParams: PdfWatermarkParams = {
+    mode: wmMode,
+    text: wmText,
+    position: wmPosition,
+    opacity: wmOpacity,
+    fontSize: wmFontSize,
+    angle: wmAngle,
+    color: wmColor,
+    pagesScope: wmPagesScope,
+  };
+
+  const applyWmParams = (next: PdfWatermarkParams) => {
+    setWmMode(next.mode);
+    setWmText(next.text);
+    setWmPosition(next.position);
+    setWmOpacity(next.opacity);
+    setWmFontSize(next.fontSize);
+    setWmAngle(next.angle);
+    setWmColor(next.color);
+    setWmPagesScope(next.pagesScope);
+  };
+
+  const handleStart = async (
+    overrideScan?: ScanParams,
+    overrideWm?: PdfWatermarkParams,
+    overrideOcrMode?: OcrPdfMode,
+  ) => {
     if (files.length === 0) return;
     if (action === "pdf-merge" && files.length < 2) {
       setErrMsg("合并 PDF 需要至少导入 2 个文件");
       return;
+    }
+    if (action === "pdf-split" && orgMode === "delete") {
+      const total = files[0]?.meta.pages || 0;
+      const picked = countSelectedPdfPages(ranges, total);
+      if (!ranges.trim() || (total > 0 && picked === 0)) {
+        setErrMsg("请先输入或通过「可视化选页」勾选要删除的页码");
+        return;
+      }
+      if (total > 0 && picked >= total) {
+        setErrMsg("不能删除全部页面，至少需要保留 1 页");
+        return;
+      }
     }
     setBusy(true);
     setErrMsg(null);
@@ -364,22 +576,23 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       } else if (action === "pdf-compress") {
         tasks = await compressPdfs({ file_ids: fileIds, level: compressLevel });
       } else if (action === "pdf-watermark") {
-        if (wmMode === "image" && !wmLogoFile) {
+        const effWm = overrideWm ?? currentWmParams;
+        if (effWm.mode === "image" && !wmLogoFile) {
           setErrMsg("请先上传水印 Logo 图片");
           setBusy(false);
           return;
         }
         tasks = await watermarkPdf({
           file_ids: fileIds,
-          mode: wmMode,
-          text: wmText,
+          mode: effWm.mode,
+          text: effWm.text,
           watermark_file_id: wmLogoFile?.file_id ?? null,
-          position: wmPosition,
-          opacity: wmOpacity,
-          font_size: wmFontSize,
-          angle: wmAngle,
-          color: wmColor,
-          pages_scope: wmPagesScope,
+          position: effWm.position,
+          opacity: effWm.opacity,
+          font_size: effWm.fontSize,
+          angle: effWm.angle,
+          color: effWm.color,
+          pages_scope: effWm.pagesScope,
         });
       } else if (action === "pdf-security") {
         if (secMode === "encrypt") {
@@ -405,8 +618,17 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
         tasks = await ocrExtract({
           file_ids: fileIds,
           output_format: ocrFormat,
-          pdf_mode: ocrPdfMode,
+          pdf_mode: overrideOcrMode ?? ocrPdfMode,
           dpi: 200,
+          page_range: ocrPageRange.trim(),
+        });
+      } else if (action === "pdf-scan") {
+        const eff = overrideScan ?? currentScanParams;
+        tasks = await processScan({
+          file_ids: fileIds,
+          ...eff,
+          output_format: "pdf",
+          dpi: scanDpi,
         });
       } else if (action === "word-to-pdf" || action === "ppt-to-pdf") {
         tasks = await batchConvertDocs({ file_ids: fileIds, target_format: "pdf" });
@@ -524,6 +746,18 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       tags: ["PDF", "OCR"],
       cta: `开始 OCR 识别 (${files.length})`,
     },
+    "pdf-scan": {
+      accept: ".pdf",
+      extensions: ["pdf"],
+      multiple: true,
+      reorderable: false,
+      maxFiles: 10,
+      maxFileSizeMB: 200,
+      label: "点击或拖入需要增强或仿真扫描的 PDF 文档",
+      hint: "暗淡扫描件一键去阴影清底（保留红章），或将电子 PDF 全页仿真为真实纸质扫描件，支持样张逐页实时对比",
+      tags: ["PDF", "SCAN"],
+      cta: `生成扫描 PDF (${files.length})`,
+    },
     "word-to-pdf": {
       accept: ".doc,.docx",
       extensions: ["doc", "docx"],
@@ -605,7 +839,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-4">
+      <div className="flex min-w-0 items-center justify-between gap-4">
         <SegmentedControl options={segments} value={action} onChange={switchAction} />
       </div>
 
@@ -615,407 +849,722 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
         </div>
       )}
 
-      <GlassStage className="p-5 sm:p-8">
-        <div key={action} className="animate-stage-morph">
-          <FileDropzone
-            accept={dropCfg.accept}
-            extensions={dropCfg.extensions}
-            multiple={dropCfg.multiple}
-            reorderable={dropCfg.reorderable}
-            maxFiles={dropCfg.maxFiles}
-            maxFileSizeMB={dropCfg.maxFileSizeMB}
-            emblemKind={
-              zone === "doc-word"
-                ? "word"
-                : zone === "doc-ppt"
-                  ? "ppt"
-                  : zone === "doc-images"
-                    ? "images"
-                    : "pdf"
-            }
-            label={dropCfg.label}
-            hint={dropCfg.hint}
-            formatTags={dropCfg.tags}
-            files={files}
-            onFilesChange={setFiles}
-          />
-        </div>
-
-        {/* Progressive Disclosure Action Bar */}
-        {files.length > 0 && (
+      <GlassStage className="p-5 sm:p-6">
+        {carryOverSource && (
           <div
-            className="animate-float-in mt-6 flex flex-col gap-4 pt-5 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
-            style={{ borderTop: "1px solid var(--hairline)" }}
+            className="animate-float-in mb-3.5 flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] px-3.5 py-2"
+            style={{
+              background: "var(--zone-accent-soft)",
+              border: "1px solid var(--zone-accent-border)",
+            }}
           >
-            <div className="flex flex-wrap items-center gap-3.5">
-              {action === "images-to-pdf" && (
-                <MacSelect
-                  label="页面排版"
-                  value={pdfPageSize}
-                  onChange={(v) => setPdfPageSize(v as PdfPageSizeMode)}
-                  options={[
-                    { value: "a4", label: "标准 A4 统一页面 (推荐)" },
-                    { value: "a4_auto", label: "A4 自动适配横竖屏" },
-                    { value: "fit_width", label: "统一页宽铺满 (适合长图)" },
-                    { value: "original", label: "保留原图像素尺寸" },
-                  ]}
-                />
-              )}
-
-              {action === "pdf-merge" && (
-                <MacToggle
-                  checked={normalizeMergeA4}
-                  onChange={setNormalizeMergeA4}
-                  label="统一缩放至 A4 页面"
-                />
-              )}
-
-              {(action === "pdf-merge" || action === "images-to-pdf") && (
-                <label className="inline-flex items-center gap-2 text-[13px]">
-                  <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
-                  <input
-                    type="text"
-                    value={outputName}
-                    onChange={(e) => setOutputName(e.target.value)}
-                    className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
-                  />
-                </label>
-              )}
-
-              {action === "pdf-split" && (
-                <>
-                  <MacSelect
-                    label="操作"
-                    value={orgMode}
-                    onChange={(v) =>
-                      setOrgMode(v as "every_page" | "ranges" | "delete" | "rotate")
-                    }
-                    options={[
-                      { value: "every_page", label: "逐页拆分 (ZIP)" },
-                      { value: "ranges", label: "按页码范围提取" },
-                      { value: "delete", label: "删除指定页码" },
-                      { value: "rotate", label: "旋转指定页码" },
-                    ]}
-                  />
-                  {orgMode !== "every_page" && (
-                    <label className="inline-flex items-center gap-2 text-[13px]">
-                      <span style={{ color: "var(--ink-secondary)" }}>页码</span>
-                      <input
-                        type="text"
-                        value={ranges}
-                        onChange={(e) => setRanges(e.target.value)}
-                        placeholder="如 1-3, 5"
-                        className="mac-input tabular-nums w-32 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                      />
-                    </label>
-                  )}
-                  {orgMode === "rotate" && (
-                    <MacSelect
-                      label="角度"
-                      value={rotateAngle}
-                      onChange={(v) => setRotateAngle(Number(v))}
-                      options={[
-                        { value: 90, label: "顺时针 90°" },
-                        { value: 180, label: "180°" },
-                        { value: 270, label: "逆时针 90°" },
-                      ]}
-                    />
-                  )}
-                </>
-              )}
-
-              {action === "pdf-compress" && (
-                <MacSelect
-                  label="压缩级别"
-                  value={compressLevel}
-                  onChange={(v) => setCompressLevel(v as "low" | "medium" | "high")}
-                  options={[
-                    { value: "low", label: "轻度 · 清晰优先" },
-                    { value: "medium", label: "均衡 · 推荐" },
-                    { value: "high", label: "强力 · 极致瘦身" },
-                  ]}
-                />
-              )}
-
-              {action === "pdf-watermark" && (
-                <>
-                  <MacSelect
-                    label="类型"
-                    value={wmMode}
-                    onChange={(v) => setWmMode(v as "text" | "image")}
-                    options={[
-                      { value: "text", label: "文字水印" },
-                      { value: "image", label: "Logo 图片" },
-                    ]}
-                  />
-                  {wmMode === "text" ? (
-                    <>
-                      <label className="inline-flex items-center gap-2 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>文字</span>
-                        <input
-                          type="text"
-                          value={wmText}
-                          onChange={(e) => setWmText(e.target.value)}
-                          className="mac-input w-56 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                        />
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>字号</span>
-                        <input
-                          type="number"
-                          min={12}
-                          max={120}
-                          value={wmFontSize}
-                          onChange={(e) => setWmFontSize(Number(e.target.value))}
-                          className="mac-input tabular-nums w-20 rounded-full px-3 py-1.5 text-[12.5px]"
-                        />
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>颜色</span>
-                        <input
-                          type="color"
-                          value={wmColor}
-                          onChange={(e) => setWmColor(e.target.value)}
-                          className="h-7 w-7 cursor-pointer rounded-full border-0 bg-transparent"
-                        />
-                      </label>
-                    </>
-                  ) : (
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        type="button"
-                        disabled={wmLogoUploading}
-                        onClick={() => wmLogoInputRef.current?.click()}
-                        className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
-                      >
-                        {wmLogoUploading ? (
-                          <Loader2 size={13} className="animate-spin" />
-                        ) : (
-                          <ImagePlus size={13} />
-                        )}
-                        <span>{wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}</span>
-                      </button>
-                      <input
-                        ref={wmLogoInputRef}
-                        type="file"
-                        accept=".png,.jpg,.jpeg,.webp"
-                        className="hidden"
-                        onChange={(e) => {
-                          void handleUploadWmLogo(e.target.files);
-                          e.target.value = "";
-                        }}
-                      />
-                    </div>
-                  )}
-
-                  <MacSelect
-                    label="排布"
-                    value={wmPosition}
-                    onChange={(v) =>
-                      setWmPosition(
-                        v as
-                          | "tile"
-                          | "center"
-                          | "top_left"
-                          | "top_right"
-                          | "bottom_left"
-                          | "bottom_right",
-                      )
-                    }
-                    options={[
-                      { value: "tile", label: "满页斜向平铺" },
-                      { value: "center", label: "页面中央" },
-                      { value: "bottom_right", label: "右下角" },
-                      { value: "top_right", label: "右上角" },
-                      { value: "bottom_left", label: "左下角" },
-                      { value: "top_left", label: "左上角" },
-                    ]}
-                  />
-                  <MacSelect
-                    label="应用页面"
-                    value={wmPagesScope}
-                    onChange={(v) => setWmPagesScope(v as "all" | "first")}
-                    options={[
-                      { value: "all", label: "全部页面" },
-                      { value: "first", label: "仅首页" },
-                    ]}
-                  />
-                  <label className="inline-flex items-center gap-1.5 text-[13px]">
-                    <span style={{ color: "var(--ink-secondary)" }}>
-                      透明度 {Math.round(wmOpacity * 100)}%
-                    </span>
-                    <input
-                      type="range"
-                      min={10}
-                      max={100}
-                      value={Math.round(wmOpacity * 100)}
-                      onChange={(e) => setWmOpacity(Number(e.target.value) / 100)}
-                      className="w-20 accent-[#007AFF]"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-[13px]">
-                    <span style={{ color: "var(--ink-secondary)" }}>角度</span>
-                    <input
-                      type="number"
-                      min={-180}
-                      max={180}
-                      value={wmAngle}
-                      onChange={(e) => setWmAngle(Number(e.target.value))}
-                      className="mac-input tabular-nums w-20 rounded-full px-3 py-1.5 text-[12.5px]"
-                    />
-                  </label>
-                </>
-              )}
-
-              {action === "pdf-security" && (
-                <>
-                  <MacSelect
-                    label="模式"
-                    value={secMode}
-                    onChange={(v) => setSecMode(v as "encrypt" | "decrypt")}
-                    options={[
-                      { value: "encrypt", label: "AES-256 加密保护" },
-                      { value: "decrypt", label: "输入已知密码解密" },
-                    ]}
-                  />
-                  {secMode === "encrypt" ? (
-                    <>
-                      <label className="inline-flex items-center gap-2 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>打开密码</span>
-                        <input
-                          type="password"
-                          value={userPassword}
-                          onChange={(e) => setUserPassword(e.target.value)}
-                          placeholder="阅读时需输入"
-                          className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                        />
-                      </label>
-                      <label className="inline-flex items-center gap-2 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>权限密码</span>
-                        <input
-                          type="password"
-                          value={ownerPassword}
-                          onChange={(e) => setOwnerPassword(e.target.value)}
-                          placeholder="可选，默认同上"
-                          className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                        />
-                      </label>
-                      <MacToggle
-                        checked={allowPrint}
-                        onChange={setAllowPrint}
-                        label="允许打印"
-                      />
-                      <MacToggle
-                        checked={allowCopy}
-                        onChange={setAllowCopy}
-                        label="允许复制文字"
-                      />
-                    </>
-                  ) : (
-                    <label className="inline-flex items-center gap-2 text-[13px]">
-                      <span style={{ color: "var(--ink-secondary)" }}>当前密码</span>
-                      <input
-                        type="password"
-                        value={decryptPassword}
-                        onChange={(e) => setDecryptPassword(e.target.value)}
-                        placeholder="输入打开或权限密码"
-                        className="mac-input w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                      />
-                    </label>
-                  )}
-                </>
-              )}
-
-              {action === "pdf-ocr" && (
-                <>
-                  <MacSelect
-                    label="导出格式"
-                    value={ocrFormat}
-                    onChange={(v) => setOcrFormat(v as OcrOutputFormat)}
-                    options={[
-                      { value: "txt", label: "纯文本 (.txt · 推荐)" },
-                      { value: "docx", label: "可编辑 Word (.docx)" },
-                      {
-                        value: "searchable_pdf",
-                        label: "双层可搜索 PDF（保留原画面+透明文字层）",
-                      },
-                    ]}
-                  />
-                  <MacSelect
-                    label="识别策略"
-                    value={ocrPdfMode}
-                    onChange={(v) => setOcrPdfMode(v as OcrPdfMode)}
-                    options={[
-                      { value: "auto", label: "智能识别（跳过已有文字页）" },
-                      { value: "force", label: "强制全部页面重新识别" },
-                    ]}
-                  />
-                </>
-              )}
-
-              {action === "pdf-to-ppt" && (
-                <>
-                  <MacSelect
-                    label="模式"
-                    value={pptxMode}
-                    onChange={(v) => setPptxMode(v as "visual" | "editable")}
-                    options={[
-                      { value: "visual", label: "高保真视图" },
-                      { value: "editable", label: "可编辑图文" },
-                    ]}
-                  />
-                  <MacSelect
-                    label="清晰度"
-                    value={dpi}
-                    onChange={(v) => setDpi(Number(v))}
-                    options={[
-                      { value: 150, label: "150 DPI" },
-                      { value: 200, label: "200 DPI" },
-                      { value: 300, label: "300 DPI" },
-                    ]}
-                  />
-                </>
-              )}
-
-              {action === "pdf-to-images" && (
-                <>
-                  <MacSelect
-                    label="格式"
-                    value={imgFormat}
-                    onChange={(v) => setImgFormat(v as "png" | "jpg")}
-                    options={[
-                      { value: "png", label: "PNG 无损" },
-                      { value: "jpg", label: "JPG 轻量" },
-                    ]}
-                  />
-                  <MacToggle
-                    checked={longImage}
-                    onChange={setLongImage}
-                    label="拼接为单张长图"
-                  />
-                </>
-              )}
-
-              {(action === "word-to-pdf" ||
-                action === "ppt-to-pdf" ||
-                action === "pdf-to-word") && (
-                <span className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
-                  本地并发引擎处理 · 保留原始排版
-                </span>
-              )}
-            </div>
-
+            <span className="text-[12px] font-medium" style={{ color: "var(--ink-primary)" }}>
+              刚才在「{carryOverSource.label}」导入了 {carryOverSource.files.length} 个 PDF
+              {!dropCfg.multiple && carryOverSource.files.length > 1 ? "（单文件模式将带入第 1 个）" : ""}
+            </span>
             <button
               type="button"
-              disabled={(action === "pdf-merge" && files.length < 2) || busy}
-              onClick={() => void handleStart()}
-              className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
+              onClick={() =>
+                setFiles(
+                  dropCfg.multiple
+                    ? carryOverSource.files.slice(0, dropCfg.maxFiles)
+                    : [carryOverSource.files[0]],
+                )
+              }
+              className="btn-ghost-glass inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[11.5px] font-medium"
+              style={{
+                background: "var(--glass-elevated)",
+                color: "var(--zone-accent)",
+              }}
             >
-              <span>{busy ? "正在提交..." : dropCfg.cta}</span>
-              <ArrowRight size={15} />
+              <Forward size={12} />
+              一键带入当前工具
             </button>
           </div>
         )}
+
+        <FileDropzone
+          accept={dropCfg.accept}
+          extensions={dropCfg.extensions}
+          multiple={dropCfg.multiple}
+          reorderable={dropCfg.reorderable}
+          maxFiles={dropCfg.maxFiles}
+          maxFileSizeMB={dropCfg.maxFileSizeMB}
+          compact={action === "pdf-watermark" || action === "pdf-scan"}
+          emblemKind={
+            zone === "doc-word"
+              ? "word"
+              : zone === "doc-ppt"
+                ? "ppt"
+                : zone === "doc-images"
+                  ? "images"
+                  : "pdf"
+          }
+          label={dropCfg.label}
+          hint={dropCfg.hint}
+          formatTags={dropCfg.tags}
+          files={files}
+          onFilesChange={setFiles}
+        />
+
+        {/* Always-Visible Parameter & Action Deck (Pre-configurable before file drop) */}
+        <div
+          className="mt-5 space-y-3.5 pt-4"
+          style={{ borderTop: "1px solid var(--hairline)" }}
+        >
+          {files.length === 0 && (
+            <div className="flex items-center justify-between px-0.5">
+              <span
+                className="text-[11.5px] font-medium"
+                style={{ color: "var(--ink-muted)" }}
+              >
+                处理参数 · 导入文件前可预先设定
+              </span>
+            </div>
+          )}
+
+          <div
+            className={
+              action === "pdf-watermark" || action === "pdf-scan"
+                ? "flex flex-col gap-4"
+                : "flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-end sm:justify-between"
+            }
+          >
+            <div className="min-w-0 flex-1">
+              {action === "pdf-watermark" ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div
+                    className="min-w-0 space-y-2.5 overflow-hidden rounded-[16px] p-3.5"
+                    style={{
+                      background: "var(--glass-subsurface)",
+                      border: "1px solid var(--hairline)",
+                    }}
+                  >
+                    <div
+                      className="text-[11px] font-semibold tracking-[0.06em]"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      水印内容与样式
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <MacSelect
+                        label="类型"
+                        value={wmMode}
+                        onChange={(v) => setWmMode(v as "text" | "image")}
+                        options={[
+                          { value: "text", label: "文字水印" },
+                          { value: "image", label: "Logo 图片" },
+                        ]}
+                      />
+                      {wmMode === "text" ? (
+                        <>
+                          <label className="inline-flex shrink-0 items-center gap-1.5 text-[13px]">
+                            <span style={{ color: "var(--ink-secondary)" }}>字号</span>
+                            <input
+                              type="number"
+                              min={12}
+                              max={120}
+                              value={wmFontSize}
+                              onChange={(e) => setWmFontSize(Number(e.target.value))}
+                              className="mac-input tabular-nums w-20 rounded-full px-3 py-1.5 text-[12.5px]"
+                            />
+                          </label>
+                          <label className="inline-flex basis-full items-center gap-2 text-[13px]">
+                            <span className="shrink-0 whitespace-nowrap" style={{ color: "var(--ink-secondary)" }}>
+                              文字
+                            </span>
+                            <input
+                              type="text"
+                              value={wmText}
+                              onChange={(e) => setWmText(e.target.value)}
+                              className="mac-input min-w-0 flex-1 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                            />
+                          </label>
+                          <ColorSwatchPicker
+                            label="颜色"
+                            value={wmColor}
+                            onChange={setWmColor}
+                          />
+                        </>
+                      ) : (
+                        <div className="inline-flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={wmLogoUploading}
+                            onClick={() => wmLogoInputRef.current?.click()}
+                            className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
+                          >
+                            {wmLogoUploading ? (
+                              <Loader2 size={13} className="animate-spin" />
+                            ) : (
+                              <ImagePlus size={13} />
+                            )}
+                            <span>{wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}</span>
+                          </button>
+                          <input
+                            ref={wmLogoInputRef}
+                            type="file"
+                            accept=".png,.jpg,.jpeg,.webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              void handleUploadWmLogo(e.target.files);
+                              e.target.value = "";
+                            }}
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div
+                    className="min-w-0 space-y-2.5 overflow-hidden rounded-[16px] p-3.5"
+                    style={{
+                      background: "var(--glass-subsurface)",
+                      border: "1px solid var(--hairline)",
+                    }}
+                  >
+                    <div
+                      className="text-[11px] font-semibold tracking-[0.06em]"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      排布与透明度
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <MacSelect
+                        label="排布"
+                        value={wmPosition}
+                        onChange={(v) =>
+                          setWmPosition(
+                            v as
+                              | "tile"
+                              | "center"
+                              | "top_left"
+                              | "top_right"
+                              | "bottom_left"
+                              | "bottom_right",
+                          )
+                        }
+                        options={[
+                          { value: "tile", label: "满页斜向平铺" },
+                          { value: "center", label: "页面中央" },
+                          { value: "bottom_right", label: "右下角" },
+                          { value: "top_right", label: "右上角" },
+                          { value: "bottom_left", label: "左下角" },
+                          { value: "top_left", label: "左上角" },
+                        ]}
+                      />
+                      <MacSelect
+                        label="应用页面"
+                        value={wmPagesScope}
+                        onChange={(v) => setWmPagesScope(v as "all" | "first")}
+                        options={[
+                          { value: "all", label: "全部页面" },
+                          { value: "first", label: "仅首页" },
+                        ]}
+                      />
+                      <label className="inline-flex items-center gap-1.5 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>
+                          透明度 {Math.round(wmOpacity * 100)}%
+                        </span>
+                        <input
+                          type="range"
+                          min={10}
+                          max={100}
+                          value={Math.round(wmOpacity * 100)}
+                          onChange={(e) => setWmOpacity(Number(e.target.value) / 100)}
+                          className="w-20 accent-[var(--zone-accent)]"
+                        />
+                      </label>
+                      <label className="inline-flex items-center gap-1.5 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>角度</span>
+                        <input
+                          type="number"
+                          min={-180}
+                          max={180}
+                          value={wmAngle}
+                          onChange={(e) => setWmAngle(Number(e.target.value))}
+                          className="mac-input tabular-nums w-20 rounded-full px-3 py-1.5 text-[12.5px]"
+                        />
+                      </label>
+                    </div>
+                  </div>
+                </div>
+              ) : action === "pdf-scan" ? (
+                <div className="grid gap-3 md:grid-cols-2">
+                  <div
+                    className="min-w-0 space-y-2.5 overflow-hidden rounded-[16px] p-3.5"
+                    style={{
+                      background: "var(--glass-subsurface)",
+                      border: "1px solid var(--hairline)",
+                    }}
+                  >
+                    <div
+                      className="text-[11px] font-semibold tracking-[0.06em]"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      扫描模式与风格
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <MacSelect
+                        label="扫描模式"
+                        value={scanMode}
+                        onChange={(v) => handleScanModeSwitch(v as ScanMode)}
+                        options={[
+                          { value: "enhance", label: "拍照扫描增强（去阴影清底）" },
+                          { value: "simulate", label: "电子件仿真扫描（纸质质感）" },
+                        ]}
+                      />
+                      <MacSelect
+                        label="色彩风格"
+                        value={scanColorMode}
+                        onChange={(v) => setScanColorMode(v as ScanColorMode)}
+                        options={
+                          scanMode === "enhance"
+                            ? [
+                                { value: "color", label: "彩色增强（保留红章）" },
+                                { value: "gray", label: "灰度扫描" },
+                                { value: "bw", label: "黑白高对比" },
+                              ]
+                            : [
+                                { value: "color", label: "彩色扫描仪" },
+                                { value: "gray", label: "黑白扫描仪" },
+                                { value: "bw", label: "高对比复印" },
+                              ]
+                        }
+                      />
+                      <MacSelect
+                        label="清晰度"
+                        value={scanDpi}
+                        onChange={(v) => setScanDpi(Number(v))}
+                        options={[
+                          { value: 150, label: "150 DPI 轻量" },
+                          { value: 200, label: "200 DPI 推荐" },
+                          { value: 300, label: "300 DPI 印刷级" },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <div
+                    className="min-w-0 space-y-2.5 overflow-hidden rounded-[16px] p-3.5"
+                    style={{
+                      background: "var(--glass-subsurface)",
+                      border: "1px solid var(--hairline)",
+                    }}
+                  >
+                    <div
+                      className="text-[11px] font-semibold tracking-[0.06em]"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      纸面与细节调优
+                    </div>
+                    <div className="flex flex-wrap items-center gap-3">
+                      <label className="inline-flex items-center gap-2 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>
+                          强度 {Math.round(scanStrength * 100)}%
+                        </span>
+                        <input
+                          type="range"
+                          min={0}
+                          max={100}
+                          value={Math.round(scanStrength * 100)}
+                          onChange={(e) =>
+                            setScanStrength(Number(e.target.value) / 100)
+                          }
+                          className="w-24 accent-[var(--zone-accent)]"
+                        />
+                      </label>
+                      {scanMode === "enhance" ? (
+                        <>
+                          <MacToggle
+                            checked={scanAutoDeskew}
+                            onChange={setScanAutoDeskew}
+                            label="自动小角度纠偏"
+                          />
+                          <MacToggle
+                            checked={scanSharpen}
+                            onChange={setScanSharpen}
+                            label="字迹锐化"
+                          />
+                        </>
+                      ) : (
+                        <>
+                          <label className="inline-flex items-center gap-2 text-[13px]">
+                            <span style={{ color: "var(--ink-secondary)" }}>
+                              倾斜幅度 {scanTiltDeg.toFixed(1)}°
+                            </span>
+                            <input
+                              type="range"
+                              min={0}
+                              max={25}
+                              step={1}
+                              value={Math.round(scanTiltDeg * 10)}
+                              onChange={(e) =>
+                                setScanTiltDeg(Number(e.target.value) / 10)
+                              }
+                              className="w-20 accent-[var(--zone-accent)]"
+                            />
+                          </label>
+                          <MacToggle
+                            checked={scanPaperTexture}
+                            onChange={setScanPaperTexture}
+                            label="纸张底纹与边影"
+                          />
+                          <MacToggle
+                            checked={scanInkGrain}
+                            onChange={setScanInkGrain}
+                            label="墨迹噪点"
+                          />
+                        </>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3.5">
+                  {action === "images-to-pdf" && (
+                    <MacSelect
+                      label="页面排版"
+                      value={pdfPageSize}
+                      onChange={(v) => setPdfPageSize(v as PdfPageSizeMode)}
+                      options={[
+                        { value: "a4", label: "标准 A4 统一页面 (推荐)" },
+                        { value: "a4_auto", label: "A4 自动适配横竖屏" },
+                        { value: "fit_width", label: "统一页宽铺满 (适合长图)" },
+                        { value: "original", label: "保留原图像素尺寸" },
+                      ]}
+                    />
+                  )}
+
+                  {action === "pdf-merge" && (
+                    <MacToggle
+                      checked={normalizeMergeA4}
+                      onChange={setNormalizeMergeA4}
+                      label="统一缩放至 A4 页面"
+                    />
+                  )}
+
+                  {(action === "pdf-merge" || action === "images-to-pdf") && (
+                    <label className="inline-flex items-center gap-2 text-[13px]">
+                      <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
+                      <input
+                        type="text"
+                        value={outputName}
+                        onChange={(e) => setOutputName(e.target.value)}
+                        className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
+                      />
+                    </label>
+                  )}
+
+                  {action === "pdf-split" && (
+                    <>
+                      <MacSelect
+                        label="操作"
+                        value={orgMode}
+                        onChange={(v) => {
+                          const nextMode = v as "every_page" | "ranges" | "delete" | "rotate";
+                          setOrgMode(nextMode);
+                          if (nextMode === "delete" && ranges.trim() === "1-3") {
+                            setRanges("");
+                          }
+                        }}
+                        options={[
+                          { value: "every_page", label: "逐页拆分 (ZIP)" },
+                          { value: "ranges", label: "按页码范围提取" },
+                          { value: "delete", label: "删除指定页码" },
+                          { value: "rotate", label: "旋转指定页码" },
+                        ]}
+                      />
+                      {orgMode !== "every_page" && (
+                        <>
+                          <label className="inline-flex items-center gap-2 text-[13px]">
+                            <span style={{ color: "var(--ink-secondary)" }}>页码</span>
+                            <input
+                              type="text"
+                              value={ranges}
+                              onChange={(e) => setRanges(e.target.value)}
+                              placeholder={orgMode === "delete" ? "如 2, 4（勿全选）" : "如 1-3, 5"}
+                              className="mac-input tabular-nums w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                            />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={files.length === 0}
+                            onClick={() => setPagePickerOpen(true)}
+                            className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                            title={
+                              files.length === 0
+                                ? "请先导入 PDF 文档"
+                                : "打开页面缩略图直观勾选页码"
+                            }
+                          >
+                            <Grid2x2 size={13} />
+                            可视化选页
+                          </button>
+                        </>
+                      )}
+                      {orgMode === "rotate" && (
+                        <MacSelect
+                          label="角度"
+                          value={rotateAngle}
+                          onChange={(v) => setRotateAngle(Number(v))}
+                          options={[
+                            { value: 90, label: "顺时针 90°" },
+                            { value: 180, label: "180°" },
+                            { value: 270, label: "逆时针 90°" },
+                          ]}
+                        />
+                      )}
+                    </>
+                  )}
+
+                  {action === "pdf-compress" && (
+                    <MacSelect
+                      label="压缩级别"
+                      value={compressLevel}
+                      onChange={(v) => setCompressLevel(v as "low" | "medium" | "high")}
+                      options={[
+                        { value: "low", label: "轻度 · 清晰优先" },
+                        { value: "medium", label: "均衡 · 推荐" },
+                        { value: "high", label: "强力 · 极致瘦身" },
+                      ]}
+                    />
+                  )}
+
+                  {action === "pdf-security" && (
+                    <>
+                      <MacSelect
+                        label="模式"
+                        value={secMode}
+                        onChange={(v) => setSecMode(v as "encrypt" | "decrypt")}
+                        options={[
+                          { value: "encrypt", label: "AES-256 加密保护" },
+                          { value: "decrypt", label: "输入已知密码解密" },
+                        ]}
+                      />
+                      {secMode === "encrypt" ? (
+                        <>
+                          <label className="inline-flex items-center gap-2 text-[13px]">
+                            <span style={{ color: "var(--ink-secondary)" }}>打开密码</span>
+                            <input
+                              type="password"
+                              value={userPassword}
+                              onChange={(e) => setUserPassword(e.target.value)}
+                              placeholder="阅读时需输入"
+                              className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                            />
+                          </label>
+                          <label className="inline-flex items-center gap-2 text-[13px]">
+                            <span style={{ color: "var(--ink-secondary)" }}>权限密码</span>
+                            <input
+                              type="password"
+                              value={ownerPassword}
+                              onChange={(e) => setOwnerPassword(e.target.value)}
+                              placeholder="可选，默认同上"
+                              className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                            />
+                          </label>
+                          <MacToggle
+                            checked={allowPrint}
+                            onChange={setAllowPrint}
+                            label="允许打印"
+                          />
+                          <MacToggle
+                            checked={allowCopy}
+                            onChange={setAllowCopy}
+                            label="允许复制文字"
+                          />
+                        </>
+                      ) : (
+                        <label className="inline-flex items-center gap-2 text-[13px]">
+                          <span style={{ color: "var(--ink-secondary)" }}>当前密码</span>
+                          <input
+                            type="password"
+                            value={decryptPassword}
+                            onChange={(e) => setDecryptPassword(e.target.value)}
+                            placeholder="输入打开或权限密码"
+                            className="mac-input w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                          />
+                        </label>
+                      )}
+                    </>
+                  )}
+
+                  {action === "pdf-ocr" && (
+                    <>
+                      <MacSelect
+                        label="导出格式"
+                        value={ocrFormat}
+                        onChange={(v) => setOcrFormat(v as OcrOutputFormat)}
+                        options={[
+                          { value: "txt", label: "纯文本 (.txt · 推荐)" },
+                          { value: "docx", label: "可编辑 Word (.docx)" },
+                          {
+                            value: "searchable_pdf",
+                            label: "双层可搜索 PDF（保留原画面+透明文字层）",
+                          },
+                        ]}
+                      />
+                      <MacSelect
+                        label="识别策略"
+                        value={ocrPdfMode}
+                        onChange={(v) => setOcrPdfMode(v as OcrPdfMode)}
+                        options={[
+                          { value: "auto", label: "智能识别（自动识别扫描页与图文混排页）" },
+                          { value: "force", label: "强制全部页面重新识别" },
+                        ]}
+                      />
+                      <label className="inline-flex items-center gap-2 text-[13px]">
+                        <span style={{ color: "var(--ink-secondary)" }}>页码范围</span>
+                        <input
+                          type="text"
+                          value={ocrPageRange}
+                          onChange={(e) => setOcrPageRange(e.target.value)}
+                          placeholder="留空为全部，如 2 或 1-3"
+                          className="mac-input tabular-nums w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        />
+                      </label>
+                    </>
+                  )}
+
+                  {action === "pdf-to-ppt" && (
+                    <>
+                      <MacSelect
+                        label="模式"
+                        value={pptxMode}
+                        onChange={(v) => setPptxMode(v as "visual" | "editable")}
+                        options={[
+                          { value: "visual", label: "高保真视图" },
+                          { value: "editable", label: "可编辑图文" },
+                        ]}
+                      />
+                      <MacSelect
+                        label="清晰度"
+                        value={dpi}
+                        onChange={(v) => setDpi(Number(v))}
+                        options={[
+                          { value: 150, label: "150 DPI" },
+                          { value: 200, label: "200 DPI" },
+                          { value: 300, label: "300 DPI" },
+                        ]}
+                      />
+                    </>
+                  )}
+
+                  {action === "pdf-to-images" && (
+                    <>
+                      <MacSelect
+                        label="格式"
+                        value={imgFormat}
+                        onChange={(v) => setImgFormat(v as "png" | "jpg")}
+                        options={[
+                          { value: "png", label: "PNG 无损" },
+                          { value: "jpg", label: "JPG 轻量" },
+                        ]}
+                      />
+                      <MacToggle
+                        checked={longImage}
+                        onChange={setLongImage}
+                        label="拼接为单张长图"
+                      />
+                    </>
+                  )}
+
+                  {(action === "word-to-pdf" ||
+                    action === "ppt-to-pdf" ||
+                    action === "pdf-to-word") && (
+                    <span className="text-[12.5px]" style={{ color: "var(--ink-secondary)" }}>
+                      本地并发引擎处理 · 保留原始排版
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div
+              className={`flex w-full shrink-0 flex-col gap-2 sm:flex-row sm:items-center ${
+                action === "pdf-watermark" || action === "pdf-scan"
+                  ? "sm:justify-end"
+                  : "sm:w-auto"
+              }`}
+            >
+              {action === "pdf-watermark" && (
+                <button
+                  type="button"
+                  disabled={busy || files.length === 0}
+                  onClick={() => setWmPreviewOpen(true)}
+                  className="btn-ghost-glass inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                >
+                  <Eye size={14} />
+                  <span>水印样张预览</span>
+                </button>
+              )}
+
+              {action === "pdf-scan" && (
+                <button
+                  type="button"
+                  disabled={busy || files.length === 0}
+                  onClick={() => setScanPreviewOpen(true)}
+                  className="btn-ghost-glass inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
+                >
+                  <Columns2 size={14} />
+                  <span>样张前后对比</span>
+                </button>
+              )}
+
+              {(() => {
+                const deletePageTotal = files[0]?.meta.pages || 0;
+                const deletePicked =
+                  action === "pdf-split" && orgMode === "delete"
+                    ? countSelectedPdfPages(ranges, deletePageTotal)
+                    : 0;
+                const deleteInvalid =
+                  action === "pdf-split" &&
+                  orgMode === "delete" &&
+                  files.length > 0 &&
+                  (!ranges.trim() ||
+                    (deletePageTotal > 0 &&
+                      (deletePicked === 0 || deletePicked >= deletePageTotal)));
+                return (
+                  <button
+                    type="button"
+                    disabled={
+                      files.length === 0 ||
+                      (action === "pdf-merge" && files.length < 2) ||
+                      deleteInvalid ||
+                      busy
+                    }
+                    onClick={() => void handleStart()}
+                    className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
+                  >
+                    <span>
+                      {busy
+                        ? "正在提交..."
+                        : files.length === 0
+                          ? "导入文件后开始"
+                          : deleteInvalid
+                            ? deletePageTotal > 0 && deletePicked >= deletePageTotal
+                              ? "至少保留 1 页"
+                              : "请选择要删除的页码"
+                            : dropCfg.cta}
+                    </span>
+                    <ArrowRight size={15} />
+                  </button>
+                );
+              })()}
+            </div>
+          </div>
+        </div>
+
+        {action === "pdf-split" &&
+          orgMode === "delete" &&
+          files.length > 0 &&
+          (files[0]?.meta.pages || 0) > 0 &&
+          countSelectedPdfPages(ranges, files[0].meta.pages!) >= files[0].meta.pages! && (
+            <div className="mt-3 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-900 dark:border-amber-400/25 dark:text-amber-200">
+              当前已选中全部 {files[0].meta.pages} 页，不能删除整份文档，请至少保留 1 页。
+            </div>
+          )}
 
         {action === "pdf-merge" && files.length === 1 && (
           <div className="mt-3 text-[12px]" style={{ color: "var(--ink-muted)" }}>
@@ -1033,8 +1582,58 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
           taskIds={recentTaskIds}
           onReprocess={() => void handleStart()}
           onDismiss={() => setRecentTaskIds([])}
+          onForceOcr={
+            action === "pdf-ocr"
+              ? () => {
+                  setOcrPdfMode("force");
+                  void handleStart(undefined, undefined, "force");
+                }
+              : undefined
+          }
         />
       </GlassStage>
+
+      {action === "pdf-scan" && (
+        <ScanPreviewModal
+          open={scanPreviewOpen}
+          files={files}
+          initialParams={currentScanParams}
+          sourceKind="pdf"
+          onClose={() => setScanPreviewOpen(false)}
+          onApply={applyScanParams}
+          onApplyAndProcess={(next) => {
+            applyScanParams(next);
+            void handleStart(next);
+          }}
+        />
+      )}
+
+      {action === "pdf-watermark" && (
+        <PdfWatermarkPreviewModal
+          open={wmPreviewOpen}
+          files={files}
+          logoFile={wmLogoFile}
+          initialParams={currentWmParams}
+          onClose={() => setWmPreviewOpen(false)}
+          onApply={applyWmParams}
+          onApplyAndProcess={(next) => {
+            applyWmParams(next);
+            void handleStart(undefined, next);
+          }}
+        />
+      )}
+
+      {action === "pdf-split" && orgMode !== "every_page" && (
+        <PdfPagePickerModal
+          open={pagePickerOpen}
+          file={files[0] ?? null}
+          mode={orgMode}
+          rotateAngle={rotateAngle}
+          initialRanges={ranges}
+          onClose={() => setPagePickerOpen(false)}
+          onApply={(nextRanges) => setRanges(nextRanges)}
+        />
+      )}
     </div>
   );
 };
