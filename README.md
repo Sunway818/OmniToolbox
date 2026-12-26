@@ -1,59 +1,53 @@
-# OmniToolbox · 跨媒体处理与可视化工作流工作室
+# OmniToolbox · 跨媒体处理与可视化工作流工具箱
 
-OmniToolbox 是一套支持 **桌面离线（Tauri 2 + 本地 Python 引擎）** 与 **云端私有部署（Docker Compose + SSH 隧道）** 双模式的跨媒体处理工具箱，覆盖文档、图片、音视频处理与可视化工作流编排。
+OmniToolbox 是一款本地优先、桌面级的跨媒体文件处理与自动化工作流工具箱，集成了**文档、图片、音视频**三大常用处理工作室与**节点式可视化工作流工作室**，所有文件处理均在本机离线完成，兼顾效率与隐私安全。
 
-## 核心能力
+## 核心功能
 
-- **文档工作室**：PDF 合并 / 拆分 / 旋转 / 压缩 / AES-256 加密解密 / 中文与 Logo 水印（实时样张预览）、离线 RapidOCR 文字识别（并排校对 + 可搜索 PDF）、拍照扫描增强与电子件仿真扫描、Word / PPT / 图片 ↔ PDF 高保真互转。
-- **图片工作室**：批量压缩去 EXIF、WebP / JPG / PNG / ICO 互转、缩放旋转、可视化裁剪、中文/Logo 水印实时预览、图片转 PDF、离线 OCR 与扫描件处理。
-- **音视频工作室**：视频提取音轨、音频转码、音频裁剪与响度增强、视频压缩 / 时间轴裁剪 / 格式互转 / 高清 GIF 导出。
-- **工作流工作室**：节点式自动化流水线编排、逻辑阶段分组、跨工具一键接力、工作流脱敏 JSON 导入导出。
-- **双模式安全架构**：
-  - **桌面模式（默认 `OMNI_DEPLOY_MODE=desktop`）**：严格本机回环绑定 + `X-Omni-Session` / `HttpOnly` 会话鉴权。
-  - **云端模式（`OMNI_DEPLOY_MODE=cloud`）**：免登录签名访客 Cookie（`owner_id` 多用户强隔离）、高危桌面接口自动封锁（`403`）、上传/并发/限流保护与自动 TTL 清理。
+### 1. 文档工作室
+- **PDF 整理与加密**：合并（支持统一 A4 排版）、逐页拆分 / 按页码提取 / 删除 / 旋转、多档位压缩、AES-256 加密与解密。
+- **PDF 水印、识别与扫描**：中文斜向平铺与自定义 Logo 图片水印（支持实时样张预览）、离线 RapidOCR 文字识别（支持纯文本导出、可搜索 PDF 与原图/文本并排校对）、拍照扫描增强（去阴影清底并保留红章）与电子件仿真扫描。
+- **格式高保真互转**：Word ↔ PDF、PPT ↔ PDF（支持高清视图与可编辑图文双模式）、图片合成 PDF 与 PDF 导出高清图片/长图。
 
-## 快速开始
+### 2. 图片工作室
+- **基础编辑与瘦身**：按画质档位批量压缩并一键清除 EXIF 隐私信息、WebP / JPG / PNG / BMP / GIF / 多尺寸 ICO 批量互转、按比例或像素批量缩放与旋转、画布可视化框选裁剪。
+- **水印、识别与文档化**：中文/Logo 水印所见即所得实时预览、图片转 PDF、离线 OCR 文字提取、文档拍照去阴影增强与仿真扫描件制作。
 
-### 1. 本地开发 / 桌面预览（Windows）
+### 3. 音视频工作室
+- **音频工具**：从视频无损提取音轨、主流音频格式批量转码、波形时间轴精准裁剪、音量标准化与响度增强。
+- **视频工具**：按码率/画质压缩、时间轴精裁与无损快剪、MP4 / MOV / MKV / WebM 格式互转及一键静音、双通道调色板导出高清 GIF 动图。
+
+### 4. 工作流工作室
+- **可视化流水线编排**：自由拖拽连接文档、图片、音视频与扩展插件节点，支持逻辑阶段分组与一键自动排版。
+- **便捷复用与接力**：内置多套常用流程模板，支持将处理成品一键接力到下一个工具继续加工，以及工作流 JSON 脱敏导入与导出分享。
+
+## 体验特性
+
+- **离线运行**：集成 PyMuPDF、Pillow、OpenCV、FFmpeg、LibreOffice 与 RapidOCR ONNX，日常文档与媒体处理无需上传第三方平台。
+- **全格式快速预览**：支持文档分页预览、图片前后对比拉帘、音频波形试听、视频播放及 OCR 逐页对照校对。
+- **轻量扩展机制**：内置模块化插件体系，支持自定义音频适配与工作流节点扩展。
+
+## 技术栈
+
+- **桌面前端**：React 19 · TypeScript · Vite 6 · Tailwind CSS v4 · Zustand · `@xyflow/react` · Tauri 2
+- **处理引擎**：Python 3.12 · FastAPI · PyMuPDF · Pillow · OpenCV · RapidOCR (ONNX) · FFmpeg · LibreOffice
+
+## 本地启动（Windows 开发环境）
 
 ```powershell
-# 启动桌面端开发模式（自动拉起 Python 引擎与前端）
+# 启动桌面端（自动拉起本地 Python 处理引擎与前端界面）
 .\start-dev.ps1
 
-# 或仅启动本地配对浏览器预览
+# 或启动本地浏览器预览模式
 .\start-dev.ps1 -BrowserPreview
-```
-
-### 2. Ubuntu 24.04 LTS 私有云端部署（Docker Compose + SSH 隧道）
-
-完整部署说明见 [docs/CLOUD_DEPLOY.md](docs/CLOUD_DEPLOY.md)，也可直接从 [Releases](../../releases) 下载预打包的 `omnitoolbox.zip`：
-
-```bash
-cp .env.example .env
-sed -i "s/^OMNI_CLOUD_SECRET=.*/OMNI_CLOUD_SECRET=$(openssl rand -hex 32)/" .env
-docker compose up -d --build
-```
-
-默认仅绑定宿主机 `127.0.0.1:8080`，不开放公网应用端口，在本地电脑通过 SSH 隧道即可访问：
-
-```bash
-ssh -N -L 8080:127.0.0.1:8080 <用户名>@<服务器IP>
-# 浏览器打开 http://127.0.0.1:8080
 ```
 
 ## 目录结构
 
 ```text
 OmniToolbox/
-├── apps/desktop/          # React 19 + TypeScript + Vite 6 + Tailwind v4 + Tauri 2 前端
-├── services/engine/       # Python 3.12 + FastAPI + FFmpeg + LibreOffice + RapidOCR 引擎
-├── deploy/                # Dockerfiles、Caddyfile 与 Nginx 反代模板
-├── docs/                  # 云端部署指南与设计文档
-├── docker-compose.yml     # 私有回环 Docker Compose 编排
-└── .env.example           # 云端部署环境变量模板
+├── apps/desktop/          # React + TypeScript + Tauri 桌面端应用
+├── services/engine/       # Python FastAPI 文档、图片与音视频处理引擎
+├── start-dev.ps1          # 本地开发环境一键启动脚本
+└── PROJECT_STATUS.md      # 项目架构说明与模块清单
 ```
-
-## 开源与安全说明
-
-- 仓库中不包含任何真实密钥、运行缓存或用户文件；实际部署请在本地由 `.env.example` 生成 `.env`。
-- 更多架构细节与测试基线见 [PROJECT_STATUS.md](PROJECT_STATUS.md)。
