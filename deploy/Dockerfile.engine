@@ -1,0 +1,59 @@
+# OmniToolbox Cloud Engine (Python 3.12 + FFmpeg + LibreOffice + CJK Fonts + RapidOCR ONNX)
+FROM python:3.12-slim-bookworm
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    OMNI_DEPLOY_MODE=cloud \
+    OMNI_APP_EDITION=public \
+    OMNI_HOST=0.0.0.0 \
+    OMNI_PORT=18765 \
+    OMNI_WORKSPACE_DIR=/data/workspace \
+    OMNI_PROXY_HEADERS=true \
+    HOME=/tmp
+
+# Install FFmpeg, LibreOffice (Writer/Impress/Calc), Chinese CJK fonts, and OpenCV/ONNX runtime libs
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        ffmpeg \
+        fontconfig \
+        fonts-dejavu-core \
+        fonts-noto-cjk \
+        fonts-wqy-zenhei \
+        libgl1 \
+        libglib2.0-0 \
+        libgomp1 \
+        libreoffice-calc \
+        libreoffice-common \
+        libreoffice-impress \
+        libreoffice-writer \
+    && fc-cache -fv \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Install Python engine dependencies first for better Docker layer caching
+COPY services/engine/pyproject.toml /app/pyproject.toml
+COPY services/engine/app /app/app
+RUN pip install --upgrade pip \
+    && pip install --no-cache-dir .
+
+# Pre-warm RapidOCR ONNX models during image build so runtime needs zero internet downloads
+RUN python -c "from rapidocr_onnxruntime import RapidOCR; RapidOCR()"
+
+# Run as non-root user with dedicated writable workspace volume
+RUN useradd --create-home --shell /bin/bash omni \
+    && mkdir -p /data/workspace/uploads /data/workspace/outputs /data/workspace/temp \
+    && chown -R omni:omni /app /data/workspace
+
+USER omni
+
+EXPOSE 18765
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=25s --retries=3 \
+    CMD curl -fsS http://127.0.0.1:18765/healthz || exit 1
+
+CMD ["python", "-m", "app.main"]

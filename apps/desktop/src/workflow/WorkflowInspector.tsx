@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useId, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -41,6 +41,7 @@ import { NodeIcon } from "./NodeIcon";
 import {
   CATEGORY_STYLES,
   getEffectiveOutputType,
+  isPortCompatible,
   MEDIA_LABELS,
   NODE_DEF_MAP,
 } from "./nodeRegistry";
@@ -160,34 +161,34 @@ const InspectorSection: React.FC<InspectorSectionProps> = ({
 }) => {
   const [open, setOpen] = useState(defaultOpen);
   return (
-    <div style={{ borderBottom: "1px solid var(--mac-divider)" }}>
+    <div className="px-2.5 pt-2.5 pb-0.5">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="flex h-[34px] w-full cursor-pointer items-center justify-between px-3 text-left transition-colors hover:bg-[var(--mac-hover)]"
-        style={{
-          background: open ? "transparent" : "var(--mac-surface-subtle)",
-        }}
+        className="mb-1 flex h-[24px] w-full cursor-pointer items-center justify-between rounded-[6px] px-1.5 text-left transition-colors hover:bg-[var(--mac-hover)]"
         aria-expanded={open}
       >
         <span
-          className="text-[11.5px] font-semibold tracking-[0.01em]"
-          style={{ color: "var(--mac-ink-1)" }}
+          className="text-[11px] font-semibold tracking-[0.015em]"
+          style={{ color: "var(--mac-ink-3)" }}
         >
           {title}
         </span>
         <span
-          className="flex h-5 w-5 items-center justify-center rounded-[4px]"
-          style={{ color: "var(--mac-ink-2)" }}
+          aria-hidden="true"
+          className="flex h-4 w-4 items-center justify-center"
+          style={{ color: "var(--mac-ink-3)" }}
         >
           {open ? (
-            <ChevronDown size={13} strokeWidth={2} />
+            <ChevronDown size={12.5} strokeWidth={2} aria-hidden="true" />
           ) : (
-            <ChevronRight size={13} strokeWidth={2} />
+            <ChevronRight size={12.5} strokeWidth={2} aria-hidden="true" />
           )}
         </span>
       </button>
-      {open && <div className="space-y-2.5 px-3 pt-1 pb-3.5">{children}</div>}
+      {open && (
+        <div className="mac-inspector-group space-y-2.5 p-2.5">{children}</div>
+      )}
     </div>
   );
 };
@@ -261,14 +262,14 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
             {resolvedName}
           </div>
           <div
-            className="tabular-nums mt-0.5 text-[10.5px]"
+            className="tabular-nums mt-0.5 text-[11px]"
             style={{ color: "var(--mac-ink-2)" }}
           >
             {metaParts.join(" · ")}
           </div>
           {file.path && (
             <div
-              className="mt-0.5 truncate font-mono text-[10px]"
+              className="mt-0.5 truncate font-mono text-[11px]"
               style={{ color: "var(--mac-ink-3)" }}
               title={file.path}
             >
@@ -283,8 +284,9 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
               onClick={() => onQuickLook(file)}
               className="mac-icon-btn flex h-6 w-6 cursor-pointer items-center justify-center"
               title="打开大图预览窗口"
+              aria-label={`预览 ${resolvedName}`}
             >
-              <Eye size={12.5} strokeWidth={1.75} />
+              <Eye size={12.5} strokeWidth={1.75} aria-hidden="true" />
             </button>
           )}
           <a
@@ -292,8 +294,9 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
             download={resolvedName}
             className="mac-icon-btn flex h-6 w-6 items-center justify-center"
             title="下载文件"
+            aria-label={`下载 ${resolvedName}`}
           >
-            <Download size={12.5} strokeWidth={1.75} />
+            <Download size={12.5} strokeWidth={1.75} aria-hidden="true" />
           </a>
         </div>
       </div>
@@ -336,20 +339,25 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
               <img
                 src={getThumbnailUrl(file.file_id, 280)}
                 alt={file.name}
+                width={vidW || 280}
+                height={vidH || 158}
+                loading="lazy"
                 onError={() => setThumbFailed(true)}
-                className="max-h-[136px] w-full object-contain"
+                className="h-auto max-h-[136px] w-full object-contain"
               />
               <button
                 type="button"
                 onClick={() => setVideoInlinePlay(true)}
                 className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black/25 transition-colors group-hover:bg-black/35"
                 title="点击播放视频预览"
+                aria-label={`播放视频预览 ${file.name}`}
               >
                 <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/70 text-white backdrop-blur-sm">
                   <Play
                     size={13}
                     fill="currentColor"
                     strokeWidth={0}
+                    aria-hidden="true"
                     className="translate-x-[1px]"
                   />
                 </span>
@@ -376,7 +384,7 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
               color: "var(--mac-blue)",
             }}
           >
-            <Lock size={12.5} strokeWidth={1.9} />
+            <Lock size={12.5} strokeWidth={1.9} aria-hidden="true" />
           </span>
           <span className="leading-snug">
             已启用 AES-256 密码保护，下载后输入打开密码即可查看。
@@ -409,11 +417,13 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
                     : getThumbnailUrl(item.file_id, 180)
                 }
                 alt={item.name}
+                width={item.meta.width || 180}
+                height={item.meta.height || 120}
                 loading="lazy"
                 className="h-[84px] w-full object-cover transition-opacity group-hover:opacity-90"
               />
               <span
-                className="absolute top-1 left-1 rounded-[4px] bg-black/65 px-1.5 py-[1px] text-[9.5px] font-medium text-white"
+                className="absolute top-1 left-1 rounded-[4px] bg-black/65 px-1.5 py-[1px] text-[11px] font-medium text-white"
               >
                 {tag}
               </span>
@@ -440,8 +450,10 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
                   : getThumbnailUrl(file.file_id, 260)
               }
               alt={file.name}
+              width={imgW || 260}
+              height={imgH || 180}
               loading="lazy"
-              className="max-h-[144px] w-full object-contain transition-opacity duration-150 group-hover:opacity-90"
+              className="h-auto max-h-[144px] w-full object-contain transition-opacity duration-150 group-hover:opacity-90"
             />
           </button>
         )
@@ -451,10 +463,10 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
       {pdfStripPages.length > 0 && (
         <div className="space-y-1">
           <div
-            className="flex items-center justify-between text-[10px]"
+            className="flex items-center justify-between text-[11px]"
             style={{ color: "var(--mac-ink-3)" }}
           >
-            <span>页面缩略图（共 {file.meta.pages} 页）</span>
+            <span className="tabular-nums">页面缩略图（共 {file.meta.pages} 页）</span>
             <button
               type="button"
               onClick={() => onQuickLook(file)}
@@ -480,10 +492,12 @@ const FilePreviewBlock: React.FC<FilePreviewBlockProps> = ({
                 <img
                   src={getPreviewPageUrl(file.file_id, p, 72)}
                   alt={`${file.name} 第 ${p} 页`}
+                  width={72}
+                  height={96}
                   loading="lazy"
                   className="h-[52px] w-full object-cover transition-opacity group-hover:opacity-85"
                 />
-                <span className="tabular-nums absolute right-0.5 bottom-0.5 rounded-[3px] bg-black/60 px-1 text-[8.5px] text-white">
+                <span className="tabular-nums absolute right-0.5 bottom-0.5 rounded-[3px] bg-black/70 px-1 text-[11px] leading-tight text-white">
                   {p}
                 </span>
               </button>
@@ -534,13 +548,15 @@ interface WorkflowInspectorProps {
   onExportWorkflow?: () => void;
   onImportWorkflow?: () => void;
   onDuplicateWorkflow?: () => void;
+  onConnectNodes?: (sourceId: string, targetId: string) => void;
+  onDisconnectEdge?: (edgeId: string) => void;
 }
 
 /**
  * Xcode-inspired Integrated Property Inspector with Real File Upload,
  * Node Preview (Audio/Video/PDF/Image), Validation Links, and Single-Node Testing.
  */
-export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
+const WorkflowInspectorImpl: React.FC<WorkflowInspectorProps> = ({
   open,
   node,
   allNodes,
@@ -571,9 +587,12 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
   onExportWorkflow,
   onImportWorkflow,
   onDuplicateWorkflow,
+  onConnectNodes,
+  onDisconnectEdge,
 }) => {
   const filePickerRef = useRef<HTMLInputElement>(null);
   const logoPickerRef = useRef<HTMLInputElement>(null);
+  const idPrefix = useId();
   const [uploading, setUploading] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
   const [uploadErr, setUploadErr] = useState<string | null>(null);
@@ -766,54 +785,63 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
   return (
     <div
-      className="shrink-0 overflow-hidden transition-[width,opacity] duration-200 ease-out"
+      className="shrink-0 overflow-hidden transition-[width,opacity] duration-250"
       style={{
-        width: open ? 276 : 0,
+        width: open ? 280 : 0,
         opacity: open ? 1 : 0,
+        transitionTimingFunction: "var(--mac-spring)",
       }}
       aria-hidden={!open}
+      inert={!open}
     >
       <aside
         aria-label="右侧属性检查器"
-        className="flex h-full w-[276px] flex-col overflow-hidden"
+        className="mac-vibrant-bar flex h-full w-[280px] flex-col overflow-hidden"
         style={{
           background: "var(--mac-inspector-bg)",
           borderLeft: "1px solid var(--mac-divider)",
         }}
       >
-        {/* Aligned 40px Xcode Identity Header */}
+        {/* Xcode / macOS Settings Clean Identity Header */}
         <div
-          className="flex h-[40px] shrink-0 items-center justify-between gap-2 px-3 select-none"
+          className="flex h-[48px] shrink-0 items-center justify-between gap-2 px-3 select-none"
           style={{
-            background: "var(--mac-inspector-header)",
             borderBottom: "1px solid var(--mac-divider)",
           }}
         >
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex min-w-0 items-center gap-2.5">
             <span
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[5px]"
-              style={{
-                background: "var(--mac-surface)",
-                border: "1px solid var(--mac-divider)",
-                color: accentColor,
-              }}
+              aria-hidden="true"
+              className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px]"
+              style={
+                def
+                  ? {
+                      background: accentColor,
+                      color: "#ffffff",
+                      boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.24)",
+                    }
+                  : {
+                      background: "var(--mac-control-bg)",
+                      color: "var(--mac-ink-2)",
+                    }
+              }
             >
               {def ? (
                 <NodeIcon name={def.iconName} size={14} />
               ) : (
-                <SlidersHorizontal size={13.5} strokeWidth={1.8} />
+                <SlidersHorizontal size={13.5} strokeWidth={1.8} aria-hidden="true" />
               )}
             </span>
             <div className="min-w-0">
               <div
-                className="truncate text-[12.5px] leading-tight font-semibold"
+                className="truncate text-[12.5px] leading-tight font-semibold tracking-[-0.01em]"
                 style={{ color: "var(--mac-ink-1)" }}
               >
                 {node && def ? node.data.label || def.title : "工作流检查器"}
               </div>
               <div
-                className="truncate text-[10.5px] leading-tight"
-                style={{ color: "var(--mac-ink-2)" }}
+                className="truncate text-[11px] leading-tight"
+                style={{ color: "var(--mac-ink-3)" }}
               >
                 {catStyle ? `${catStyle.label} · ${def?.title}` : "未选中节点"}
               </div>
@@ -832,7 +860,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   : "需先上传输入文件或让上游节点产出文件"
               }
             >
-              <Play size={10} fill="currentColor" strokeWidth={0} />
+              <Play size={10} fill="currentColor" strokeWidth={0} aria-hidden="true" />
               测试
             </button>
           )}
@@ -840,17 +868,21 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
         {/* Body */}
         {!node || !def ? (
-          <div className="min-h-0 flex-1 overflow-y-auto">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
             <InspectorSection title="工作流设置" defaultOpen>
               <div>
                 <label
+                  htmlFor={`${idPrefix}-wf-name`}
                   className="mb-1 block text-[11px]"
                   style={{ color: "var(--mac-ink-2)" }}
                 >
                   名称
                 </label>
                 <input
+                  id={`${idPrefix}-wf-name`}
+                  name="workflow-name"
                   type="text"
+                  autoComplete="off"
                   value={workflowName}
                   onChange={(e) => onChangeWorkflowName(e.target.value)}
                   className="mac-field h-[28px] w-full px-2.5 text-[12px]"
@@ -858,16 +890,20 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               </div>
               <div>
                 <label
+                  htmlFor={`${idPrefix}-wf-desc`}
                   className="mb-1 block text-[11px]"
                   style={{ color: "var(--mac-ink-2)" }}
                 >
                   描述
                 </label>
                 <textarea
+                  id={`${idPrefix}-wf-desc`}
+                  name="workflow-desc"
+                  autoComplete="off"
                   rows={2}
                   value={workflowDesc}
                   onChange={(e) => onChangeWorkflowDesc(e.target.value)}
-                  placeholder="补充流程说明..."
+                  placeholder="补充流程说明…"
                   className="mac-field w-full resize-none px-2 py-1.5 text-[12px] leading-relaxed"
                 />
               </div>
@@ -878,7 +914,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                 >
                   默认流向
                 </span>
-                <div className="mac-segmented inline-flex">
+                <div
+                  role="group"
+                  aria-label="默认流向"
+                  className="mac-segmented inline-flex"
+                >
                   {(
                     [
                       ["TB", "竖向 ↓"],
@@ -888,6 +928,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                     <button
                       key={dir}
                       type="button"
+                      aria-pressed={layoutDirection === dir}
                       onClick={() => onChangeLayoutDirection(dir)}
                       className={`mac-segmented-item h-[23px] cursor-pointer px-2 text-[11px] ${
                         layoutDirection === dir
@@ -912,7 +953,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center justify-center gap-1 px-1.5 text-[11px] font-medium"
                       title="基于当前画布另存为独立工作流副本"
                     >
-                      <CopyPlus size={11.5} strokeWidth={1.75} />
+                      <CopyPlus size={11.5} strokeWidth={1.75} aria-hidden="true" />
                       <span>另存副本</span>
                     </button>
                   )}
@@ -923,7 +964,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center justify-center gap-1 px-1.5 text-[11px] font-medium"
                       title="导出为脱敏 JSON 模板（自动移除密码与本机文件路径）"
                     >
-                      <FileDown size={11.5} strokeWidth={1.75} />
+                      <FileDown size={11.5} strokeWidth={1.75} aria-hidden="true" />
                       <span>导出 JSON</span>
                     </button>
                   )}
@@ -934,7 +975,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center justify-center gap-1 px-1.5 text-[11px] font-medium"
                       title="导入他人分享的工作流 JSON 文件"
                     >
-                      <FileUp size={11.5} strokeWidth={1.75} />
+                      <FileUp size={11.5} strokeWidth={1.75} aria-hidden="true" />
                       <span>导入 JSON</span>
                     </button>
                   )}
@@ -995,7 +1036,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
               {validationIssues.length > 0 && (
                 <div
-                  className="mt-2 max-h-[150px] space-y-0.5 overflow-y-auto pt-2"
+                  className="mt-2 max-h-[150px] space-y-0.5 overflow-y-auto overscroll-contain pt-2"
                   style={{ borderTop: "1px solid var(--mac-divider)" }}
                 >
                   {validationIssues.map((issue) => (
@@ -1011,6 +1052,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                         <AlertCircle
                           size={12}
                           strokeWidth={1.8}
+                          aria-hidden="true"
                           className="mt-0.5 shrink-0"
                           style={{ color: "var(--mac-red)" }}
                         />
@@ -1018,6 +1060,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                         <AlertTriangle
                           size={12}
                           strokeWidth={1.8}
+                          aria-hidden="true"
                           className="mt-0.5 shrink-0"
                           style={{ color: "var(--mac-orange)" }}
                         />
@@ -1032,11 +1075,12 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
             <InspectorSection title="快捷键" defaultOpen>
               <div className="space-y-1.5 text-[11.5px]">
                 {[
-                  ["平移画布", "左键拖拽"],
-                  ["缩放视图", "滚轮"],
-                  ["框选多节点", "Shift + 拖拽"],
+                  ["运行 / 停止", "Ctrl + Enter"],
+                  ["适配画布视野", "Shift + 1"],
+                  ["开关控制台", "Ctrl + J"],
+                  ["保存工作流", "Ctrl + S"],
                   ["复制节点", "Ctrl + D"],
-                  ["撤销 / 重做", "Ctrl + Z / Y"],
+                  ["撤销 / 重做", "Ctrl + Z / Shift + Z"],
                   ["删除选中", "Delete"],
                   ["折叠侧栏", "[ / ]"],
                 ].map(([label, key]) => (
@@ -1046,7 +1090,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                   >
                     <span style={{ color: "var(--mac-ink-2)" }}>{label}</span>
                     <span
-                      className="tabular-nums font-mono text-[10.5px]"
+                      className="tabular-nums font-mono text-[11px]"
                       style={{ color: "var(--mac-ink-3)" }}
                     >
                       {key}
@@ -1058,36 +1102,41 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
           </div>
         ) : (
           <>
-            <div className="min-h-0 flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
               {/* General */}
               <InspectorSection title="常规" defaultOpen>
                 <div>
                   <label
+                    htmlFor={`${idPrefix}-node-label`}
                     className="mb-1 block text-[11px]"
                     style={{ color: "var(--mac-ink-2)" }}
                   >
                     名称
                   </label>
                   <input
+                    id={`${idPrefix}-node-label`}
+                    name="node-label"
                     type="text"
+                    autoComplete="off"
                     value={node.data.label || ""}
                     onChange={(e) => onUpdateLabel(node.id, e.target.value)}
                     className="mac-field h-[28px] w-full px-2.5 text-[12px]"
                   />
                 </div>
 
-                <div className="flex items-center justify-between pt-0.5">
-                  <span
-                    className="text-[12px] font-medium"
+                <div className="flex items-center justify-between gap-2 pt-0.5">
+                  <label
+                    htmlFor={`${idPrefix}-node-enabled`}
+                    className="flex-1 cursor-pointer py-0.5 text-[12px] font-medium select-none"
                     style={{ color: "var(--mac-ink-1)" }}
                   >
                     启用节点
-                  </span>
+                  </label>
                   <button
+                    id={`${idPrefix}-node-enabled`}
                     type="button"
                     role="switch"
                     aria-checked={!node.data.disabled}
-                    aria-label="启用节点"
                     onClick={() => onToggleDisable(node.id)}
                     className="mac-switch cursor-pointer"
                   >
@@ -1097,13 +1146,15 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
                 {nodeStatus && (
                   <div
+                    aria-live="polite"
                     className="space-y-1.5 pt-1.5 text-[11.5px]"
                     style={{ borderTop: "1px solid var(--mac-divider)" }}
                   >
                     <div className="flex items-center justify-between">
                       <span style={{ color: "var(--mac-ink-2)" }}>节点状态</span>
                       <span
-                        className="tabular-nums inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[10.5px] font-semibold"
+                        role="status"
+                        className="tabular-nums inline-flex items-center gap-1 rounded-full px-2 py-[1px] text-[11px] font-semibold"
                         style={{
                           background:
                             nodeStatus.state === "success"
@@ -1193,7 +1244,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                     style={{ borderTop: "1px solid var(--mac-divider)" }}
                   >
                     <div
-                      className="mb-1.5 text-[11px]"
+                      className="tabular-nums mb-1.5 text-[11px]"
                       style={{ color: "var(--mac-ink-2)" }}
                     >
                       汇入顺序 ({incomingEdges.length})
@@ -1211,6 +1262,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                           const src = allNodes.find(
                             (n) => n.id === edge.source,
                           );
+                          const srcLabel = src?.data.label || edge.source;
                           return (
                             <li
                               key={edge.id}
@@ -1221,7 +1273,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                                 className="tabular-nums truncate"
                                 style={{ color: "var(--mac-ink-1)" }}
                               >
-                                {idx + 1}. {src?.data.label || edge.source}
+                                {idx + 1}. {srcLabel}
                               </span>
                               <div className="flex shrink-0 items-center">
                                 <button
@@ -1230,10 +1282,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                                   onClick={() =>
                                     onReorderIncomingEdge(node.id, edge.id, -1)
                                   }
-                                  className="mac-tb-btn flex h-5 w-5 cursor-pointer items-center justify-center"
+                                  className="mac-tb-btn flex h-6 w-6 cursor-pointer items-center justify-center"
                                   title="上移"
+                                  aria-label={`上移上游节点 ${srcLabel}`}
                                 >
-                                  <ArrowUp size={11} strokeWidth={1.7} />
+                                  <ArrowUp size={11.5} strokeWidth={1.7} aria-hidden="true" />
                                 </button>
                                 <button
                                   type="button"
@@ -1241,10 +1294,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                                   onClick={() =>
                                     onReorderIncomingEdge(node.id, edge.id, 1)
                                   }
-                                  className="mac-tb-btn flex h-5 w-5 cursor-pointer items-center justify-center"
+                                  className="mac-tb-btn flex h-6 w-6 cursor-pointer items-center justify-center"
                                   title="下移"
+                                  aria-label={`下移上游节点 ${srcLabel}`}
                                 >
-                                  <ArrowDown size={11} strokeWidth={1.7} />
+                                  <ArrowDown size={11.5} strokeWidth={1.7} aria-hidden="true" />
                                 </button>
                               </div>
                             </li>
@@ -1254,6 +1308,140 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                     )}
                   </div>
                 )}
+
+                {/* Keyboard-Accessible Upstream / Downstream Connection Controls (F15) */}
+                {(onConnectNodes || onDisconnectEdge) && (() => {
+                  const connectedIncoming = edges.filter((e) => e.target === node.id);
+                  const connectedOutgoing = edges.filter((e) => e.source === node.id);
+                  const connectedUpstreamIds = new Set(connectedIncoming.map((e) => e.source));
+                  const connectedDownstreamIds = new Set(connectedOutgoing.map((e) => e.target));
+
+                  const compatibleUpstreams = def.inputType
+                    ? allNodes.filter((candidate) => {
+                        if (candidate.id === node.id || connectedUpstreamIds.has(candidate.id)) return false;
+                        const cDef = NODE_DEF_MAP[candidate.data.kind];
+                        if (!cDef) return false;
+                        const cOut = getEffectiveOutputType(cDef, candidate.data.params || {});
+                        return isPortCompatible(cOut, def.inputType);
+                      })
+                    : [];
+
+                  const compatibleDownstreams = outType
+                    ? allNodes.filter((candidate) => {
+                        if (candidate.id === node.id || connectedDownstreamIds.has(candidate.id)) return false;
+                        const cDef = NODE_DEF_MAP[candidate.data.kind];
+                        if (!cDef || !cDef.inputType) return false;
+                        return isPortCompatible(outType, cDef.inputType);
+                      })
+                    : [];
+
+                  return (
+                    <div
+                      className="mt-2 space-y-2 pt-2"
+                      style={{ borderTop: "1px solid var(--mac-divider)" }}
+                    >
+                      {def.inputType && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium" style={{ color: "var(--mac-ink-2)" }}>
+                            上游连线 ({connectedIncoming.length})
+                          </div>
+                          {connectedIncoming.map((ed) => {
+                            const src = allNodes.find((n) => n.id === ed.source);
+                            return (
+                              <div
+                                key={ed.id}
+                                className="flex items-center justify-between gap-1 rounded-[6px] px-2 py-1 text-[11.5px]"
+                                style={{ background: "var(--mac-control-bg)" }}
+                              >
+                                <span className="truncate" style={{ color: "var(--mac-ink-1)" }}>
+                                  ← {src?.data.label || ed.source}
+                                </span>
+                                {onDisconnectEdge && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDisconnectEdge(ed.id)}
+                                    className="mac-tb-btn flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center hover:!bg-[var(--mac-red-soft)] hover:!text-[var(--mac-red)]"
+                                    title="断开此上游连接"
+                                    aria-label={`断开与 ${src?.data.label || ed.source} 的连接`}
+                                  >
+                                    <X size={11.5} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                          {onConnectNodes && compatibleUpstreams.length > 0 && (
+                            <MacSelect
+                              variant="field"
+                              ariaLabel="连接上游节点"
+                              value=""
+                              onChange={(srcId) => {
+                                if (srcId) onConnectNodes(srcId, node.id);
+                              }}
+                              options={[
+                                { value: "", label: "+ 接入上游节点…" },
+                                ...compatibleUpstreams.map((c) => ({
+                                  value: c.id,
+                                  label: c.data.label,
+                                })),
+                              ]}
+                            />
+                          )}
+                        </div>
+                      )}
+
+                      {outType && (
+                        <div className="space-y-1">
+                          <div className="text-[11px] font-medium" style={{ color: "var(--mac-ink-2)" }}>
+                            下游连线 ({connectedOutgoing.length})
+                          </div>
+                          {connectedOutgoing.map((ed) => {
+                            const tgt = allNodes.find((n) => n.id === ed.target);
+                            return (
+                              <div
+                                key={ed.id}
+                                className="flex items-center justify-between gap-1 rounded-[6px] px-2 py-1 text-[11.5px]"
+                                style={{ background: "var(--mac-control-bg)" }}
+                              >
+                                <span className="truncate" style={{ color: "var(--mac-ink-1)" }}>
+                                  → {tgt?.data.label || ed.target}
+                                </span>
+                                {onDisconnectEdge && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onDisconnectEdge(ed.id)}
+                                    className="mac-tb-btn flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center hover:!bg-[var(--mac-red-soft)] hover:!text-[var(--mac-red)]"
+                                    title="断开此下游连接"
+                                    aria-label={`断开与 ${tgt?.data.label || ed.target} 的连接`}
+                                  >
+                                    <X size={11.5} aria-hidden="true" />
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                          {onConnectNodes && compatibleDownstreams.length > 0 && (
+                            <MacSelect
+                              variant="field"
+                              ariaLabel="连接下游节点"
+                              value=""
+                              onChange={(tgtId) => {
+                                if (tgtId) onConnectNodes(node.id, tgtId);
+                              }}
+                              options={[
+                                { value: "", label: "+ 连接到下游节点…" },
+                                ...compatibleDownstreams.map((c) => ({
+                                  value: c.id,
+                                  label: c.data.label,
+                                })),
+                              ]}
+                            />
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </InspectorSection>
 
               {/* Parameters */}
@@ -1420,22 +1608,24 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
                   if (field.type === "toggle") {
                     const checked = Boolean(val);
+                    const toggleId = `${idPrefix}-toggle-${field.key}`;
                     return (
                       <div
                         key={field.key}
-                        className="flex items-center justify-between py-0.5"
+                        className="flex items-center justify-between gap-2 py-0.5"
                       >
-                        <span
-                          className="text-[12px]"
+                        <label
+                          htmlFor={toggleId}
+                          className="flex-1 cursor-pointer py-0.5 text-[12px] select-none"
                           style={{ color: "var(--mac-ink-1)" }}
                         >
                           {field.label}
-                        </span>
+                        </label>
                         <button
+                          id={toggleId}
                           type="button"
                           role="switch"
                           aria-checked={checked}
-                          aria-label={field.label}
                           onClick={() =>
                             onUpdateParam(node.id, field.key, !checked)
                           }
@@ -1493,7 +1683,8 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       >
                         <div className="flex items-center justify-between gap-1">
                           <label
-                            className="text-[11px]"
+                            htmlFor={`${idPrefix}-pick-files`}
+                            className="tabular-nums text-[11px]"
                             style={{ color: "var(--mac-ink-2)" }}
                           >
                             本地源文件 ({uploadedFiles.length})
@@ -1503,24 +1694,25 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                               <button
                                 type="button"
                                 onClick={handleClearUploaded}
-                                className="mac-tb-btn h-[26px] cursor-pointer px-1.5 text-[10.5px]"
+                                className="mac-tb-btn h-[26px] cursor-pointer px-1.5 text-[11px]"
                                 title="清空已选文件"
                               >
                                 清空
                               </button>
                             )}
                             <button
+                              id={`${idPrefix}-pick-files`}
                               type="button"
                               disabled={uploading}
                               onClick={() => void handlePickFilesClick()}
                               className="mac-push-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2.5 text-[11px] font-medium"
                             >
                               {uploading ? (
-                                <Loader2 size={11} className="animate-spin" />
+                                <Loader2 size={11} className="animate-spin" aria-hidden="true" />
                               ) : (
-                                <FilePlus2 size={11} strokeWidth={1.65} />
+                                <FilePlus2 size={11} strokeWidth={1.65} aria-hidden="true" />
                               )}
-                              {uploading ? "上传中..." : "选择并上传"}
+                              {uploading ? "上传中…" : "选择并上传"}
                             </button>
                           </div>
                           <input
@@ -1538,7 +1730,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
 
                         {uploadErr && (
                           <div
-                            className="text-[11px]"
+                            role="alert"
+                            aria-live="polite"
+                            className="text-[11px] break-words"
                             style={{ color: "var(--mac-red)" }}
                           >
                             {uploadErr}
@@ -1546,15 +1740,18 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                         )}
 
                         {uploadedFiles.length === 0 ? (
-                          <div
-                            className="rounded-[5px] border border-dashed px-2 py-2.5 text-center text-[11px]"
+                          <button
+                            type="button"
+                            disabled={uploading}
+                            onClick={() => void handlePickFilesClick()}
+                            className="w-full cursor-pointer rounded-[7px] border border-dashed px-2.5 py-3 text-center text-[11.5px] font-medium transition-colors hover:border-[var(--mac-blue)] hover:bg-[var(--mac-blue-soft)] disabled:cursor-not-allowed disabled:opacity-55"
                             style={{
                               borderColor: "var(--mac-border)",
-                              color: "var(--mac-ink-3)",
+                              color: "var(--mac-ink-2)",
                             }}
                           >
-                            拖入文件到此处或画布节点上，或点击上方上传
-                          </div>
+                            {uploading ? "正在上传本地文件…" : "点击选择本地文件，或直接拖入此处"}
+                          </button>
                         ) : (
                           <>
                             <ul className="space-y-1">
@@ -1600,7 +1797,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                                       )}
                                       {metaLine && (
                                         <div
-                                          className="tabular-nums truncate text-[10px]"
+                                          className="tabular-nums truncate text-[11px]"
                                           style={{ color: "var(--mac-ink-3)" }}
                                         >
                                           {metaLine}
@@ -1614,19 +1811,21 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                                             type="button"
                                             disabled={idx === 0}
                                             onClick={() => handleMoveUploaded(idx, -1)}
-                                            className="mac-tb-btn flex h-4 w-4 cursor-pointer items-center justify-center disabled:opacity-30"
+                                            className="mac-tb-btn flex h-6 w-6 cursor-pointer items-center justify-center disabled:opacity-30"
                                             title="上移顺序"
+                                            aria-label={`上移文件 ${uf.name}`}
                                           >
-                                            <ArrowUp size={10.5} />
+                                            <ArrowUp size={11.5} aria-hidden="true" />
                                           </button>
                                           <button
                                             type="button"
                                             disabled={idx === uploadedFiles.length - 1}
                                             onClick={() => handleMoveUploaded(idx, 1)}
-                                            className="mac-tb-btn flex h-4 w-4 cursor-pointer items-center justify-center disabled:opacity-30"
+                                            className="mac-tb-btn flex h-6 w-6 cursor-pointer items-center justify-center disabled:opacity-30"
                                             title="下移顺序"
+                                            aria-label={`下移文件 ${uf.name}`}
                                           >
-                                            <ArrowDown size={10.5} />
+                                            <ArrowDown size={11.5} aria-hidden="true" />
                                           </button>
                                         </>
                                       )}
@@ -1635,10 +1834,11 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                                         onClick={() =>
                                           handleRemoveUploaded(uf.file_id)
                                         }
-                                        className="mac-tb-btn flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
+                                        className="mac-tb-btn flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center"
                                         title="移除文件"
+                                        aria-label={`移除文件 ${uf.name}`}
                                       >
-                                        <X size={11} />
+                                        <X size={11.5} aria-hidden="true" />
                                       </button>
                                     </div>
                                   </li>
@@ -1646,7 +1846,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                               })}
                             </ul>
                             <div
-                              className="text-[10.5px]"
+                              className="text-[11px]"
                               style={{ color: "var(--mac-ink-3)" }}
                             >
                               {uploadedFiles.length > 1
@@ -1664,28 +1864,31 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                       val && typeof val === "object" && "file_id" in (val as object)
                         ? (val as UploadedFile)
                         : null;
+                    const logoBtnId = `${idPrefix}-logo-${field.key}`;
                     return (
                       <div key={field.key} className="space-y-1.5">
                         <div className="flex items-center justify-between">
                           <label
+                            htmlFor={logoBtnId}
                             className="text-[11px]"
                             style={{ color: "var(--mac-ink-2)" }}
                           >
                             {field.label}
                           </label>
                           <button
+                            id={logoBtnId}
                             type="button"
                             disabled={uploadingLogo}
                             onClick={() => logoPickerRef.current?.click()}
                             className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center gap-1 px-2 text-[11px] font-medium"
                           >
                             {uploadingLogo ? (
-                              <Loader2 size={11} className="animate-spin" />
+                              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
                             ) : (
-                              <ImageIcon size={11} strokeWidth={1.7} />
+                              <ImageIcon size={11} strokeWidth={1.7} aria-hidden="true" />
                             )}
                             {uploadingLogo
-                              ? "上传中..."
+                              ? "上传中…"
                               : logoFile
                                 ? "更换 Logo"
                                 : "上传 Logo"}
@@ -1718,8 +1921,9 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                               onClick={() => onUpdateParam(node.id, field.key, null)}
                               className="mac-tb-btn flex h-4 w-4 shrink-0 cursor-pointer items-center justify-center"
                               title="移除 Logo"
+                              aria-label={`移除 Logo ${logoFile.name}`}
                             >
-                              <X size={11} />
+                              <X size={11} aria-hidden="true" />
                             </button>
                           </div>
                         ) : (
@@ -1734,21 +1938,40 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                     );
                   }
 
+                  const fieldId = `${idPrefix}-field-${field.key}`;
                   return (
                     <div key={field.key}>
                       <label
+                        htmlFor={fieldId}
                         className="mb-1 block text-[11px]"
                         style={{ color: "var(--mac-ink-2)" }}
                       >
                         {field.label}
                       </label>
                       <input
+                        id={fieldId}
+                        name={field.key}
                         type={
                           field.type === "number"
                             ? "number"
                             : field.type === "password"
                               ? "password"
                               : "text"
+                        }
+                        autoComplete={
+                          field.type === "password" ? "new-password" : "off"
+                        }
+                        inputMode={
+                          field.type === "number" || field.type === "time"
+                            ? "decimal"
+                            : undefined
+                        }
+                        spellCheck={
+                          field.type === "password" ||
+                          field.type === "time" ||
+                          field.type === "number"
+                            ? false
+                            : undefined
                         }
                         min={field.min}
                         max={field.max}
@@ -1870,30 +2093,39 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
               <InspectorSection title="高级" defaultOpen={false}>
                 <div>
                   <label
+                    htmlFor={`${idPrefix}-node-id`}
                     className="mb-1 block text-[11px]"
                     style={{ color: "var(--mac-ink-2)" }}
                   >
                     标识符
                   </label>
                   <input
+                    id={`${idPrefix}-node-id`}
+                    name="node-id"
                     type="text"
                     readOnly
+                    autoComplete="off"
+                    spellCheck={false}
                     value={node.id}
                     className="mac-field h-[24px] w-full px-2 font-mono text-[11px] opacity-70"
                   />
                 </div>
                 <div>
                   <label
+                    htmlFor={`${idPrefix}-node-notes`}
                     className="mb-1 block text-[11px]"
                     style={{ color: "var(--mac-ink-2)" }}
                   >
                     备注
                   </label>
                   <textarea
+                    id={`${idPrefix}-node-notes`}
+                    name="node-notes"
+                    autoComplete="off"
                     rows={2}
                     value={String(node.data.notes || "")}
                     onChange={(e) => onUpdateNotes(node.id, e.target.value)}
-                    placeholder="添加节点备注..."
+                    placeholder="添加节点备注…"
                     className="mac-field w-full resize-none px-2 py-1 text-[11.5px]"
                   />
                 </div>
@@ -1914,7 +2146,7 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                 className="mac-push-btn inline-flex h-[30px] flex-1 cursor-pointer items-center justify-center gap-1.5 text-[11.5px] font-medium"
                 title="复制节点 (Ctrl + D)"
               >
-                <Copy size={12} strokeWidth={1.75} />
+                <Copy size={12} strokeWidth={1.75} aria-hidden="true" />
                 复制
               </button>
               <button
@@ -1923,16 +2155,16 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
                 className="mac-push-btn inline-flex h-[30px] flex-1 cursor-pointer items-center justify-center gap-1.5 text-[11.5px] font-medium"
                 title={node.data.disabled ? "启用节点" : "禁用节点"}
               >
-                <Power size={12} strokeWidth={1.75} />
+                <Power size={12} strokeWidth={1.75} aria-hidden="true" />
                 {node.data.disabled ? "启用" : "禁用"}
               </button>
               <button
                 type="button"
                 onClick={() => onDelete(node.id)}
-                className="mac-push-btn inline-flex h-[30px] cursor-pointer items-center justify-center gap-1 px-2.5 text-[11.5px] font-medium hover:!border-[#E5484D] hover:!text-[#E5484D]"
+                className="mac-push-btn inline-flex h-[30px] cursor-pointer items-center justify-center gap-1 px-2.5 text-[11.5px] font-medium hover:!border-[var(--mac-red-border)] hover:!text-[var(--mac-red)]"
                 title="删除节点 (Delete)"
               >
-                <Trash2 size={12} strokeWidth={1.75} />
+                <Trash2 size={12} strokeWidth={1.75} aria-hidden="true" />
                 删除
               </button>
             </div>
@@ -1942,3 +2174,5 @@ export const WorkflowInspector: React.FC<WorkflowInspectorProps> = ({
     </div>
   );
 };
+
+export const WorkflowInspector = React.memo(WorkflowInspectorImpl);

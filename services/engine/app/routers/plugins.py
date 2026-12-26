@@ -21,6 +21,18 @@ router = APIRouter(prefix="/api/v1/plugins", tags=["plugins"])
 def list_plugins():
     plugins = plugin_manager.list_plugins()
     ed = plugin_manager.edition
+    if config.is_cloud_mode:
+        return {
+            "edition": "cloud",
+            "locked": True,
+            "allow_local_plugins": False,
+            "allow_dev_tools": False,
+            "api_version": PLUGIN_API_VERSION,
+            "local_plugins_dir": None,
+            "plugins": plugins,
+            "audio_adapters": audio_adapter_registry.list_adapters(),
+            "workflow_nodes": plugin_manager.list_active_workflow_nodes(),
+        }
     return {
         "edition": ed.edition,
         "locked": ed.locked,
@@ -36,6 +48,8 @@ def list_plugins():
 
 @router.post("/{plugin_id}/enable")
 def enable_plugin(plugin_id: str):
+    if config.is_cloud_mode:
+        raise HTTPException(status_code=403, detail="云端部署模式禁止修改服务端插件状态")
     try:
         entry = plugin_manager.load_plugin(plugin_id)
     except KeyError as exc:
@@ -49,6 +63,8 @@ def enable_plugin(plugin_id: str):
 
 @router.post("/{plugin_id}/disable")
 def disable_plugin(plugin_id: str):
+    if config.is_cloud_mode:
+        raise HTTPException(status_code=403, detail="云端部署模式禁止修改服务端插件状态")
     try:
         entry = plugin_manager.unload_plugin(plugin_id)
     except KeyError as exc:
@@ -62,6 +78,8 @@ def disable_plugin(plugin_id: str):
 
 @router.post("/reload")
 def reload_local_plugins():
+    if config.is_cloud_mode:
+        raise HTTPException(status_code=403, detail="云端部署模式禁止重载本地插件")
     try:
         plugins = plugin_manager.reload_local_plugins()
     except PermissionError as exc:
@@ -75,6 +93,8 @@ def reload_local_plugins():
 
 @router.get("/diagnostics")
 def plugin_diagnostics():
+    if config.is_cloud_mode:
+        raise HTTPException(status_code=403, detail="云端部署模式不开放服务端插件诊断接口")
     try:
         return plugin_manager.get_diagnostics_snapshot()
     except PermissionError as exc:

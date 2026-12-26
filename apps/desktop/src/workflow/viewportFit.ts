@@ -40,6 +40,8 @@ export interface OverlayFootprint {
 }
 
 export interface FitViewportOptions {
+  /** Extra clearance reserved at the top (e.g., for the floating glass canvas HUD) */
+  extraTopPadding?: number;
   /** Extra clearance reserved at the bottom (e.g., for zoom bar / minimap) */
   extraBottomPadding?: number;
   /** Optional bottom-right overlay footprint (e.g., expanded or collapsed minimap) to keep clear of all nodes */
@@ -127,9 +129,13 @@ export function computeFitViewport(
     24,
     Math.min(72, Math.round(canvasWidth * 0.065), Math.floor(canvasWidth * 0.14)),
   );
-  const padTop = Math.max(
+  const baseTop = Math.max(
     24,
     Math.min(64, Math.round(canvasHeight * 0.08), Math.floor(canvasHeight * 0.16)),
+  );
+  const padTop = Math.min(
+    Math.floor(canvasHeight * 0.28),
+    baseTop + (options.extraTopPadding ?? 0),
   );
   const minClearBottom = canvasHeight >= 220 ? 54 : 36;
   const baseBottom = Math.max(

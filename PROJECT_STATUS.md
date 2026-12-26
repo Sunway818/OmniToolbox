@@ -1,7 +1,7 @@
 # OmniToolbox 项目状态与接续开发指南 (`PROJECT_STATUS.md`)
 
 > **最后更新**：2026-12-17  
-> **项目根目录**：`D:\万能工具箱`  
+> **项目根目录**：仓库根目录（`.`）  
 > **文档用途**：为新的 Agent 会话提供完整、准确的上下文交接，确保无需回溯历史即可直接续接开发，且不破坏现有架构与用户偏好。
 
 ---
@@ -61,21 +61,21 @@ OmniToolbox 是一款本地优先、macOS 桌面应用风格的跨媒体文件�
 # 配对链接过期后在终端按 p 回车即可生成新链接。
 
 # 3. 前端 TypeScript 类型检查 + 双版本生产构建（零报错要求）
-pnpm --dir "D:\万能工具箱\apps\desktop" run build        # public 版本（物理屏蔽 src/plugins/dev/*）
-pnpm --dir "D:\万能工具箱\apps\desktop" run build:dev    # dev 版本
+pnpm --dir apps/desktop run build        # public 版本（物理屏蔽 src/plugins/dev/*）
+pnpm --dir apps/desktop run build:dev    # dev 版本
 
 # 4. 前端回归测试（当前 21/21 通过）
-pnpm --dir "D:\万能工具箱\apps\desktop" run test
+pnpm --dir apps/desktop run test
 
 # 5. 后端 Pytest 全套自动化测试（当前 68/68 通过，0 警告）
-& "D:\万能工具箱\services\engine\.venv\Scripts\python.exe" -m pytest "D:\万能工具箱\services\engine\tests" -v
+& "services\engine\.venv\Scripts\python.exe" -m pytest services/engine/tests -v
 
 # 6. Tauri Rust 编译检查与单测
-cargo check --manifest-path "D:\万能工具箱\apps\desktop\src-tauri\Cargo.toml"
-cargo test --manifest-path "D:\万能工具箱\apps\desktop\src-tauri\Cargo.toml"
+cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml
 
 # 7. Windows 独立发行包暂存/打包与验证脚手架
-& "D:\万能工具箱\services\engine\.venv\Scripts\python.exe" "D:\万能工具箱\services\engine\windows\build.py" --stage-only
+& "services\engine\.venv\Scripts\python.exe" services/engine/windows/build.py --stage-only
 ```
 
 ### Windows 沙箱运行注意事项（给 Agent）
@@ -94,7 +94,7 @@ cargo test --manifest-path "D:\万能工具箱\apps\desktop\src-tauri\Cargo.toml
 ### 核心目录与文件职责
 
 ```text
-D:\万能工具箱\
+OmniToolbox/
 ├── start-dev.ps1                         # 一键启动 Python 引擎 + Tauri/Vite（支持 -Edition dev|public 与端口自动避让）
 ├── PROJECT_STATUS.md                     # 项目状态与交接指南（本文档）
 ├── docs\

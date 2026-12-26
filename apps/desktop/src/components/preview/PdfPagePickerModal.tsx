@@ -14,6 +14,7 @@ import {
   getPreviewPageUrl,
   UploadedFile,
 } from "../../api/client";
+import { useDialogFocusTrap } from "../../utils/modalA11y";
 
 export type PdfOrganizePickMode = "ranges" | "delete" | "rotate";
 
@@ -94,11 +95,12 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
 
   const isEncrypted = Boolean(file?.meta?.encrypted || file?.meta?.needs_password);
 
+  useDialogFocusTrap(open && Boolean(file), dialogRef);
+
   useEffect(() => {
     if (!open || !file) return;
     setError(null);
     lastClickedRef.current = null;
-    requestAnimationFrame(() => dialogRef.current?.focus());
 
     if (isEncrypted) {
       setTotalPages(0);
@@ -196,7 +198,7 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[106] flex items-center justify-center p-2.5 sm:p-5"
+      className="mac-backdrop fixed inset-0 z-[106] flex items-center justify-center overscroll-contain p-2.5 sm:p-5"
       style={{
         background: "rgba(24, 20, 16, 0.44)",
         backdropFilter: "blur(12px)",
@@ -220,13 +222,13 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wider"
               style={{
                 background: "var(--zone-accent-soft)",
                 color: "var(--zone-accent)",
               }}
             >
-              <Grid2x2 size={12} />
+              <Grid2x2 size={12} aria-hidden="true" />
               可视化选页
             </span>
             <h3
@@ -236,8 +238,9 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
               {modeTitle}
             </h3>
             <span
-              className="tabular-nums hidden text-[12px] md:inline"
+              className="tabular-nums hidden min-w-0 truncate text-[12px] md:inline"
               style={{ color: "var(--ink-muted)" }}
+              title={file.name}
             >
               {file.name}
               {totalPages > 0 ? ` · 共 ${totalPages} 页` : ""}
@@ -284,14 +287,14 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
               title="关闭选页窗口 (Esc)"
               aria-label="关闭选页窗口"
             >
-              <X size={15} />
+              <X size={15} aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* Thumbnail Grid */}
         <div
-          className="min-h-0 flex-1 overflow-y-auto p-4 sm:p-6"
+          className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-4 sm:p-6"
           style={{ background: "var(--glass-subsurface)" }}
         >
           {isEncrypted ? (
@@ -304,7 +307,7 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
                   border: "1px solid var(--hairline)",
                 }}
               >
-                <Lock size={22} />
+                <Lock size={22} aria-hidden="true" />
               </span>
               <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
                 该 PDF 受打开密码保护，无法渲染页面缩略图
@@ -314,15 +317,36 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
               </div>
             </div>
           ) : loading ? (
-            <div className="flex h-full flex-col items-center justify-center gap-2.5">
-              <Loader2 size={22} className="animate-spin" style={{ color: "var(--ink-secondary)" }} />
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-full flex-col items-center justify-center gap-2.5"
+            >
+              <Loader2 size={22} aria-hidden="true" className="animate-spin" style={{ color: "var(--ink-secondary)" }} />
               <span className="text-[13px]" style={{ color: "var(--ink-muted)" }}>
-                正在读取 PDF 页面...
+                正在读取 PDF 页面…
               </span>
             </div>
           ) : error ? (
-            <div className="flex h-full items-center justify-center text-[13px] text-rose-700 dark:text-rose-300">
+            <div
+              role="alert"
+              aria-live="assertive"
+              className="flex h-full items-center justify-center text-[13px] text-rose-700 dark:text-rose-300"
+            >
               {error}
+            </div>
+          ) : totalPages === 0 ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex h-full flex-col items-center justify-center gap-2 text-center"
+            >
+              <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
+                该 PDF 暂无可选择页面
+              </div>
+              <div className="text-[12.5px]" style={{ color: "var(--ink-muted)" }}>
+                请确认文件完整无损后重试。
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
@@ -333,17 +357,20 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
                   <button
                     key={pNum}
                     type="button"
+                    aria-pressed={isSelected}
                     onClick={(e) => togglePage(pNum, e.shiftKey)}
-                    className="group relative flex cursor-pointer flex-col items-center rounded-[16px] p-2.5 text-left transition-all duration-150"
+                    className={`focus-ring-outline group relative flex cursor-pointer flex-col items-center rounded-[16px] p-2.5 text-left transition-[background-color,border-color,box-shadow,transform] duration-150 [content-visibility:auto] [contain-intrinsic-size:auto_220px] ${
+                      isSelected
+                        ? "border-2"
+                        : "border border-[var(--hairline)] hover:-translate-y-[1px] hover:border-[var(--hairline-strong)]"
+                    }`}
                     style={{
                       background: isSelected
                         ? isDangerMode
                           ? "rgba(180, 83, 60, 0.12)"
                           : "var(--zone-accent-soft)"
                         : "var(--glass-elevated)",
-                      border: isSelected
-                        ? `2px solid ${ringColor}`
-                        : "1px solid var(--hairline)",
+                      borderColor: isSelected ? ringColor : undefined,
                       boxShadow: isSelected
                         ? "0 10px 24px -10px rgba(42, 32, 22, 0.22)"
                         : "0 2px 6px rgba(42, 32, 22, 0.05)",
@@ -351,6 +378,7 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
                   >
                     {/* Top-right status pill */}
                     <span
+                      aria-hidden="true"
                       className="absolute top-3.5 right-3.5 z-10 flex h-6 w-6 items-center justify-center rounded-full text-white shadow-sm transition-transform duration-150"
                       style={{
                         background: isSelected ? ringColor : "rgba(38, 33, 28, 0.28)",
@@ -360,11 +388,11 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
                     >
                       {isSelected ? (
                         isDangerMode ? (
-                          <Trash2 size={12} />
+                          <Trash2 size={12} aria-hidden="true" />
                         ) : mode === "rotate" ? (
-                          <RotateCw size={12} />
+                          <RotateCw size={12} aria-hidden="true" />
                         ) : (
-                          <Check size={13} strokeWidth={2.5} />
+                          <Check size={13} strokeWidth={2.5} aria-hidden="true" />
                         )
                       ) : (
                         <span className="h-2.5 w-2.5 rounded-full border border-white/80" />
@@ -375,8 +403,10 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
                       <img
                         src={getPreviewPageUrl(file.file_id, pNum, 96)}
                         alt={`第 ${pNum} 页`}
+                        width={240}
+                        height={320}
                         loading="lazy"
-                        className="max-h-full max-w-full object-contain transition-transform duration-200"
+                        className="max-h-full max-w-full h-auto w-auto object-contain transition-transform duration-200"
                         style={{
                           transform:
                             isSelected && mode === "rotate"
@@ -396,7 +426,7 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
                       </span>
                       {isSelected && (
                         <span
-                          className="text-[10.5px] font-medium"
+                          className="text-[11px] font-medium"
                           style={{ color: ringColor }}
                         >
                           {isDangerMode
@@ -461,7 +491,7 @@ export const PdfPagePickerModal: React.FC<PdfPagePickerModalProps> = ({
               }}
               className="btn-espresso inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-4.5 text-[12.5px] font-medium"
             >
-              <Check size={13.5} />
+              <Check size={13.5} aria-hidden="true" />
               应用所选页码
             </button>
           </div>

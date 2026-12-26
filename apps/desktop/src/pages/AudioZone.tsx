@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Forward, Scissors } from "lucide-react";
+import { ArrowRight, Forward, Loader2, Scissors } from "lucide-react";
 import {
   compressNormalizeAudio,
   concatAudio,
@@ -15,6 +15,7 @@ import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { SegmentedControl, SegmentOption } from "../components/ui/SegmentedControl";
 import { useAppStore } from "../stores/useAppStore";
+import { validateTimeRange } from "../utils/validators";
 import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
 
 const EMPTY_FILES: UploadedFile[] = [];
@@ -282,6 +283,12 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
         ? "支持拖拽调整拼接顺序，自动统一采样率与声道"
         : "点击音频文件即可行内试听并自由拖拽进度条";
 
+  const trimValidation = useMemo(
+    () => (isTrim ? validateTimeRange(startTime, endTime) : {}),
+    [isTrim, startTime, endTime],
+  );
+  const trimInvalid = Boolean(trimValidation.message);
+
   const ctaLabel = isExtract
     ? `提取音频 (${files.length})`
     : zone === "audio-transcode"
@@ -331,7 +338,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                 color: "var(--zone-accent)",
               }}
             >
-              <Forward size={12} />
+              <Forward size={12} aria-hidden="true" />
               一键带入当前工具
             </button>
           </div>
@@ -391,7 +398,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
           )}
 
           <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-3.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3.5">
               <MacSelect
                 label="输出"
                 value={targetFormat}
@@ -432,30 +439,60 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                     type="button"
                     disabled={files.length === 0}
                     onClick={() => setTimelineOpen(true)}
-                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
                   >
-                    <Scissors size={13.5} />
+                    <Scissors size={13.5} aria-hidden="true" />
                     <span>打开波形时间轴精裁</span>
                   </button>
-                  <label className="inline-flex items-center gap-2 text-[13px]">
-                    <span style={{ color: "var(--ink-secondary)" }}>起点</span>
-                    <input
-                      type="text"
-                      value={startTime}
-                      onChange={(e) => setStartTime(e.target.value)}
-                      className="mac-input tabular-nums w-30 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-2 text-[13px]">
-                    <span style={{ color: "var(--ink-secondary)" }}>终点</span>
-                    <input
-                      type="text"
-                      value={endTime}
-                      onChange={(e) => setEndTime(e.target.value)}
-                      placeholder="至结尾"
-                      className="mac-input tabular-nums w-30 rounded-full px-3.5 py-1.5 text-[12.5px]"
-                    />
-                  </label>
+                  <div className="inline-flex flex-nowrap items-center gap-2.5">
+                    <label className="inline-flex items-center gap-1.5 text-[13px]">
+                      <span className="shrink-0" style={{ color: "var(--ink-secondary)" }}>起点</span>
+                      <input
+                        type="text"
+                        name="audio-trim-start"
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={Boolean(trimValidation.startError)}
+                        value={startTime}
+                        onChange={(e) => setStartTime(e.target.value)}
+                        placeholder="00:00:00"
+                        className="mac-input tabular-nums w-32 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        style={
+                          trimValidation.startError
+                            ? { borderColor: "var(--status-err)" }
+                            : undefined
+                        }
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[13px]">
+                      <span className="shrink-0" style={{ color: "var(--ink-secondary)" }}>终点</span>
+                      <input
+                        type="text"
+                        name="audio-trim-end"
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={Boolean(trimValidation.endError)}
+                        value={endTime}
+                        onChange={(e) => setEndTime(e.target.value)}
+                        placeholder="留空至结尾"
+                        className="mac-input tabular-nums w-32 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        style={
+                          trimValidation.endError
+                            ? { borderColor: "var(--status-err)" }
+                            : undefined
+                        }
+                      />
+                    </label>
+                  </div>
+                  {trimValidation.message && (
+                    <span
+                      role="alert"
+                      className="basis-full text-[11.5px] font-medium"
+                      style={{ color: "var(--status-err)" }}
+                    >
+                      {trimValidation.message}
+                    </span>
+                  )}
                 </>
               )}
 
@@ -464,6 +501,9 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                   <span style={{ color: "var(--ink-secondary)" }}>文件名</span>
                   <input
                     type="text"
+                    name="audio-concat-output-name"
+                    autoComplete="off"
+                    spellCheck={false}
                     value={outputName}
                     onChange={(e) => setOutputName(e.target.value)}
                     className="mac-input w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
@@ -480,6 +520,7 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                   />
                   {normalizeLoudness && (
                     <MacSelect
+                      ariaLabel="目标响度标准"
                       value={targetLufs}
                       onChange={(v) => setTargetLufs(Number(v))}
                       options={[
@@ -489,36 +530,54 @@ export const AudioZone: React.FC<AudioZoneProps> = ({ zone }) => {
                       ]}
                     />
                   )}
+                  <span className="basis-full text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                    说明：EBU R128 按人耳感知自动平衡整体音量；LUFS 绝对值越小听感越响（-16 适合播客与视频，-14 适合音乐，-23 为广播规范）。
+                  </span>
                 </>
               )}
             </div>
 
             <button
               type="button"
-              disabled={files.length === 0 || (isConcat && files.length < 2) || busy}
+              disabled={files.length === 0 || (isConcat && files.length < 2) || trimInvalid || busy}
               onClick={() => void handleStart()}
               className="btn-espresso inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
             >
               <span>
                 {busy
-                  ? "正在提交..."
+                  ? "正在提交…"
                   : files.length === 0
                     ? "导入文件后开始"
-                    : ctaLabel}
+                    : trimInvalid
+                      ? "请修正时间范围"
+                      : ctaLabel}
               </span>
-              <ArrowRight size={15} />
+              {busy ? (
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowRight size={15} aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
 
         {isConcat && files.length === 1 && (
-          <div className="mt-3 text-[12px]" style={{ color: "var(--ink-muted)" }}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 text-[12px]"
+            style={{ color: "var(--ink-muted)" }}
+          >
             再添加至少 1 段音频即可开始拼接。
           </div>
         )}
 
         {errMsg && (
-          <div className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300">
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300"
+          >
             {errMsg}
           </div>
         )}

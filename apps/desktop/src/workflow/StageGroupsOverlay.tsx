@@ -47,14 +47,14 @@ const GROUP_PALETTE: Record<
     darkDot: "#E0A960",
   },
   slate: {
-    lightBg: "rgba(74, 114, 152, 0.05)",
-    lightBorder: "rgba(74, 114, 152, 0.30)",
-    lightText: "#365878",
-    lightDot: "#4A7298",
-    darkBg: "rgba(114, 160, 204, 0.075)",
-    darkBorder: "rgba(114, 160, 204, 0.34)",
-    darkText: "#9BC2E6",
-    darkDot: "#72A0CC",
+    lightBg: "rgba(46, 107, 181, 0.045)",
+    lightBorder: "rgba(46, 107, 181, 0.28)",
+    lightText: "#255A9C",
+    lightDot: "#2E6BB5",
+    darkBg: "rgba(100, 166, 240, 0.075)",
+    darkBorder: "rgba(100, 166, 240, 0.34)",
+    darkText: "#97C3F6",
+    darkDot: "#64A6F0",
   },
   plum: {
     lightBg: "rgba(137, 68, 171, 0.045)",
@@ -79,7 +79,7 @@ export const STAGE_GROUP_COLOR_ORDER: StageGroupColor[] = [
  * Non-invasive React Flow ViewportPortal layer that visually frames logical stage groups
  * around their member nodes and automatically follows dragging, auto-layout, and TB/LR switches.
  */
-export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
+const StageGroupsOverlayImpl: React.FC<StageGroupsOverlayProps> = ({
   groups,
   nodes,
   darkMode,
@@ -116,8 +116,8 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
         let maxX = -Infinity;
         let maxY = -Infinity;
         for (const n of members) {
-          const w = n.measured?.width ?? n.width ?? 212;
-          const h = n.measured?.height ?? n.height ?? 108;
+          const w = n.measured?.width ?? n.width ?? 224;
+          const h = n.measured?.height ?? n.height ?? 82;
           if (n.position.x < minX) minX = n.position.x;
           if (n.position.y < minY) minY = n.position.y;
           if (n.position.x + w > maxX) maxX = n.position.x + w;
@@ -143,10 +143,9 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
           <div
             key={group.id}
             data-stage-group={group.id}
-            className="pointer-events-none absolute rounded-[14px] transition-[left,top,width,height] duration-150"
+            className="pointer-events-none absolute top-0 left-0 rounded-[14px]"
             style={{
-              left: x,
-              top: y,
+              transform: `translate3d(${x}px, ${y}px, 0)`,
               width,
               height,
               background: bg,
@@ -154,12 +153,11 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
               zIndex: -1,
             }}
           >
-            {/* Interactive Group Header Strip */}
+            {/* Interactive Crisp Group Header Strip (No backdrop-filter inside transformed viewport) */}
             <div
-              className="nodrag nopan pointer-events-auto absolute top-1.5 left-2 flex max-w-[calc(100%-16px)] items-center gap-1 rounded-full px-2 py-[1px] text-[10.5px] shadow-xs"
+              className="nodrag nopan mac-node-float pointer-events-auto absolute top-1.5 left-2 flex max-w-[calc(100%-16px)] items-center gap-1 rounded-full px-2 py-[1px] text-[11px]"
               style={{
-                background: "var(--mac-surface)",
-                border: `1px solid ${border}`,
+                borderColor: border,
                 color: text,
               }}
             >
@@ -179,6 +177,9 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
                 <div className="flex items-center gap-1">
                   <input
                     type="text"
+                    name="stage-group-name"
+                    aria-label="分组名称"
+                    autoComplete="off"
                     autoFocus
                     value={draftTitle}
                     onChange={(e) => setDraftTitle(e.target.value)}
@@ -187,17 +188,18 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
                       if (e.key === "Enter") commitRename(group.id);
                       if (e.key === "Escape") setEditingId(null);
                     }}
-                    className="w-[120px] bg-transparent text-[11px] font-semibold focus:outline-none"
+                    className="w-[120px] rounded bg-transparent px-1 text-[11px] font-semibold focus-visible:ring-2 focus-visible:ring-[var(--mac-blue)]"
                     style={{ color: "var(--mac-ink-1)" }}
                   />
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => commitRename(group.id)}
-                    className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--mac-hover)]"
+                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--mac-hover)]"
                     title="保存分组名称"
+                    aria-label="保存分组名称"
                   >
-                    <Check size={10.5} strokeWidth={2.2} />
+                    <Check size={11.5} strokeWidth={2.2} aria-hidden="true" />
                   </button>
                 </div>
               ) : (
@@ -220,7 +222,7 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
               )}
 
               <span
-                className="tabular-nums rounded-full px-1 text-[9.5px] font-medium opacity-75"
+                className="tabular-nums rounded-full px-1.5 text-[11px] font-medium"
                 style={{ background: bg }}
               >
                 {members.length}
@@ -235,11 +237,11 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
                       setDraftTitle(group.title);
                       setEditingId(group.id);
                     }}
-                    className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full opacity-65 transition-opacity hover:bg-[var(--mac-hover)] hover:opacity-100"
+                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full opacity-75 transition-opacity hover:bg-[var(--mac-hover)] hover:opacity-100"
                     title="重命名阶段分组"
                     aria-label="重命名阶段分组"
                   >
-                    <Pencil size={10} strokeWidth={1.9} />
+                    <Pencil size={11} strokeWidth={1.9} aria-hidden="true" />
                   </button>
                   <button
                     type="button"
@@ -247,11 +249,11 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
                       e.stopPropagation();
                       onRemoveGroup(group.id);
                     }}
-                    className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full opacity-65 transition-opacity hover:bg-[var(--mac-red-soft)] hover:text-[#E5484D] hover:opacity-100"
+                    className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full opacity-75 transition-opacity hover:bg-[var(--mac-red-soft)] hover:text-[var(--mac-red)] hover:opacity-100"
                     title="解散此视觉分组（保留节点）"
                     aria-label="解散分组"
                   >
-                    <Ungroup size={10.5} strokeWidth={1.9} />
+                    <Ungroup size={11.5} strokeWidth={1.9} aria-hidden="true" />
                   </button>
                 </>
               )}
@@ -262,3 +264,5 @@ export const StageGroupsOverlay: React.FC<StageGroupsOverlayProps> = ({
     </ViewportPortal>
   );
 };
+
+export const StageGroupsOverlay = React.memo(StageGroupsOverlayImpl);

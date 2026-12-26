@@ -14,12 +14,21 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
-from app.core.auth import SESSION_COOKIE_NAME, SESSION_HEADER_NAME, auth_manager
+from app.core.auth import (
+    CLOUD_COOKIE_TTL_SECONDS,
+    CLOUD_SESSION_COOKIE_NAME,
+    SESSION_COOKIE_NAME,
+    SESSION_HEADER_NAME,
+    auth_manager,
+    cloud_auth,
+    cloud_rate_limiter,
+)
 from app.core.config import InvalidFilenameError, config, is_loopback_host
+from app.core.context import DEFAULT_DESKTOP_OWNER, current_owner_id, get_current_owner_id
 from app.core.env_check import get_environment_status, invalidate_env_cache
 from app.core.pdf_input import DocumentInputError
 from app.core.storage_gc import run_auto_gc
-from app.core.task_queue import task_queue
+from app.core.task_queue import TaskLimitExceededError, task_queue
 from app.plugins.manager import plugin_manager
 from app.routers import audio, documents, files, image, ocr, pdf, plugins, scan, storage, tasks, video
 
@@ -77,6 +86,72 @@ def _parse_cookie(raw_cookie: str | None, name: str) -> str | None:
     return morsel.value if morsel is not None else None
 
 
+def _normalized_origin_host_port(raw_origin: str) -> tuple[str, int] | None:
+    try:
+        parsed = urlparse(raw_origin.strip())
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return parsed.hostname.lower(), port
+
+
+def _is_cloud_origin_allowed(origin: str, raw_host: str | None, is_https: bool) -> bool:
+    cleaned = origin.strip().rstrip("/")
+    if cleaned in config.allowed_origins:
+        return True
+    if not raw_host:
+        return False
+    origin_hp = _normalized_origin_host_port(cleaned)
+    if origin_hp is None:
+        return False
+    scheme = "https" if is_https else "http"
+    host_hp = _normalized_origin_host_port(f"{scheme}://{raw_host.strip()}")
+    if host_hp is None:
+        return False
+    # Exact host+port match, or exact hostname match when proxy terminates TLS/port cleanly
+    return origin_hp == host_hp or (origin_hp[0] == host_hp[0] and origin_hp[1] in (80, 443))
+
+
+def _is_secure_request(scope: dict) -> bool:
+    if config.cookie_secure == "true":
+        return True
+    if config.cookie_secure == "false":
+        return False
+    if (scope.get("scheme") or "").lower() == "https":
+        return True
+    xfp = _header_value(scope, b"x-forwarded-proto")
+    if xfp:
+        first_proto = xfp.split(",", 1)[0].strip().lower()
+        if first_proto == "https":
+            return True
+    return False
+
+
+def _client_ip_for_rate_limit(scope: dict) -> str:
+    if config.proxy_headers:
+        xff = _header_value(scope, b"x-forwarded-for")
+        if xff:
+            first = xff.split(",", 1)[0].strip()
+            if first:
+                return first
+        xri = _header_value(scope, b"x-real-ip")
+        if xri and xri.strip():
+            return xri.strip()
+    client = scope.get("client")
+    return client[0] if client and client[0] else "unknown"
+
+
+def _upload_limit_detail() -> str:
+    if config.is_cloud_mode:
+        limits = config.cloud_limits_snapshot()
+        return f"单文件不得超过 {limits['max_file_mb']} MB，一批上传不得超过 {limits['max_batch_mb']} MB"
+    return "单文件不得超过 1 GB，一批上传不得超过 2 GB"
+
+
 class UploadLimitMiddleware:
     """Pure ASGI streaming body limiter that stops oversized uploads before multipart buffers them."""
 
@@ -102,7 +177,7 @@ class UploadLimitMiddleware:
                     receive,
                     send,
                     413,
-                    {"detail": "单文件不得超过 1 GB，一批上传不得超过 2 GB"},
+                    {"detail": _upload_limit_detail()},
                 )
 
         received_bytes = 0
@@ -140,12 +215,12 @@ class UploadLimitMiddleware:
                 receive,
                 send,
                 413,
-                {"detail": "单文件不得超过 1 GB，一批上传不得超过 2 GB"},
+                {"detail": _upload_limit_detail()},
             )
 
 
-class DesktopAccessMiddleware:
-    """Enforce loopback-only binding, trusted Origin allowlist, and per-launch desktop session auth."""
+class AccessControlMiddleware:
+    """Dual-mode access middleware: strict desktop loopback auth or cloud signed-cookie guest isolation."""
 
     def __init__(self, app) -> None:
         self.app = app
@@ -154,6 +229,11 @@ class DesktopAccessMiddleware:
         if scope.get("type") != "http":
             return await self.app(scope, receive, send)
 
+        if config.is_cloud_mode:
+            return await self._handle_cloud(scope, receive, send)
+        return await self._handle_desktop(scope, receive, send)
+
+    async def _handle_desktop(self, scope, receive, send):
         host = _host_without_port(_header_value(scope, b"host"))
         origin = _header_value(scope, b"origin")
         client = scope.get("client")
@@ -205,10 +285,75 @@ class DesktopAccessMiddleware:
                         {"detail": "缺少有效的桌面会话凭据，请通过 OmniToolbox 桌面端访问"},
                     )
 
-        return await self.app(scope, receive, send)
+        ctx_token = current_owner_id.set(DEFAULT_DESKTOP_OWNER)
+        try:
+            return await self.app(scope, receive, send)
+        finally:
+            current_owner_id.reset(ctx_token)
+
+    async def _handle_cloud(self, scope, receive, send):
+        path = scope.get("path") or ""
+        method = (scope.get("method") or "").upper()
+
+        if method == "OPTIONS" or path == "/healthz":
+            return await self.app(scope, receive, send)
+
+        raw_host = _header_value(scope, b"host")
+        origin = _header_value(scope, b"origin")
+        is_https = _is_secure_request(scope)
+
+        if origin is not None and not _is_cloud_origin_allowed(origin, raw_host, is_https):
+            return await _send_json(scope, receive, send, 403, {"detail": "不允许的跨站来源请求"})
+
+        cookie_val = _parse_cookie(_header_value(scope, b"cookie"), CLOUD_SESSION_COOKIE_NAME)
+        verified = cloud_auth.verify_token(cookie_val)
+        token_to_set: str | None = None
+        if verified is not None:
+            owner_id, should_refresh = verified
+            if should_refresh:
+                owner_id, token_to_set = cloud_auth.issue_token(owner_id)
+        else:
+            owner_id, token_to_set = cloud_auth.issue_token()
+
+        if path.startswith("/api/v1/") and method not in ("GET", "HEAD", "OPTIONS"):
+            rl_key = f"{_client_ip_for_rate_limit(scope)}:{owner_id}"
+            if not cloud_rate_limiter.allow(rl_key, config.cloud_rate_limit_rpm):
+                return await _send_json(
+                    scope,
+                    receive,
+                    send,
+                    429,
+                    {"detail": "请求过于频繁，请稍后再试"},
+                )
+
+        async def send_with_cookie(message):
+            if token_to_set and message.get("type") == "http.response.start":
+                headers = list(message.get("headers") or [])
+                cookie_parts = [
+                    f"{CLOUD_SESSION_COOKIE_NAME}={token_to_set}",
+                    "Path=/api/v1",
+                    "HttpOnly",
+                    "SameSite=Lax",
+                    f"Max-Age={CLOUD_COOKIE_TTL_SECONDS}",
+                ]
+                if is_https:
+                    cookie_parts.append("Secure")
+                headers.append((b"set-cookie", "; ".join(cookie_parts).encode("ascii")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        ctx_token = current_owner_id.set(owner_id)
+        try:
+            return await self.app(scope, receive, send_with_cookie)
+        finally:
+            current_owner_id.reset(ctx_token)
+
+
+DesktopAccessMiddleware = AccessControlMiddleware
 
 
 _AUTO_GC_INTERVAL_SECONDS = 1800.0
+_CLOUD_GC_INTERVAL_SECONDS = 300.0
 
 
 async def _periodic_storage_gc_loop() -> None:
@@ -226,19 +371,26 @@ async def _periodic_storage_gc_loop() -> None:
                 trigger=trigger,
                 on_cleanup_done=lambda _cleaned: files.prune_missing_registry_entries(),
             )
+            if config.is_cloud_mode:
+                task_queue.prune_expired_cloud_tasks(config.cloud_retention_minutes * 60)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001
             pass
         trigger = "periodic"
-        await asyncio.sleep(_AUTO_GC_INTERVAL_SECONDS)
+        interval = _CLOUD_GC_INTERVAL_SECONDS if config.is_cloud_mode else _AUTO_GC_INTERVAL_SECONDS
+        await asyncio.sleep(interval)
 
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
-    config.load_persisted_settings()
+    if not config.is_cloud_mode:
+        config.load_persisted_settings()
+    else:
+        config.effective_cloud_secret()
     invalidate_env_cache()
-    task_queue.load_history()
+    if not config.is_cloud_mode:
+        task_queue.load_history()
     plugin_manager.discover_and_load_all()
     gc_task = asyncio.create_task(_periodic_storage_gc_loop())
     try:
@@ -251,6 +403,7 @@ async def _lifespan(_app: FastAPI):
             pass
         plugin_manager.shutdown_all()
         auth_manager.clear_all()
+        cloud_rate_limiter.clear()
 
 
 app = FastAPI(
@@ -262,13 +415,14 @@ app = FastAPI(
 
 # Starlette executes middlewares in LIFO order:
 # 1. CORSMiddleware (outermost — attaches CORS headers even on 401/403/413)
-# 2. DesktopAccessMiddleware (loopback + Origin + desktop session auth BEFORE body read)
+# 2. AccessControlMiddleware (desktop loopback auth or cloud signed guest cookie BEFORE body read)
 # 3. UploadLimitMiddleware (innermost — streaming byte cap BEFORE multipart parsing)
+_CORS_ORIGINS = list(dict.fromkeys([*_DESKTOP_ORIGINS, *config.allowed_origins]))
 app.add_middleware(UploadLimitMiddleware)
-app.add_middleware(DesktopAccessMiddleware)
+app.add_middleware(AccessControlMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_DESKTOP_ORIGINS,
+    allow_origins=_CORS_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -279,6 +433,11 @@ app.add_middleware(
 @app.exception_handler(DocumentInputError)
 async def invalid_input(_request: Request, exc: ValueError):
     return JSONResponse({"detail": str(exc)}, status_code=422)
+
+
+@app.exception_handler(TaskLimitExceededError)
+async def task_limit_exceeded(_request: Request, exc: TaskLimitExceededError):
+    return JSONResponse({"detail": str(exc)}, status_code=429)
 
 
 app.include_router(files.router)
@@ -294,14 +453,38 @@ app.include_router(plugins.router)
 app.include_router(storage.router)
 
 
+@app.get("/healthz")
+def healthz():
+    return JSONResponse(
+        {"status": "ok", "deploy_mode": "cloud" if config.is_cloud_mode else "desktop"},
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @app.get("/api/v1/auth/status")
 def desktop_session_status():
-    return JSONResponse({"authenticated": True}, headers={"Cache-Control": "no-store"})
+    if config.is_cloud_mode:
+        owner = get_current_owner_id()
+        return JSONResponse(
+            {
+                "authenticated": True,
+                "deploy_mode": "cloud",
+                "owner_kind": owner.split(":", 1)[0],
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+    return JSONResponse(
+        {"authenticated": True, "deploy_mode": "desktop"},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @app.post("/api/v1/auth/session")
 def create_desktop_session(request: Request):
     """Exchange a valid X-Omni-Session header for an HttpOnly session cookie for native media/SSE/downloads."""
+    if config.is_cloud_mode:
+        return JSONResponse({"authenticated": True, "deploy_mode": "cloud"})
+
     cookie_id = auth_manager.issue_cookie()
     via_vite_proxy = (request.headers.get("x-omni-proxy") or "").lower() == "vite"
     origin = request.headers.get("origin") or ""
@@ -339,6 +522,8 @@ class ScopedTicketReq(BaseModel):
 @app.post("/api/v1/auth/ticket")
 def issue_scoped_ticket(req: ScopedTicketReq):
     """Issue a short-lived, path-scoped media/download ticket (never exposes the session token)."""
+    if config.is_cloud_mode:
+        return JSONResponse({"detail": "云端模式使用自动会话 Cookie，无需临时票据"}, status_code=403)
     if not _TICKET_ALLOWED_GET_PATH.fullmatch(req.path_prefix):
         return JSONResponse({"detail": "请选择单个媒体或下载资源"}, status_code=422)
     try:
@@ -366,11 +551,15 @@ class EngineSettingsReq(BaseModel):
 
 @app.get("/api/v1/settings")
 def get_settings():
+    if config.is_cloud_mode:
+        return JSONResponse({"detail": "云端部署模式禁止读取服务端运行配置"}, status_code=403)
     return config.settings_snapshot()
 
 
 @app.post("/api/v1/settings")
 def update_settings(req: EngineSettingsReq):
+    if config.is_cloud_mode:
+        return JSONResponse({"detail": "云端部署模式禁止修改服务端运行配置"}, status_code=403)
     config.update_settings(
         custom_output_dir=req.custom_output_dir,
         custom_libreoffice_path=req.custom_libreoffice_path,
@@ -390,6 +579,14 @@ def update_settings(req: EngineSettingsReq):
 if __name__ == "__main__":
     import uvicorn
 
-    if not is_loopback_host(config.host):
+    if not config.is_cloud_mode and not is_loopback_host(config.host):
         raise SystemExit("当前引擎仅支持本机监听，请将 OMNI_HOST 设为 127.0.0.1、localhost 或 ::1。")
-    uvicorn.run("app.main:app", host=config.host, port=config.port, reload=False, proxy_headers=False)
+    uvicorn_kwargs = {
+        "host": config.host,
+        "port": config.port,
+        "reload": False,
+        "proxy_headers": bool(config.proxy_headers),
+    }
+    if config.proxy_headers:
+        uvicorn_kwargs["forwarded_allow_ips"] = "*"
+    uvicorn.run("app.main:app", **uvicorn_kwargs)

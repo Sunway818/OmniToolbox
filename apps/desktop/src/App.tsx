@@ -1,5 +1,6 @@
 import React, { lazy, Suspense, useEffect, useRef } from "react";
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowLeftRight,
   AudioLines,
@@ -39,6 +40,8 @@ import type { ImageZoneId } from "./pages/ImageZone";
 import type { VideoZoneId } from "./pages/VideoZone";
 import { StudioDomain, useAppStore, ZoneId } from "./stores/useAppStore";
 import { usePluginStore } from "./plugins/usePluginStore";
+import { getEngineStatusSummary } from "./utils/engineStatus";
+import { useDialogFocusTrap } from "./utils/modalA11y";
 
 const DocZone = lazy(() =>
   import("./pages/DocZone").then((m) => ({ default: m.DocZone })),
@@ -81,12 +84,8 @@ function DomainSegmentLabel({
 }) {
   return (
     <>
-      <span className="hidden min-[960px]:max-[1023px]:inline min-[1240px]:inline">
-        {full}
-      </span>
-      <span className="inline min-[960px]:max-[1023px]:hidden min-[1240px]:hidden">
-        {compact}
-      </span>
+      <span className="hidden xl:inline">{full}</span>
+      <span className="inline xl:hidden">{compact}</span>
     </>
   );
 }
@@ -115,22 +114,37 @@ const DOMAIN_OPTIONS: SegmentOption<StudioDomain>[] = [
 ];
 
 const ZONES: ZoneMeta[] = [
+  // Docs Studio Zones (Grouped: PDF Processing + Format Conversion)
   {
     id: "doc-pdf",
     domain: "docs",
     theme: "pdf",
-    eyebrow: "01 · PDF ATELIER",
-    label: "PDF 专区",
-    brief: "合并 · 压缩 · OCR · 扫描件",
-    title: "PDF 专区",
-    subtitle: "针对 PDF 文档的合并、拆分旋转、体积压缩、中文/Logo 水印、AES-256 加密解密、离线 OCR 识别与扫描件处理",
+    group: "PDF 处理",
+    eyebrow: "PDF 整理与加密",
+    label: "PDF 整理与加密",
+    brief: "合并 · 拆分旋转 · 压缩 · 加密",
+    title: "PDF 整理与加密",
+    subtitle: "针对 PDF 文档的合并、拆分旋转、体积压缩与 AES-256 加密解密",
     icon: <Layers size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "doc-pdf-enhance",
+    domain: "docs",
+    theme: "pdf",
+    group: "PDF 处理",
+    eyebrow: "PDF 水印与识别",
+    label: "PDF 水印 · OCR · 扫描",
+    brief: "添加水印 · 离线 OCR · 扫描件",
+    title: "PDF 水印 · OCR · 扫描",
+    subtitle: "为 PDF 添加中文/Logo 水印、扫描版离线 OCR 识别与文档扫描增强/仿真扫描",
+    icon: <ScanText size={16} strokeWidth={1.8} />,
   },
   {
     id: "doc-word",
     domain: "docs",
     theme: "word",
-    eyebrow: "02 · WORD ATELIER",
+    group: "格式互转",
+    eyebrow: "Word 专区",
     label: "Word 专区",
     brief: "Word ↔ PDF 互转",
     title: "Word 专区",
@@ -141,7 +155,8 @@ const ZONES: ZoneMeta[] = [
     id: "doc-ppt",
     domain: "docs",
     theme: "ppt",
-    eyebrow: "03 · SLIDE ATELIER",
+    group: "格式互转",
+    eyebrow: "PPT 专区",
     label: "PPT 专区",
     brief: "PPT ↔ PDF 互转",
     title: "PPT 专区",
@@ -152,19 +167,21 @@ const ZONES: ZoneMeta[] = [
     id: "doc-images",
     domain: "docs",
     theme: "images",
-    eyebrow: "04 · PRINT ATELIER",
+    group: "格式互转",
+    eyebrow: "图片与 PDF",
     label: "图片与 PDF",
-    brief: "多图合成 · 导出长图",
+    brief: "图片合成 PDF · 导出长图",
     title: "图片与 PDF",
     subtitle: "多张图片按序合成 PDF，或将 PDF 逐页导出为高清图片与长图",
     icon: <FileImage size={16} strokeWidth={1.8} />,
   },
-  // Image Studio Zones
+  // Image Studio Zones (2×4 groups)
   {
     id: "img-compress",
     domain: "image",
     theme: "images",
-    eyebrow: "01 · IMAGE COMPRESS",
+    group: "基础编辑与瘦身",
+    eyebrow: "图片压缩",
     label: "图片压缩",
     brief: "批量瘦身 · 去 EXIF",
     title: "图片压缩与瘦身",
@@ -175,7 +192,8 @@ const ZONES: ZoneMeta[] = [
     id: "img-convert",
     domain: "image",
     theme: "images",
-    eyebrow: "02 · IMAGE FORMAT",
+    group: "基础编辑与瘦身",
+    eyebrow: "格式互转",
     label: "格式互转",
     brief: "WebP / JPG / PNG / ICO",
     title: "图片格式互转",
@@ -186,7 +204,8 @@ const ZONES: ZoneMeta[] = [
     id: "img-resize",
     domain: "image",
     theme: "images",
-    eyebrow: "03 · IMAGE RESIZE",
+    group: "基础编辑与瘦身",
+    eyebrow: "缩放与旋转",
     label: "缩放与旋转",
     brief: "按比例 · 像素 · 旋转",
     title: "批量缩放与旋转",
@@ -197,7 +216,8 @@ const ZONES: ZoneMeta[] = [
     id: "img-crop",
     domain: "image",
     theme: "images",
-    eyebrow: "04 · IMAGE CROP",
+    group: "基础编辑与瘦身",
+    eyebrow: "图片裁剪",
     label: "图片裁剪",
     brief: "自由框选 · 常用比例",
     title: "图片可视化裁剪",
@@ -208,7 +228,8 @@ const ZONES: ZoneMeta[] = [
     id: "img-watermark",
     domain: "image",
     theme: "images",
-    eyebrow: "05 · IMAGE WATERMARK",
+    group: "水印 · OCR · 文档化",
+    eyebrow: "图片水印",
     label: "图片水印",
     brief: "中文平铺 · 实时预览",
     title: "图片加水印",
@@ -216,37 +237,40 @@ const ZONES: ZoneMeta[] = [
     icon: <Stamp size={16} strokeWidth={1.8} />,
   },
   {
-    id: "img-pdf",
+    id: "img-scan",
     domain: "image",
     theme: "images",
-    eyebrow: "06 · IMAGE TO PDF",
-    label: "图片合成 PDF",
-    brief: "拖拽排序 · 无损合成",
-    title: "图片合成 PDF",
-    subtitle: "将多张图片按拖拽顺序无损合成为单份高清 PDF 文档",
-    icon: <FileImage size={16} strokeWidth={1.8} />,
+    group: "水印 · OCR · 文档化",
+    eyebrow: "扫描件处理",
+    label: "扫描件处理",
+    brief: "去阴影增强 · 仿真扫描",
+    title: "扫描件处理与仿真扫描",
+    subtitle: "手机拍文档一键去阴影清底增强（保留红章），或将电子图/截图转为逼真纸质扫描件并支持样张实时对比",
+    icon: <ScanLine size={16} strokeWidth={1.8} />,
   },
   {
     id: "img-ocr",
     domain: "image",
     theme: "images",
-    eyebrow: "07 · IMAGE OCR",
-    label: "图片识字 (OCR)",
+    group: "水印 · OCR · 文档化",
+    eyebrow: "离线 OCR",
+    label: "离线 OCR",
     brief: "离线提字 · 一键复制",
-    title: "图片离线识字 (OCR)",
+    title: "图片离线 OCR 识字",
     subtitle: "纯本地中英文文字识别，支持微信截图粘贴与批量扫描照片，识别后直接复制或导出 TXT / Word / 双层 PDF",
     icon: <ScanText size={16} strokeWidth={1.8} />,
   },
   {
-    id: "img-scan",
+    id: "img-pdf",
     domain: "image",
     theme: "images",
-    eyebrow: "08 · DOC SCAN",
-    label: "扫描件制作",
-    brief: "去阴影增强 · 仿真扫描",
-    title: "扫描件制作与仿真扫描",
-    subtitle: "手机拍文档一键去阴影清底增强（保留红章），或将电子图/截图转为逼真纸质扫描件并支持样张实时对比",
-    icon: <ScanLine size={16} strokeWidth={1.8} />,
+    group: "水印 · OCR · 文档化",
+    eyebrow: "图片合成 PDF",
+    label: "图片合成 PDF",
+    brief: "拖拽排序 · 无损合成",
+    title: "图片合成 PDF",
+    subtitle: "将多张图片按拖拽顺序无损合成为单份高清 PDF 文档",
+    icon: <FileImage size={16} strokeWidth={1.8} />,
   },
   // Audio + Video Studio Zones (Grouped clearly into Audio vs Video)
   {
@@ -368,19 +392,24 @@ export default function App() {
   } = useAppStore();
 
   const mainScrollRef = useRef<HTMLElement>(null);
+  const mobileDrawerRef = useRef<HTMLElement>(null);
+
+  useDialogFocusTrap(mobileNavOpen, mobileDrawerRef);
 
   useEffect(() => {
     mainScrollRef.current?.scrollTo({ top: 0 });
   }, [activeZone]);
 
   useEffect(() => {
-    void refreshHealth();
-    void loadTasks();
-    void usePluginStore.getState().refreshPlugins();
-    const onPaired = () => {
-      void refreshHealth();
+    void refreshHealth().finally(() => {
       void loadTasks();
       void usePluginStore.getState().refreshPlugins();
+    });
+    const onPaired = () => {
+      void refreshHealth().finally(() => {
+        void loadTasks();
+        void usePluginStore.getState().refreshPlugins();
+      });
     };
     window.addEventListener("omni:paired", onPaired);
     return () => window.removeEventListener("omni:paired", onPaired);
@@ -439,13 +468,16 @@ export default function App() {
   const isWorkflowCanvas =
     domain === "workflow" && activeZone !== "settings";
   const domainZones = ZONES.filter((z) => z.domain === domain);
+  const isCloudMode = health?.deploy_mode === "cloud";
   const currentMeta =
     activeZone === "settings"
       ? {
           theme: "settings" as const,
           eyebrow: "00 · PREFERENCES",
-          title: "偏好与引擎设置",
-          subtitle: "本地依赖自检、默认输出目录与服务地址配置",
+          title: isCloudMode ? "云端状态与隐私" : "偏好与引擎设置",
+          subtitle: isCloudMode
+            ? "在线引擎运行状态、文件留存周期与当前会话数据清理"
+            : "本地依赖自检、默认输出目录与服务地址配置",
         }
       : isWorkflowCanvas
         ? {
@@ -456,40 +488,43 @@ export default function App() {
           }
         : ZONES.find((z) => z.id === activeZone) || domainZones[0];
 
-  const ffmpegOk = Boolean(health?.dependencies.ffmpeg.available);
-  const loOk = Boolean(health?.dependencies.libreoffice.available);
-  const allReady = ffmpegOk && loOk;
+  const engineStatus = getEngineStatusSummary(healthStatusKind, health);
 
   const renderSidebarBody = (isDrawer = false) => (
-    <div className="flex h-full flex-col justify-between px-4 py-6 select-none">
-      {/* Top Brand + Scrollable Tool Categories (reserved room for future expansion) */}
+    <div className="flex h-full flex-col justify-between select-none">
+      {/* Top Brand Header aligned to unified 56px window topbar */}
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className="mb-7 flex items-center justify-between px-2">
-          <div className="flex items-center gap-3">
+        <div
+          className="flex h-[56px] shrink-0 items-center justify-between px-5"
+          style={{ borderBottom: "1px solid var(--hairline)" }}
+        >
+          <div className="flex items-center gap-2.5">
             <div
-              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] transition-transform duration-300 hover:scale-105"
+              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-transform duration-200 hover:scale-105"
               style={{
                 background:
                   "linear-gradient(180deg, var(--cta-bg-top), var(--cta-bg-bottom))",
                 boxShadow:
                   "inset 0 1px 0 var(--cta-highlight), 0 6px 14px -4px var(--cta-shadow)",
-                transitionTimingFunction: "var(--spring-snappy)",
+                transitionTimingFunction: "var(--ease-out)",
               }}
             >
               <span
-                className="h-3.5 w-3.5 rounded-full border-[2.2px]"
+                className="h-3 w-3 rounded-full border-[2px]"
                 style={{ borderColor: "var(--cta-text)" }}
               />
             </div>
             <div>
               <div
-                className="text-[15px] font-semibold tracking-[-0.02em]"
+                translate="no"
+                className="text-[14.5px] leading-tight font-semibold tracking-[-0.02em]"
                 style={{ color: "var(--ink-primary)" }}
               >
                 OmniToolbox
               </div>
               <div
-                className="text-[10px] tracking-[0.15em] uppercase"
+                translate="no"
+                className="text-[11px] leading-tight tracking-[0.1em] uppercase"
                 style={{ color: "var(--ink-muted)" }}
               >
                 Atelier
@@ -503,33 +538,30 @@ export default function App() {
               onClick={() => setMobileNavOpen(false)}
               className="btn-ghost-glass flex h-8 w-8 cursor-pointer items-center justify-center rounded-full"
               title="关闭导航"
+              aria-label="关闭导航"
             >
-              <X size={15} />
+              <X size={15} aria-hidden="true" />
             </button>
           )}
         </div>
 
         {/* Scrollable Navigation Region */}
-        <div className="min-h-0 flex-1 overflow-y-auto pr-0.5 pb-4">
-          {domain !== "audio" && (
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 pt-4 pb-4">
+          {domain === "workflow" && (
             <div
               className="mb-2.5 px-3 text-[11px] font-medium tracking-[0.08em]"
               style={{ color: "var(--ink-muted)" }}
             >
-              {domain === "docs"
-                ? "文档专区"
-                : domain === "image"
-                  ? "图片专区"
-                  : "工作流工作室"}
+              工作流工作室
             </div>
           )}
 
-          <nav key={domain} className="space-y-1.5">
+          <nav className="space-y-1">
             {domain === "workflow" ? (
               <button
                 type="button"
                 onClick={() => setActiveZone("workflow-studio")}
-                className="nav-zone-item animate-nav-in group flex w-full cursor-pointer items-center gap-3 rounded-[15px] px-3 py-2.5 text-left active:scale-[0.985]"
+                className="nav-zone-item group flex w-full cursor-pointer items-center gap-3 rounded-[15px] px-3 py-2.5 text-left active:scale-[0.985]"
               >
                 <span
                   className="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
@@ -564,7 +596,7 @@ export default function App() {
                   <React.Fragment key={item.id}>
                     {showGroupHeader && (
                       <div
-                        className={`${idx > 0 ? "mt-4 pt-3" : ""} mb-2 px-3 text-[11px] font-semibold tracking-[0.08em]`}
+                        className={`${idx > 0 ? "mt-3.5 pt-3" : ""} mb-1.5 px-3 text-[11px] font-semibold tracking-[0.06em]`}
                         style={{
                           color: "var(--ink-muted)",
                           borderTop: idx > 0 ? "1px solid var(--hairline)" : undefined,
@@ -576,30 +608,32 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => setActiveZone(item.id)}
-                      className={`nav-zone-item animate-nav-in group flex w-full cursor-pointer items-center gap-3 rounded-[15px] px-3 py-2.5 text-left active:scale-[0.985] ${
+                      aria-current={active ? "page" : undefined}
+                      className={`nav-zone-item group flex w-full cursor-pointer items-center gap-3 rounded-[15px] px-3 py-2 text-left active:scale-[0.985] ${
                         active ? "is-active" : ""
                       }`}
-                      style={{ animationDelay: `${Math.min(idx * 16, 112)}ms` }}
                     >
                       {/* Soft 5% mineral vertical accent bar when active */}
                       <span
                         aria-hidden="true"
-                        className="absolute top-1/2 left-1.5 h-5 w-[3px] -translate-y-1/2 rounded-full transition-all duration-260"
+                        className="absolute top-1/2 left-1.5 h-5 w-[3px] -translate-y-1/2 rounded-full transition-[opacity,transform] duration-200"
                         style={{
                           background: "var(--zone-accent)",
                           opacity: active ? 0.9 : 0,
                           transform: active
                             ? "translateY(-50%) scaleY(1)"
                             : "translateY(-50%) scaleY(0.4)",
+                          transitionTimingFunction: "var(--ease-out)",
                         }}
                       />
 
                       <span
-                        className="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-all duration-240 group-hover:scale-105"
+                        aria-hidden="true"
+                        className="ml-1 flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] transition-[background-color,color,transform] duration-180 group-hover:scale-[1.04]"
                         style={{
                           background: active ? "var(--zone-accent-soft)" : "transparent",
                           color: active ? "var(--zone-accent)" : "var(--ink-secondary)",
-                          transitionTimingFunction: "var(--spring-snappy)",
+                          transitionTimingFunction: "var(--ease-out)",
                         }}
                       >
                         {item.icon}
@@ -616,7 +650,7 @@ export default function App() {
                           {item.label}
                         </div>
                         <div
-                          className="mt-1 truncate text-[11px] leading-tight"
+                          className="mt-0.5 truncate text-[11px] leading-tight"
                           style={{ color: "var(--ink-muted)" }}
                         >
                           {item.brief}
@@ -631,68 +665,78 @@ export default function App() {
         </div>
       </div>
 
-      {/* Bottom Engine Status Card (Distinct from Topbar Settings — In-place Health Check) */}
-      <div
-        className="mt-3 shrink-0 rounded-[15px] px-3.5 py-3"
-        style={{
-          background: "var(--glass-subsurface)",
-          border: "1px solid var(--hairline)",
-        }}
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 items-center gap-2">
-            <span
-              className={`h-2 w-2 shrink-0 rounded-full ${
-                healthStatusKind === "unpaired"
-                  ? "bg-amber-500"
-                  : !health
-                    ? "bg-rose-500"
-                    : allReady
-                      ? "bg-emerald-600 dark:bg-emerald-400"
-                      : "bg-amber-500"
-              }`}
-            />
-            <span
-              className="truncate text-[12px] font-medium"
-              style={{ color: "var(--ink-primary)" }}
+      {/* Bottom Engine Status Card (Clickable to open Settings; in-place refresh button) */}
+      <div className="shrink-0 px-3.5 pb-4">
+        <div
+          role="status"
+          aria-live="polite"
+          className="rounded-[15px] px-3.5 py-3 transition-colors"
+          style={{
+            background: "var(--glass-subsurface)",
+            border: "1px solid var(--hairline)",
+          }}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setActiveZone("settings")}
+              className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 rounded-md text-left transition-opacity hover:opacity-85"
+              title={`${engineStatus.title} — 点击前往偏好与引擎设置`}
             >
-              {healthStatusKind === "unpaired"
-                ? "浏览器预览未配对"
-                : !health
-                  ? "本地引擎未连接"
-                  : allReady
-                    ? "本地引擎就绪"
-                    : "部分引擎待配置"}
-            </span>
+              <span
+                className="h-2 w-2 shrink-0 rounded-full"
+                style={{
+                  background:
+                    engineStatus.tone === "ok"
+                      ? "var(--status-ok)"
+                      : engineStatus.tone === "warn"
+                        ? "var(--status-warn)"
+                        : "var(--status-err)",
+                }}
+              />
+              <span
+                className="truncate text-[12px] font-medium"
+                style={{ color: "var(--ink-primary)" }}
+              >
+                {engineStatus.title}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void refreshHealth()}
+              disabled={healthLoading}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] disabled:opacity-50 dark:hover:bg-white/[0.08]"
+              style={{ color: "var(--ink-secondary)" }}
+              title="刷新引擎状态"
+              aria-label="刷新引擎状态"
+            >
+              <RefreshCw size={12} aria-hidden="true" className={healthLoading ? "animate-spin" : ""} />
+            </button>
           </div>
 
-          <button
-            type="button"
-            onClick={() => void refreshHealth()}
-            disabled={healthLoading}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] disabled:opacity-50 dark:hover:bg-white/[0.08]"
-            style={{ color: "var(--ink-secondary)" }}
-            title="刷新引擎状态"
+          <div
+            className="tabular-nums mt-1.5 flex items-center justify-between gap-2 text-[11px]"
+            style={{ color: "var(--ink-muted)" }}
           >
-            <RefreshCw size={12} className={healthLoading ? "animate-spin" : ""} />
-          </button>
-        </div>
-
-        <div
-          className="tabular-nums mt-1.5 flex items-center gap-2 text-[10.5px]"
-          style={{ color: "var(--ink-muted)" }}
-        >
-          {healthStatusKind === "unpaired" ? (
-            <span className="truncate" title="请在启动器终端输入 p 并回车打开配对页面">
-              请在终端按 p 回车配对
+            <span className="truncate" title={engineStatus.detail}>
+              {healthStatusKind === "unpaired"
+                ? "在终端按 p 回车配对"
+                : healthStatusKind === "offline"
+                  ? "未检测到本地服务"
+                  : engineStatus.detail}
             </span>
-          ) : (
-            <>
-              <span>FFmpeg {ffmpegOk ? "✓" : "✗"}</span>
-              <span>·</span>
-              <span>LibreOffice {loOk ? "✓" : "✗"}</span>
-            </>
-          )}
+            {engineStatus.needsAttention && (
+              <button
+                type="button"
+                onClick={() => setActiveZone("settings")}
+                className="shrink-0 cursor-pointer font-semibold underline-offset-2 hover:underline"
+                style={{ color: "var(--zone-accent)" }}
+              >
+                设置
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>
@@ -709,14 +753,17 @@ export default function App() {
           <Suspense
             fallback={
               <div
-                className="wf-mac flex h-screen w-screen items-center justify-center"
+                className="wf-mac flex h-screen w-full items-center justify-center"
                 style={{
                   background: "var(--mac-canvas-bg)",
                   color: "var(--mac-ink-3)",
                 }}
               >
                 <div className="flex items-center gap-2.5 text-[13px] font-medium">
-                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#2D6652] dark:bg-[#6DB39A]" />
+                  <span
+                    className="h-2 w-2 animate-pulse rounded-full"
+                    style={{ background: "var(--mac-blue)" }}
+                  />
                   <span>正在载入工作流工作室…</span>
                 </div>
               </div>
@@ -732,15 +779,23 @@ export default function App() {
 
   return (
     <div data-zone-theme={currentMeta.theme} className="flex h-screen overflow-hidden">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-3 focus:left-3 focus:z-[260] focus:rounded-full focus:px-4 focus:py-2 focus:text-[12.5px] focus:font-semibold"
+        style={{ background: "var(--glass-elevated)", color: "var(--ink-primary)" }}
+      >
+        跳至主内容
+      </a>
+
       {/* Desktop Persistent Sidebar */}
-      <aside className="glass-sidebar hidden w-[252px] shrink-0 lg:block">
+      <aside aria-label="工具导航栏" className="glass-sidebar hidden w-[252px] shrink-0 lg:block">
         {renderSidebarBody(false)}
       </aside>
 
       {/* Mobile & Portrait Tablet Slide-out Frosted Drawer */}
       {mobileNavOpen && (
         <div
-          className="fixed inset-0 z-[90] flex lg:hidden"
+          className="mac-backdrop fixed inset-0 z-[90] flex overscroll-contain lg:hidden"
           style={{
             background: "rgba(22, 19, 16, 0.32)",
             backdropFilter: "blur(8px)",
@@ -749,7 +804,12 @@ export default function App() {
           onClick={() => setMobileNavOpen(false)}
         >
           <aside
-            className="glass-sidebar animate-nav-in h-full w-[272px] max-w-[82vw] shadow-2xl"
+            ref={mobileDrawerRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="工具导航"
+            tabIndex={-1}
+            className="glass-sidebar animate-drawer-left h-full w-[272px] max-w-[82vw] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {renderSidebarBody(true)}
@@ -759,41 +819,34 @@ export default function App() {
 
       {/* Main Architectural Workspace */}
       <main
+        id="main-content"
         ref={mainScrollRef}
         className="relative flex min-w-0 flex-1 flex-col overflow-y-auto"
       >
-        {/* Top Bar: Mobile Drawer Trigger + Centered Domain Switcher + Right Utilities */}
-        <header className="glass-topbar sticky top-0 z-20 flex items-center justify-between gap-2 px-4 py-3 sm:gap-3 sm:px-6 sm:py-4 xl:px-8">
+        {/* Unified 56px Top Bar: Mobile Drawer Trigger + Centered Domain Switcher + Right Utilities */}
+        <header className="glass-topbar sticky top-0 z-20 flex h-[56px] shrink-0 items-center justify-between gap-1.5 px-2.5 sm:gap-3 sm:px-6 xl:px-8">
           {/* Left slot: Drawer menu button + compact engine status dot on <lg (hidden on Settings) */}
-          <div className="flex shrink-0 items-center gap-2 lg:hidden">
+          <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
             {activeZone !== "settings" && (
               <button
                 type="button"
                 onClick={() => setMobileNavOpen(true)}
-                className="btn-ghost-glass relative flex h-9 w-9 cursor-pointer items-center justify-center rounded-full"
-                title={
-                  healthStatusKind === "unpaired"
-                    ? "打开工具导航（浏览器预览未配对）"
-                    : !health
-                      ? "打开工具导航（本地引擎未连接）"
-                      : allReady
-                        ? "打开工具导航（本地引擎就绪）"
-                        : "打开工具导航（部分引擎待配置）"
-                }
+                className="btn-ghost-glass relative flex h-8 w-8 cursor-pointer items-center justify-center rounded-full sm:h-9 sm:w-9"
+                title={`打开工具导航（${engineStatus.title}）`}
                 aria-label="打开工具导航"
               >
-                <Menu size={16} />
+                <Menu size={15} aria-hidden="true" />
                 <span
                   aria-hidden="true"
-                  className={`absolute right-1.5 bottom-1.5 h-2 w-2 rounded-full ring-2 ring-[var(--bg-canvas-start)] ${
-                    healthStatusKind === "unpaired"
-                      ? "bg-amber-500"
-                      : !health
-                        ? "bg-rose-500"
-                        : allReady
-                          ? "bg-emerald-600 dark:bg-emerald-400"
-                          : "bg-amber-500"
-                  }`}
+                  className="absolute right-1 bottom-1 h-2 w-2 rounded-full ring-2 ring-[var(--bg-canvas-start)]"
+                  style={{
+                    background:
+                      engineStatus.tone === "ok"
+                        ? "var(--status-ok)"
+                        : engineStatus.tone === "warn"
+                          ? "var(--status-warn)"
+                          : "var(--status-err)",
+                  }}
                 />
               </button>
             )}
@@ -802,7 +855,7 @@ export default function App() {
           {/* Desktop left centering balancer: shrinks cleanly to 0 before colliding with center/right */}
           <div
             aria-hidden="true"
-            className="hidden min-w-0 shrink grow-0 lg:block lg:basis-[168px] xl:basis-[218px]"
+            className="hidden min-w-0 shrink grow-0 lg:block lg:basis-[156px] xl:basis-[204px]"
           />
 
           {/* Center Domain Switcher (deselects cleanly when viewing Settings) */}
@@ -816,16 +869,17 @@ export default function App() {
           </div>
 
           {/* Right Utilities: Task History + Spotlight Search (Ctrl+K) + Dark Mode + Settings */}
-          <div className="flex shrink-0 items-center justify-end gap-2">
+          <div className="flex shrink-0 items-center justify-end gap-1.5 sm:gap-2">
             <TaskDrawer />
 
             <button
               type="button"
               onClick={() => setSpotlightOpen(true)}
-              className="btn-ghost-glass inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-2.5 text-[12px] sm:px-3.5"
+              className="btn-ghost-glass inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center gap-2 whitespace-nowrap rounded-full text-[12px] sm:h-9 sm:w-auto sm:px-3.5"
               title="全局工具搜索 (Ctrl + K)"
+              aria-label="全局工具搜索"
             >
-              <Search size={14} className="shrink-0" />
+              <Search size={14} aria-hidden="true" className="shrink-0" />
               <span
                 className="hidden whitespace-nowrap sm:inline"
                 style={{ color: "var(--ink-secondary)" }}
@@ -833,7 +887,7 @@ export default function App() {
                 搜索
               </span>
               <kbd
-                className="hidden whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium xl:inline-block"
+                className="hidden whitespace-nowrap rounded px-1.5 py-0.5 text-[11px] font-medium xl:inline-block"
                 style={{
                   background: "var(--glass-well)",
                   color: "var(--ink-muted)",
@@ -846,17 +900,17 @@ export default function App() {
             <button
               type="button"
               onClick={toggleDarkMode}
-              className="btn-ghost-glass flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full"
+              className="btn-ghost-glass flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full sm:h-9 sm:w-9"
               title={darkMode ? "切换为浅色模式" : "切换为深色模式"}
               aria-label={darkMode ? "切换为浅色模式" : "切换为深色模式"}
             >
-              {darkMode ? <Sun size={15} /> : <Moon size={15} />}
+              {darkMode ? <Sun size={15} aria-hidden="true" /> : <Moon size={15} aria-hidden="true" />}
             </button>
 
             <button
               type="button"
               onClick={() => setActiveZone("settings")}
-              className="btn-ghost-glass flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full"
+              className="btn-ghost-glass flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full sm:h-9 sm:w-9"
               style={{
                 background:
                   activeZone === "settings" ? "var(--glass-elevated)" : undefined,
@@ -864,39 +918,91 @@ export default function App() {
                   activeZone === "settings" ? "var(--hairline-strong)" : undefined,
               }}
               title={activeZone === "settings" ? "返回工作区 (Esc)" : "偏好与引擎设置"}
+              aria-label={activeZone === "settings" ? "返回工作区" : "偏好与引擎设置"}
             >
-              <SlidersHorizontal size={15} />
+              <SlidersHorizontal size={15} aria-hidden="true" />
             </button>
           </div>
         </header>
 
         {/* Centered Balanced Stage Column (max-w-[920px] for optimal ultrawide proportions) */}
-        <div className="mx-auto flex w-full max-w-[920px] flex-1 flex-col px-4 pt-2 pb-24 sm:px-8 lg:px-10">
+        <div className="mx-auto flex w-full max-w-[920px] flex-1 flex-col px-4 pt-5 pb-24 sm:px-8 lg:px-10">
+          {/* Quiet actionable notice when local engine is unpaired or offline (outside Settings) */}
+          {activeZone !== "settings" &&
+            (healthStatusKind === "unpaired" || healthStatusKind === "offline") && (
+              <div
+                role="status"
+                className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-[14px] px-3.5 py-2.5 text-[12px]"
+                style={{
+                  background:
+                    healthStatusKind === "unpaired"
+                      ? "var(--status-warn-soft)"
+                      : "var(--status-err-soft)",
+                  border:
+                    healthStatusKind === "unpaired"
+                      ? "1px solid var(--zone-accent-border)"
+                      : "1px solid var(--status-err-border)",
+                  color: "var(--ink-primary)",
+                }}
+              >
+                <div className="flex min-w-0 items-center gap-2">
+                  <AlertCircle
+                    size={15}
+                    aria-hidden="true"
+                    className="shrink-0"
+                    style={{
+                      color:
+                        healthStatusKind === "unpaired"
+                          ? "var(--status-warn)"
+                          : "var(--status-err)",
+                    }}
+                  />
+                  <span className="truncate font-medium">{engineStatus.title}：</span>
+                  <span className="truncate" style={{ color: "var(--ink-secondary)" }}>
+                    {engineStatus.detail}
+                  </span>
+                </div>
+                <div className="flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void refreshHealth()}
+                    disabled={healthLoading}
+                    className="btn-ghost-glass cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-medium"
+                  >
+                    重试连接
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveZone("settings")}
+                    className="cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-semibold underline-offset-2 hover:underline"
+                    style={{ color: "var(--zone-accent)" }}
+                  >
+                    {engineStatus.actionHint}
+                  </button>
+                </div>
+              </div>
+            )}
+
           <div
             key={`hdr-${activeZone}`}
             className="animate-float-in mb-4 flex flex-wrap items-start justify-between gap-3"
           >
             <div>
-              <div className="mb-1 inline-flex items-center gap-2">
+              <div className="flex items-center gap-2.5">
                 <span
-                  className="h-[6px] w-[6px] rounded-full"
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full"
                   style={{ background: "var(--zone-accent)" }}
                 />
-                <span
-                  className="tabular-nums text-[10.5px] font-semibold tracking-[0.14em] uppercase"
-                  style={{ color: "var(--zone-accent)" }}
+                <h1
+                  className="text-balance text-[22px] font-semibold tracking-[-0.03em] sm:text-[26px]"
+                  style={{ color: "var(--ink-primary)" }}
                 >
-                  {currentMeta.eyebrow}
-                </span>
+                  {currentMeta.title}
+                </h1>
               </div>
-              <h1
-                className="text-[22px] font-semibold tracking-[-0.03em] sm:text-[26px]"
-                style={{ color: "var(--ink-primary)" }}
-              >
-                {currentMeta.title}
-              </h1>
               <p
-                className="mt-1 text-[13px] sm:text-[13.5px]"
+                className="mt-1.5 text-[13px] sm:text-[13.5px]"
                 style={{ color: "var(--ink-secondary)" }}
               >
                 {currentMeta.subtitle}
@@ -910,10 +1016,10 @@ export default function App() {
                 className="btn-ghost-glass mt-1 inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12.5px] font-medium"
                 title="返回上一个工作区 (Esc)"
               >
-                <ArrowLeft size={14} />
+                <ArrowLeft size={14} aria-hidden="true" />
                 <span>返回工作区</span>
                 <kbd
-                  className="ml-0.5 hidden rounded px-1.5 py-0.5 text-[10px] font-medium sm:inline-block"
+                  className="ml-0.5 hidden rounded px-1.5 py-0.5 text-[11px] font-medium sm:inline-block"
                   style={{
                     background: "var(--glass-well)",
                     color: "var(--ink-muted)",
@@ -925,18 +1031,39 @@ export default function App() {
             )}
           </div>
 
-          {/* Compact inline sub-tool strip on <lg screens when left sidebar is collapsed */}
+          {/* Visually distinct hairline underline sub-zone bar on <lg screens (avoids 3 stacked pill bars) */}
           {activeZone !== "settings" && domainZones.length > 1 && (
-            <div className="mb-4 flex min-w-0 items-center lg:hidden">
-              <SegmentedControl
-                options={domainZones.map((z) => ({
-                  id: z.id,
-                  label: z.label,
-                }))}
-                value={activeZone}
-                onChange={(nextZone) => setActiveZone(nextZone)}
-              />
-            </div>
+            <nav
+              aria-label="专区子工具切换"
+              className="no-scrollbar mb-4 flex min-w-0 items-center gap-1 overflow-x-auto pb-1 lg:hidden"
+              style={{ borderBottom: "1px solid var(--hairline)" }}
+            >
+              {domainZones.map((z) => {
+                const active = z.id === activeZone;
+                return (
+                  <button
+                    key={z.id}
+                    type="button"
+                    aria-current={active ? "page" : undefined}
+                    onClick={() => setActiveZone(z.id)}
+                    className="relative shrink-0 cursor-pointer px-2.5 py-1.5 text-[12.5px] whitespace-nowrap transition-colors"
+                    style={{
+                      color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
+                      fontWeight: active ? 600 : 500,
+                    }}
+                  >
+                    {z.label}
+                    {active && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-2 bottom-0 left-2 h-[2px] rounded-full"
+                        style={{ background: "var(--zone-accent)" }}
+                      />
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
           )}
 
           <div key={activeZone} className="animate-stage-morph min-w-0 flex-1">

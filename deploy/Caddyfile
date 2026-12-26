@@ -1,0 +1,48 @@
+# OmniToolbox Web + API Reverse Proxy (Caddy 2)
+# - Set SITE_ADDRESS=tools.yourdomain.com in .env for automatic Let's Encrypt HTTPS.
+# - Set SITE_ADDRESS=:80 for IP-only HTTP testing or when sitting behind an existing host Nginx/1Panel.
+{$SITE_ADDRESS::80} {
+	encode zstd gzip
+
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "SAMEORIGIN"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# Allow large file uploads (keep >= OMNI_MAX_BATCH_MB + 32 MB overhead)
+	request_body {
+		max_size 256MB
+	}
+
+	# Backend API + real-time SSE task progress streams (flush_interval -1 disables buffering)
+	handle /api/* {
+		reverse_proxy engine:18765 {
+			flush_interval -1
+			transport http {
+				dial_timeout 10s
+				read_timeout 600s
+				write_timeout 600s
+			}
+		}
+	}
+
+	handle /healthz {
+		reverse_proxy engine:18765
+	}
+
+	# Built static SPA assets
+	handle {
+		root * /srv
+
+		@assets path /assets/*
+		header @assets Cache-Control "public, max-age=31536000, immutable"
+
+		@html path / /index.html
+		header @html Cache-Control "no-cache"
+
+		try_files {path} /index.html
+		file_server
+	}
+}

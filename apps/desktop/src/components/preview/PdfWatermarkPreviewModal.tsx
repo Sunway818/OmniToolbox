@@ -20,6 +20,7 @@ import {
 } from "../../api/client";
 import { ColorSwatchPicker } from "../ui/ColorSwatchPicker";
 import { MacSelect } from "../ui/MacSelect";
+import { useDialogFocusTrap } from "../../utils/modalA11y";
 
 export interface PdfWatermarkParams {
   mode: "text" | "image";
@@ -68,6 +69,14 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
   const dialogRef = useRef<HTMLDivElement>(null);
   const previewUrlRef = useRef<string | null>(null);
 
+  const safeFileIdx = files.length > 0 ? Math.min(fileIdx, files.length - 1) : 0;
+  const activeFile = files[safeFileIdx] ?? null;
+  const isEncrypted = Boolean(
+    activeFile?.meta?.encrypted || activeFile?.meta?.needs_password,
+  );
+
+  useDialogFocusTrap(open && Boolean(activeFile), dialogRef);
+
   useEffect(() => {
     if (!open) return;
     setParams(initialParams);
@@ -76,7 +85,6 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
     setZoom(100);
     setImgFit(true);
     setError(null);
-    requestAnimationFrame(() => dialogRef.current?.focus());
   }, [open, initialParams]);
 
   useEffect(() => {
@@ -96,12 +104,6 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
-
-  const safeFileIdx = files.length > 0 ? Math.min(fileIdx, files.length - 1) : 0;
-  const activeFile = files[safeFileIdx] ?? null;
-  const isEncrypted = Boolean(
-    activeFile?.meta?.encrypted || activeFile?.meta?.needs_password,
-  );
 
   // Resolve page count for active PDF
   useEffect(() => {
@@ -186,7 +188,7 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[106] flex items-center justify-center p-2.5 sm:p-5"
+      className="mac-backdrop fixed inset-0 z-[106] flex items-center justify-center overscroll-contain p-2.5 sm:p-5"
       style={{
         background: "rgba(24, 20, 16, 0.44)",
         backdropFilter: "blur(12px)",
@@ -210,17 +212,18 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wider"
               style={{
                 background: "var(--zone-accent-soft)",
                 color: "var(--zone-accent)",
               }}
             >
-              <Eye size={12} />
+              <Eye size={12} aria-hidden="true" />
               水印实时样张
             </span>
             {files.length > 1 ? (
               <MacSelect
+                ariaLabel="选择预览 PDF 文件"
                 value={safeFileIdx}
                 onChange={(v) => {
                   setFileIdx(Number(v));
@@ -254,10 +257,12 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                   type="button"
                   disabled={page <= 1}
                   onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:opacity-35 dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-primary)" }}
+                  title="上一页"
+                  aria-label="上一页"
                 >
-                  <ChevronLeft size={14} />
+                  <ChevronLeft size={14} aria-hidden="true" />
                 </button>
                 <span
                   className="tabular-nums min-w-[60px] text-center text-[11.5px] font-medium"
@@ -269,10 +274,12 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                   type="button"
                   disabled={page >= totalPages}
                   onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:opacity-35 dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-primary)" }}
+                  title="下一页"
+                  aria-label="下一页"
                 >
-                  <ChevronRight size={14} />
+                  <ChevronRight size={14} aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -287,15 +294,19 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
               >
                 <button
                   type="button"
+                  aria-pressed={imgFit}
                   onClick={() => {
                     setImgFit(true);
                     setZoom(100);
                   }}
-                  className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium"
+                  className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    imgFit ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  }`}
                   style={{
                     background: imgFit ? "var(--glass-elevated)" : "transparent",
                     color: "var(--ink-primary)",
                   }}
+                  title="整页适配"
                 >
                   适配
                 </button>
@@ -305,10 +316,12 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                     setImgFit(false);
                     setZoom((z) => Math.max(40, (imgFit ? 100 : z) - 20));
                   }}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
+                  title="缩小"
+                  aria-label="缩小"
                 >
-                  <ZoomOut size={13} />
+                  <ZoomOut size={13} aria-hidden="true" />
                 </button>
                 <span
                   className="tabular-nums w-10 text-center text-[11px] font-medium"
@@ -322,10 +335,12 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                     setImgFit(false);
                     setZoom((z) => Math.min(240, (imgFit ? 100 : z) + 20));
                   }}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
+                  title="放大"
+                  aria-label="放大"
                 >
-                  <ZoomIn size={13} />
+                  <ZoomIn size={13} aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -337,7 +352,7 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
               title="关闭预览 (Esc)"
               aria-label="关闭预览"
             >
-              <X size={15} />
+              <X size={15} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -354,7 +369,7 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
             className="hidden items-center gap-1.5 text-[11.5px] font-medium xl:inline-flex"
             style={{ color: "var(--ink-muted)" }}
           >
-            <SlidersHorizontal size={12.5} />
+            <SlidersHorizontal size={12.5} aria-hidden="true" />
             实时调参
           </span>
 
@@ -362,15 +377,22 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
             <>
               <input
                 type="text"
+                name="pdf-watermark-text"
+                aria-label="水印文字"
+                autoComplete="off"
                 value={params.text}
                 onChange={(e) => setParams((p) => ({ ...p, text: e.target.value }))}
-                placeholder="输入水印文字"
+                placeholder="输入水印文字，如：内部资料…"
                 className="mac-input w-44 rounded-full px-3 py-1 text-[12px]"
               />
               <label className="inline-flex items-center gap-1.5 text-[12px]">
                 <span style={{ color: "var(--ink-secondary)" }}>字号</span>
                 <input
                   type="number"
+                  name="pdf-watermark-font-size"
+                  aria-label="水印字号"
+                  inputMode="numeric"
+                  autoComplete="off"
                   min={10}
                   max={120}
                   value={params.fontSize}
@@ -416,6 +438,7 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
             </span>
             <input
               type="range"
+              name="pdf-watermark-opacity"
               min={5}
               max={100}
               value={Math.round(params.opacity * 100)}
@@ -432,6 +455,7 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
             </span>
             <input
               type="range"
+              name="pdf-watermark-angle"
               min={-90}
               max={90}
               value={params.angle}
@@ -455,6 +479,8 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
         >
           {rendering && !isEncrypted && !error && (
             <div
+              role="status"
+              aria-live="polite"
               className="pointer-events-none absolute top-4 right-5 z-20 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium shadow-sm"
               style={{
                 background: "var(--glass-elevated)",
@@ -462,22 +488,26 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                 border: "1px solid var(--hairline)",
               }}
             >
-              <Loader2 size={12} className="animate-spin" />
+              <Loader2 size={12} aria-hidden="true" className="animate-spin" />
               实时渲染中…
             </div>
           )}
 
-          <div className="h-full w-full overflow-auto">
+          <div className="h-full w-full overflow-auto overscroll-contain">
             {isEncrypted ? (
               <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-5 text-center">
-                <Lock size={24} style={{ color: "var(--ink-secondary)" }} />
+                <Lock size={24} aria-hidden="true" style={{ color: "var(--ink-secondary)" }} />
                 <div className="text-[14px] font-medium" style={{ color: "var(--ink-primary)" }}>
                   该 PDF 受密码保护，无法直接预览水印样张
                 </div>
               </div>
             ) : error ? (
               <div className="flex h-full w-full items-center justify-center p-5">
-                <div className="rounded-2xl border border-rose-500/20 bg-rose-500/8 px-5 py-3.5 text-[13px] text-rose-700 dark:text-rose-300">
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className="rounded-2xl border border-rose-500/20 bg-rose-500/8 px-5 py-3.5 text-[13px] text-rose-700 dark:text-rose-300"
+                >
                   {error}
                 </div>
               </div>
@@ -492,6 +522,8 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                 <img
                   src={previewUrl}
                   alt="PDF 水印实时样张"
+                  width={800}
+                  height={1131}
                   className={`block shrink-0 rounded-[12px] bg-white object-contain transition-opacity duration-150 ${
                     imgFit ? "max-h-full max-w-full h-auto w-auto" : "max-w-none h-auto"
                   }`}
@@ -504,8 +536,12 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
                 />
               </div>
             ) : (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-2.5 p-5">
-                <Loader2 size={22} className="animate-spin" style={{ color: "var(--ink-secondary)" }} />
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex h-full w-full flex-col items-center justify-center gap-2.5 p-5"
+              >
+                <Loader2 size={22} aria-hidden="true" className="animate-spin" style={{ color: "var(--ink-secondary)" }} />
                 <span className="text-[13px]" style={{ color: "var(--ink-muted)" }}>
                   正在渲染水印样张…
                 </span>
@@ -534,7 +570,7 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
               }}
               className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium"
             >
-              <Check size={13.5} />
+              <Check size={13.5} aria-hidden="true" />
               仅应用参数
             </button>
             <button
@@ -545,8 +581,8 @@ export const PdfWatermarkPreviewModal: React.FC<PdfWatermarkPreviewModalProps> =
               }}
               className="btn-espresso inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-4.5 text-[12.5px] font-medium"
             >
-              <span>应用并立即添加 ({files.length})</span>
-              <ArrowRight size={13.5} />
+              <span className="tabular-nums">应用并立即添加 ({files.length})</span>
+              <ArrowRight size={13.5} aria-hidden="true" />
             </button>
           </div>
         </div>

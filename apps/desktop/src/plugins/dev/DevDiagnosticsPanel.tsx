@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { Bug, FolderCode, RefreshCw, ShieldCheck } from "lucide-react";
+import { Bug, FolderCode, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import {
   fetchPluginDiagnostics,
   PluginDiagnosticsSnapshot,
@@ -47,11 +47,11 @@ export const DevDiagnosticsPanel: React.FC = () => {
                 color: "var(--zone-accent)",
               }}
             >
-              <Bug size={16} />
+              <Bug size={16} aria-hidden="true" />
             </span>
             <div>
               <h2
-                className="text-[15px] font-semibold"
+                className="text-balance text-[15px] font-semibold"
                 style={{ color: "var(--ink-primary)" }}
               >
                 私人开发版 · 运行时诊断工具
@@ -67,25 +67,37 @@ export const DevDiagnosticsPanel: React.FC = () => {
               type="button"
               disabled={reloadingLocal}
               onClick={() => void reloadLocal().then(() => loadDiag())}
-              className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
+              className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <RefreshCw size={12.5} className={reloadingLocal ? "animate-spin" : ""} />
-              重载本地插件
+              <RefreshCw
+                size={12.5}
+                className={reloadingLocal ? "animate-spin" : ""}
+                aria-hidden="true"
+              />
+              {reloadingLocal ? "重载中…" : "重载本地插件"}
             </button>
             <button
               type="button"
               disabled={loading}
               onClick={() => void loadDiag()}
-              className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
+              className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <ShieldCheck size={12.5} />
-              刷新诊断
+              {loading ? (
+                <Loader2 size={12.5} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <ShieldCheck size={12.5} aria-hidden="true" />
+              )}
+              {loading ? "诊断中…" : "刷新诊断"}
             </button>
           </div>
         </div>
 
         {diagErr && (
-          <div className="mb-4 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-2.5 text-[12.5px] text-amber-900 dark:text-amber-200">
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mb-4 break-words rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-2.5 text-[12.5px] text-amber-900 dark:text-amber-200"
+          >
             {diagErr}
           </div>
         )}
@@ -105,7 +117,8 @@ export const DevDiagnosticsPanel: React.FC = () => {
               className="tabular-nums mt-1 text-[14px] font-semibold"
               style={{ color: "var(--ink-primary)" }}
             >
-              {BUILD_EDITION.toUpperCase()} / {(diag?.edition.edition || "pending").toUpperCase()}
+              {BUILD_EDITION.toUpperCase()} /{" "}
+              {diag?.edition.edition ? diag.edition.edition.toUpperCase() : "检测中…"}
             </div>
           </div>
 
@@ -150,8 +163,8 @@ export const DevDiagnosticsPanel: React.FC = () => {
 
       <GlassStage className="p-5 sm:p-6">
         <div className="mb-3 flex items-center gap-2">
-          <FolderCode size={15} style={{ color: "var(--zone-accent)" }} />
-          <h3 className="text-[14px] font-semibold" style={{ color: "var(--ink-primary)" }}>
+          <FolderCode size={15} style={{ color: "var(--zone-accent)" }} aria-hidden="true" />
+          <h3 className="text-balance text-[14px] font-semibold" style={{ color: "var(--ink-primary)" }}>
             本地自定义插件目录 (仅 Dev 版生效)
           </h3>
         </div>

@@ -25,6 +25,7 @@ import {
 } from "./preview/InlineAudioPlayer";
 import { QuickLookModal } from "./preview/QuickLookModal";
 import { EmblemKind, ZoneEmblem } from "./ui/ZoneEmblem";
+import { useAppStore } from "../stores/useAppStore";
 import {
   extractFilesFromDataTransfer,
   getCanonicalFileExtension,
@@ -100,7 +101,7 @@ const FileCoverThumb: React.FC<FileCoverThumbProps> = ({
   if (status === "error") {
     return (
       <span
-        className="tabular-nums flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-[10.5px] font-semibold tracking-wider"
+        className="tabular-nums flex h-11 w-11 shrink-0 items-center justify-center rounded-[10px] text-[11px] font-semibold tracking-wider"
         style={{
           background: "var(--glass-well)",
           color: "var(--ink-primary)",
@@ -117,10 +118,12 @@ const FileCoverThumb: React.FC<FileCoverThumbProps> = ({
     : isImage
       ? "h-[48px] w-[48px]"
       : "h-[54px] w-[42px]";
+  const thumbWidth = isSlide ? 66 : isImage ? 48 : 42;
+  const thumbHeight = isSlide ? 44 : isImage ? 48 : 54;
 
   return (
-    <div
-      className={`relative shrink-0 overflow-hidden rounded-[8px] transition-transform duration-200 group-hover:scale-[1.04] ${sizeClass}`}
+    <span
+      className={`relative block shrink-0 overflow-hidden rounded-[8px] transition-transform duration-200 group-hover:scale-[1.04] ${sizeClass}`}
       style={{
         background: isImage ? "var(--glass-well)" : "#ffffff",
         border: "1px solid var(--hairline-strong)",
@@ -128,22 +131,24 @@ const FileCoverThumb: React.FC<FileCoverThumbProps> = ({
       }}
     >
       {status === "loading" && (
-        <div
+        <span
           className="absolute inset-0 flex animate-pulse items-center justify-center"
           style={{ background: "var(--emblem-paper-back)" }}
         >
           <span
-            className="tabular-nums text-[9px] font-semibold tracking-wider"
+            className="tabular-nums text-[11px] font-semibold tracking-wider"
             style={{ color: "var(--ink-muted)" }}
           >
             {extLabel}
           </span>
-        </div>
+        </span>
       )}
 
       <img
         src={getThumbnailUrl(fileId, isSlide ? 260 : 220)}
         alt={isImage ? `${name} 预览缩略图` : `${name} 首页封面`}
+        width={thumbWidth}
+        height={thumbHeight}
         loading="lazy"
         onLoad={() => setStatus("loaded")}
         onError={() => setStatus("error")}
@@ -154,9 +159,9 @@ const FileCoverThumb: React.FC<FileCoverThumbProps> = ({
 
       {status === "loaded" && (
         <span
-          className="tabular-nums pointer-events-none absolute right-1 bottom-1 rounded-[4px] px-1 py-[1px] text-[8px] leading-none font-semibold tracking-wider uppercase"
+          className="tabular-nums pointer-events-none absolute right-0.5 bottom-0.5 rounded-[4px] px-1 py-[1px] text-[11px] leading-none font-semibold uppercase"
           style={{
-            background: "rgba(32, 26, 20, 0.72)",
+            background: "rgba(32, 26, 20, 0.78)",
             color: "#fbf8f3",
             backdropFilter: "blur(4px)",
           }}
@@ -164,7 +169,7 @@ const FileCoverThumb: React.FC<FileCoverThumbProps> = ({
           {extLabel}
         </span>
       )}
-    </div>
+    </span>
   );
 };
 const QUICKLOOK_EXTS = new Set([
@@ -220,6 +225,13 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   trimControl,
   compact = false,
 }) => {
+  const health = useAppStore((s) => s.health);
+  const isCloudMode = health?.deploy_mode === "cloud";
+  const effectiveMaxFileSizeMB =
+    isCloudMode && health?.cloud_limits?.max_file_mb
+      ? Math.min(maxFileSizeMB, health.cloud_limits.max_file_mb)
+      : maxFileSizeMB;
+
   const inputRef = useRef<HTMLInputElement>(null);
   const replaceInputRef = useRef<HTMLInputElement>(null);
   const replaceTargetIdRef = useRef<string | null>(null);
@@ -239,6 +251,17 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
   const [activeAudioId, setActiveAudioId] = useState<string | null>(null);
   const [audioAutoPlay, setAudioAutoPlay] = useState(true);
   const [previewFile, setPreviewFile] = useState<UploadedFile | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+
+  useEffect(() => {
+    if (!confirmClear) return;
+    if (files.length < 2) {
+      setConfirmClear(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setConfirmClear(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmClear, files.length]);
 
   // Reset lingering drag highlight whenever drag ends anywhere or window loses drag
   useEffect(() => {
@@ -298,7 +321,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     const issues: string[] = [];
     const valid: File[] = [];
 
-    const maxBytes = maxFileSizeMB * 1024 * 1024;
+    const maxBytes = effectiveMaxFileSizeMB * 1024 * 1024;
     const currentCount = filesRef.current.length + inFlightSlotsRef.current;
     const remainingSlots = multiple ? Math.max(0, maxFiles - currentCount) : 1;
 
@@ -314,7 +337,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
         continue;
       }
       if (f.size > maxBytes) {
-        issues.push(`「${f.name}」超过单文件 ${maxFileSizeMB} MB 上限`);
+        issues.push(`「${f.name}」超过单文件 ${effectiveMaxFileSizeMB} MB 上限`);
         continue;
       }
       if (valid.length >= remainingSlots) {
@@ -367,7 +390,13 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
         setNotice(`${names} 受打开密码保护，暂不直接预览，可直接输入密码解密`);
       }
     } catch (err) {
-      setNotice(err instanceof Error ? err.message : "文件上传失败，请检查本地引擎连接");
+      setNotice(
+        err instanceof Error
+          ? err.message
+          : isCloudMode
+            ? "文件上传失败，请稍后重试"
+            : "文件上传失败，请检查本地引擎连接",
+      );
     } finally {
       inFlightSlotsRef.current = Math.max(0, inFlightSlotsRef.current - batch.length);
       uploadingCountRef.current = Math.max(0, uploadingCountRef.current - 1);
@@ -425,7 +454,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     if (!fileList || fileList.length === 0 || !targetId) return;
     const raw = normalizeDroppedFile(fileList[0], 0);
     const ext = getCanonicalFileExtension(raw);
-    const maxBytes = maxFileSizeMB * 1024 * 1024;
+    const maxBytes = effectiveMaxFileSizeMB * 1024 * 1024;
 
     if (!isExtensionAllowed(ext, allowedExtSet)) {
       setNotice(
@@ -440,7 +469,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
       return;
     }
     if (raw.size > maxBytes) {
-      setNotice(`「${raw.name}」超过单文件 ${maxFileSizeMB} MB 上限`);
+      setNotice(`「${raw.name}」超过单文件 ${effectiveMaxFileSizeMB} MB 上限`);
       if (replaceInputRef.current) replaceInputRef.current.value = "";
       return;
     }
@@ -569,9 +598,13 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
     void validateAndUploadFiles(dropped);
   };
 
+  const cloudRetentionNote =
+    isCloudMode && health?.cloud_limits?.retention_minutes
+      ? ` · ${health.cloud_limits.retention_minutes} 分钟后自动清理`
+      : "";
   const limitSummary = multiple
-    ? `最多 ${maxFiles} 个文件 · 单文件上限 ${maxFileSizeMB} MB`
-    : `单文件模式 · 上限 ${maxFileSizeMB} MB`;
+    ? `最多 ${maxFiles} 个文件 · 单文件上限 ${effectiveMaxFileSizeMB} MB${cloudRetentionNote}`
+    : `单文件模式 · 上限 ${effectiveMaxFileSizeMB} MB${cloudRetentionNote}`;
 
   return (
     <div
@@ -598,17 +631,10 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
       />
 
       {files.length === 0 ? (
-        <div
-          role="button"
-          tabIndex={0}
-          onClick={handlePickFiles}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              void handlePickFiles();
-            }
-          }}
-          className={`group relative flex cursor-pointer flex-col items-center justify-center overflow-hidden rounded-[20px] px-6 text-center select-none sm:px-9 ${
+        <button
+          type="button"
+          onClick={() => void handlePickFiles()}
+          className={`focus-ring-outline group relative flex w-full cursor-pointer flex-col items-center justify-center overflow-hidden rounded-[20px] px-6 text-center select-none sm:px-9 ${
             compact
               ? "min-h-[184px] py-5 sm:min-h-[196px] sm:py-6"
               : "min-h-[228px] py-7 sm:min-h-[244px] sm:py-8"
@@ -625,34 +651,34 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
               ? "0 20px 44px -18px var(--zone-accent-soft), inset 0 1px 0 rgba(255,255,255,0.85)"
               : "inset 0 1px 3px rgba(62, 48, 34, 0.03)",
             transition:
-              "transform 260ms var(--spring-snappy), background 180ms ease, border-color 180ms ease, box-shadow 200ms ease",
+              "transform 220ms var(--ease-out), background 180ms ease, border-color 180ms ease, box-shadow 200ms ease",
           }}
         >
           {/* Bespoke Sculptural Tactile Emblem for Each Studio Zone */}
-          <div className={compact ? "mb-2 scale-[0.86]" : "mb-3 scale-[0.94]"}>
+          <span className={`block ${compact ? "mb-2 scale-[0.86]" : "mb-3 scale-[0.94]"}`}>
             <ZoneEmblem kind={emblemKind} dragging={draggingExternal} />
-          </div>
+          </span>
 
-          <div
-            className={`${compact ? "text-[15.5px]" : "text-[16.5px]"} font-semibold tracking-[-0.02em]`}
+          <span
+            className={`block ${compact ? "text-[15.5px]" : "text-[16.5px]"} font-semibold tracking-[-0.02em]`}
             style={{ color: "var(--ink-primary)" }}
           >
-            {uploading ? "正在导入文件..." : draggingExternal ? "松开鼠标即可导入" : label}
-          </div>
+            {uploading ? "正在导入文件…" : draggingExternal ? "松开鼠标即可导入" : label}
+          </span>
 
-          <p
-            className="mt-1.5 max-w-md text-[12.5px] leading-relaxed"
+          <span
+            className="text-balance mt-1.5 block max-w-md text-[12.5px] leading-relaxed"
             style={{ color: "var(--ink-secondary)" }}
           >
             {hint}
-          </p>
+          </span>
 
           {formatTags && formatTags.length > 0 && (
-            <div className={`${compact ? "mt-3" : "mt-4"} flex flex-wrap items-center justify-center gap-1.5`}>
+            <span className={`${compact ? "mt-3" : "mt-4"} flex flex-wrap items-center justify-center gap-1.5`}>
               {formatTags.map((tag) => (
                 <span
                   key={tag}
-                  className="tabular-nums rounded-full px-2.5 py-0.5 text-[10.5px] font-medium tracking-wider uppercase transition-colors duration-180"
+                  className="tabular-nums rounded-full px-2.5 py-0.5 text-[11px] font-medium tracking-wider uppercase transition-colors duration-180"
                   style={{
                     background: "var(--zone-accent-soft)",
                     color: "var(--zone-accent)",
@@ -662,19 +688,19 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                   {tag}
                 </span>
               ))}
-            </div>
+            </span>
           )}
 
-          <div
-            className={`tabular-nums ${compact ? "mt-2.5" : "mt-3"} text-[11px]`}
+          <span
+            className={`tabular-nums block ${compact ? "mt-2.5" : "mt-3"} text-[11px]`}
             style={{ color: "var(--ink-muted)" }}
           >
             {limitSummary}
-          </div>
-        </div>
+          </span>
+        </button>
       ) : (
         <div
-          className="animate-float-in space-y-3 rounded-[20px] transition-all duration-200"
+          className="animate-float-in space-y-3 rounded-[20px] transition-[box-shadow] duration-180"
           style={{
             boxShadow: draggingExternal ? "0 0 0 2px var(--drop-border-active)" : "none",
           }}
@@ -711,23 +737,62 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                       onClick={handlePickFiles}
                       className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium"
                     >
-                      <Plus size={13} />
+                      <Plus size={13} aria-hidden="true" />
                       继续添加
                     </button>
                   )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setActiveAudioId(null);
-                      setPreviewFile(null);
-                      setNotice(null);
-                      onFilesChange([]);
-                    }}
-                    className="cursor-pointer rounded-full px-2.5 py-1.5 text-[12px] transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
-                    style={{ color: "var(--ink-muted)" }}
-                  >
-                    清空
-                  </button>
+                  {confirmClear && files.length >= 2 ? (
+                    <div
+                      role="group"
+                      aria-label="确认清空文件队列"
+                      className="inline-flex items-center gap-1 rounded-full px-1 py-0.5"
+                      style={{
+                        background: "var(--status-err-soft)",
+                        border: "1px solid var(--status-err-border)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClear(false);
+                          setActiveAudioId(null);
+                          setPreviewFile(null);
+                          setNotice(null);
+                          onFilesChange([]);
+                        }}
+                        className="tabular-nums cursor-pointer rounded-full px-2.5 py-1 text-[11.5px] font-semibold transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                        style={{ color: "var(--status-err)" }}
+                      >
+                        确认清空 ({files.length})？
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClear(false)}
+                        className="cursor-pointer rounded-full px-2 py-1 text-[11.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                        style={{ color: "var(--ink-secondary)" }}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (files.length >= 2) {
+                          setConfirmClear(true);
+                          return;
+                        }
+                        setActiveAudioId(null);
+                        setPreviewFile(null);
+                        setNotice(null);
+                        onFilesChange([]);
+                      }}
+                      className="cursor-pointer rounded-full px-2.5 py-1.5 text-[12px] transition-colors hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                      style={{ color: "var(--ink-muted)" }}
+                    >
+                      清空
+                    </button>
+                  )}
                 </div>
               </div>
             );
@@ -735,7 +800,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
 
           {/* File Manifest Container */}
           <div
-            className="max-h-[380px] overflow-y-auto rounded-[18px]"
+            className="max-h-[380px] overscroll-contain overflow-y-auto rounded-[18px]"
             style={{
               background: "var(--glass-subsurface)",
               border: "1px solid var(--hairline)",
@@ -796,25 +861,21 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                     }}
                   >
                     <div
-                      onClick={() => canPreview && handleRowClick(f)}
                       className={`group flex items-center justify-between gap-3 px-4 py-3.5 transition-colors duration-150 sm:px-5 ${
                         canPreview
-                          ? "cursor-pointer hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
+                          ? "hover:bg-black/[0.024] dark:hover:bg-white/[0.032]"
                           : ""
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-3">
+                      <div className="flex min-w-0 flex-1 items-center gap-3">
                         {reorderable && files.length > 1 && (
-                          <div
-                            className="flex shrink-0 items-center gap-1.5"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          <div className="flex shrink-0 items-center gap-1.5">
                             <span
                               className="cursor-grab active:cursor-grabbing"
                               style={{ color: "var(--ink-muted)" }}
                               title="拖拽调整顺序"
                             >
-                              <GripVertical size={15} />
+                              <GripVertical size={15} aria-hidden="true" />
                             </span>
                             <span
                               className="tabular-nums w-5 text-center text-[11px] font-semibold"
@@ -825,193 +886,202 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
                           </div>
                         )}
 
-                        {isEncryptedPdf ? (
-                          <span
-                            className="flex h-[54px] w-[42px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px]"
-                            style={{
-                              background: "var(--zone-accent-soft)",
-                              color: "var(--zone-accent)",
-                              border: "1px solid var(--zone-accent-border)",
-                            }}
-                            title="AES-256 加密 PDF（不请求缩略图）"
-                          >
-                            <Lock size={14} strokeWidth={2} />
-                            <span className="tabular-nums text-[8px] font-semibold tracking-wider">
-                              LOCK
-                            </span>
-                          </span>
-                        ) : THUMB_EXTS.has(ext) ? (
-                          <FileCoverThumb
-                            fileId={f.file_id}
-                            ext={ext}
-                            extLabel={extLabel}
-                            name={f.name}
-                          />
-                        ) : (
-                          <span
-                            className="tabular-nums flex h-9 w-11 shrink-0 items-center justify-center rounded-[10px] text-[10.5px] font-semibold tracking-wider transition-colors"
-                            style={{
-                              background: audioExpanded
-                                ? "var(--ink-primary)"
-                                : "var(--glass-well)",
-                              color: audioExpanded
-                                ? "var(--cta-text)"
-                                : "var(--ink-primary)",
-                              border: "1px solid var(--hairline)",
-                            }}
-                          >
-                            {extLabel}
-                          </span>
-                        )}
+                        {(() => {
+                          const rowContent = (
+                            <>
+                              {isEncryptedPdf ? (
+                                <span
+                                  className="flex h-[54px] w-[42px] shrink-0 flex-col items-center justify-center gap-0.5 rounded-[8px]"
+                                  style={{
+                                    background: "var(--zone-accent-soft)",
+                                    color: "var(--zone-accent)",
+                                    border: "1px solid var(--zone-accent-border)",
+                                  }}
+                                  title="AES-256 加密 PDF（不请求缩略图）"
+                                >
+                                  <Lock size={14} strokeWidth={2} aria-hidden="true" />
+                                  <span className="tabular-nums text-[11px] font-semibold">
+                                    锁
+                                  </span>
+                                </span>
+                              ) : THUMB_EXTS.has(ext) ? (
+                                <FileCoverThumb
+                                  fileId={f.file_id}
+                                  ext={ext}
+                                  extLabel={extLabel}
+                                  name={f.name}
+                                />
+                              ) : (
+                                <span
+                                  className="tabular-nums flex h-9 w-11 shrink-0 items-center justify-center rounded-[10px] text-[11px] font-semibold tracking-wider transition-colors"
+                                  style={{
+                                    background: audioExpanded
+                                      ? "var(--ink-primary)"
+                                      : "var(--glass-well)",
+                                    color: audioExpanded
+                                      ? "var(--cta-text)"
+                                      : "var(--ink-primary)",
+                                    border: "1px solid var(--hairline)",
+                                  }}
+                                >
+                                  {extLabel}
+                                </span>
+                              )}
 
-                        <div className="min-w-0">
-                          <div
-                            className="truncate text-[13.5px] font-medium sm:text-[14px]"
-                            style={{ color: "var(--ink-primary)" }}
-                          >
-                            {f.name}
-                          </div>
-                          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                            <span
-                              className="tabular-nums text-[12px]"
-                              style={{ color: "var(--ink-muted)" }}
-                            >
-                              {formatBytes(f.meta.size_bytes)}
-                              {f.meta.pages ? ` · ${f.meta.pages} 页` : ""}
-                              {f.meta.width && f.meta.height
-                                ? ` · ${f.meta.width} × ${f.meta.height}`
-                                : ""}
-                              {f.meta.media?.duration
-                                ? ` · ${formatDuration(f.meta.media.duration)}`
-                                : ""}
-                              {f.meta.media?.has_video || VIDEO_EXTS.has(ext)
-                                ? `${
-                                    f.meta.media?.width && f.meta.media?.height
-                                      ? ` · ${f.meta.media.width}×${f.meta.media.height}`
-                                      : ""
-                                  }${
-                                    f.meta.media?.fps
-                                      ? ` · ${Math.round(f.meta.media.fps)} fps`
-                                      : ""
-                                  }`
-                                : f.meta.media?.sample_rate
-                                  ? ` · ${(f.meta.media.sample_rate / 1000).toFixed(1)} kHz`
-                                  : ""}
-                            </span>
-                            {isEncryptedPdf && (
-                              <span
-                                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-                                style={{
-                                  background: "var(--zone-accent-soft)",
-                                  color: "var(--zone-accent)",
-                                }}
+                              <span className="block min-w-0 flex-1">
+                                <span
+                                  className="block truncate text-[13.5px] font-medium sm:text-[14px]"
+                                  style={{ color: "var(--ink-primary)" }}
+                                >
+                                  {f.name}
+                                </span>
+                                <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span
+                                    className="tabular-nums text-[12px]"
+                                    style={{ color: "var(--ink-muted)" }}
+                                  >
+                                    {formatBytes(f.meta.size_bytes)}
+                                    {f.meta.pages ? ` · ${f.meta.pages} 页` : ""}
+                                    {f.meta.width && f.meta.height
+                                      ? ` · ${f.meta.width} × ${f.meta.height}`
+                                      : ""}
+                                    {f.meta.media?.duration
+                                      ? ` · ${formatDuration(f.meta.media.duration)}`
+                                      : ""}
+                                    {f.meta.media?.has_video || VIDEO_EXTS.has(ext)
+                                      ? `${
+                                          f.meta.media?.width && f.meta.media?.height
+                                            ? ` · ${f.meta.media.width}×${f.meta.media.height}`
+                                            : ""
+                                        }${
+                                          f.meta.media?.fps
+                                            ? ` · ${Math.round(f.meta.media.fps)} fps`
+                                            : ""
+                                        }`
+                                      : f.meta.media?.sample_rate
+                                        ? ` · ${(f.meta.media.sample_rate / 1000).toFixed(1)} kHz`
+                                        : ""}
+                                  </span>
+                                  {isEncryptedPdf && (
+                                    <span
+                                      className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium"
+                                      style={{
+                                        background: "var(--zone-accent-soft)",
+                                        color: "var(--zone-accent)",
+                                      }}
+                                    >
+                                      <Lock size={10} aria-hidden="true" />
+                                      已加密（需密码解锁后预览）
+                                    </span>
+                                  )}
+                                  {isBrokenPdf && (
+                                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
+                                      <AlertCircle size={11} aria-hidden="true" />
+                                      页数解析异常（文件可能已损坏）
+                                    </span>
+                                  )}
+                                </span>
+                              </span>
+                            </>
+                          );
+
+                          if (canPreview) {
+                            return (
+                              <button
+                                type="button"
+                                onClick={() => handleRowClick(f)}
+                                aria-expanded={isAudio ? audioExpanded : undefined}
+                                aria-label={
+                                  isAudio
+                                    ? audioExpanded
+                                      ? `收起试听 ${f.name}`
+                                      : `播放试听 ${f.name}`
+                                    : `预览 ${f.name}`
+                                }
+                                className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-[10px] text-left"
                               >
-                                <Lock size={10} />
-                                已加密（需密码解锁后预览）
-                              </span>
-                            )}
-                            {isBrokenPdf && (
-                              <span className="inline-flex items-center gap-1 text-[11px] text-amber-700 dark:text-amber-300">
-                                <AlertCircle size={11} />
-                                页数解析异常（文件可能已损坏）
-                              </span>
-                            )}
-                          </div>
-                        </div>
+                                {rowContent}
+                                <span
+                                  aria-hidden="true"
+                                  className={`btn-ghost-glass inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-opacity duration-150 ${
+                                    audioExpanded
+                                      ? "opacity-100"
+                                      : "opacity-85 group-hover:opacity-100 group-focus-within:opacity-100"
+                                  }`}
+                                >
+                                  {isAudio ? (
+                                    <>
+                                      <Play size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                                      {audioExpanded ? "收起" : "播放"}
+                                    </>
+                                  ) : (
+                                    <>
+                                      <Eye size={12} aria-hidden="true" />
+                                      预览
+                                    </>
+                                  )}
+                                </span>
+                              </button>
+                            );
+                          }
+
+                          return (
+                            <div className="flex min-w-0 flex-1 items-center gap-3">
+                              {rowContent}
+                            </div>
+                          );
+                        })()}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-1">
                         {/* Mobile-friendly quick reorder arrows */}
                         {reorderable && files.length > 1 && (
-                          <div
-                            className="flex items-center gap-0.5 sm:opacity-65 sm:transition-opacity sm:group-hover:opacity-100"
-                            onClick={(e) => e.stopPropagation()}
-                          >
+                          <div className="flex items-center gap-0.5 sm:opacity-65 sm:transition-opacity sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
                             <button
                               type="button"
                               disabled={idx === 0}
                               onClick={() => moveFile(idx, idx - 1)}
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:opacity-25 dark:hover:bg-white/[0.08]"
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-25 focus-visible:opacity-100 dark:hover:bg-white/[0.08]"
                               style={{ color: "var(--ink-secondary)" }}
                               title="上移一位"
                               aria-label="上移一位"
                             >
-                              <ArrowUp size={13} />
+                              <ArrowUp size={13} aria-hidden="true" />
                             </button>
                             <button
                               type="button"
                               disabled={idx === files.length - 1}
                               onClick={() => moveFile(idx, idx + 1)}
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:opacity-25 dark:hover:bg-white/[0.08]"
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-25 focus-visible:opacity-100 dark:hover:bg-white/[0.08]"
                               style={{ color: "var(--ink-secondary)" }}
                               title="下移一位"
                               aria-label="下移一位"
                             >
-                              <ArrowDown size={13} />
+                              <ArrowDown size={13} aria-hidden="true" />
                             </button>
                           </div>
                         )}
 
-                        {canPreview && (
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleRowClick(f);
-                            }}
-                            className={`btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] font-medium transition-opacity duration-150 ${
-                              audioExpanded
-                                ? "opacity-100"
-                                : "opacity-80 group-hover:opacity-100"
-                            }`}
-                            aria-label={
-                              isAudio
-                                ? audioExpanded
-                                  ? `收起试听 ${f.name}`
-                                  : `播放试听 ${f.name}`
-                                : `预览 ${f.name}`
-                            }
-                          >
-                            {isAudio ? (
-                              <>
-                                <Play size={11} fill="currentColor" strokeWidth={0} />
-                                {audioExpanded ? "收起" : "播放"}
-                              </>
-                            ) : (
-                              <>
-                                <Eye size={12} />
-                                预览
-                              </>
-                            )}
-                          </button>
-                        )}
-
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            void handleReplaceFile(f.file_id);
-                          }}
-                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-black/[0.06] active:scale-90 sm:opacity-65 sm:group-hover:opacity-100 dark:hover:bg-white/[0.08]"
+                          onClick={() => void handleReplaceFile(f.file_id)}
+                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,opacity,transform] duration-150 hover:bg-black/[0.06] active:scale-[0.94] sm:opacity-65 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100 dark:hover:bg-white/[0.08]"
                           style={{ color: "var(--ink-secondary)" }}
                           title="替换为其他文件"
                           aria-label={`替换 ${f.name}`}
                         >
-                          <RefreshCw size={13} />
+                          <RefreshCw size={13} aria-hidden="true" />
                         </button>
 
                         <button
                           type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            removeFile(f.file_id);
-                          }}
-                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-all duration-150 hover:bg-black/[0.06] active:scale-90 sm:opacity-65 sm:group-hover:opacity-100 dark:hover:bg-white/[0.08]"
+                          onClick={() => removeFile(f.file_id)}
+                          className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full transition-[background-color,opacity,transform] duration-150 hover:bg-black/[0.06] active:scale-[0.94] sm:opacity-65 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 focus-visible:opacity-100 dark:hover:bg-white/[0.08]"
                           style={{ color: "var(--ink-secondary)" }}
                           title="移除此文件"
                           aria-label={`移除 ${f.name}`}
                         >
-                          <X size={14} />
+                          <X size={14} aria-hidden="true" />
                         </button>
                       </div>
                     </div>
@@ -1031,11 +1101,11 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
           </div>
 
           {multiple ? (
-            <div
-              onClick={files.length < maxFiles ? handlePickFiles : undefined}
-              className={`tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-dashed px-3.5 py-2.5 text-[11.5px] transition-colors ${
-                files.length < maxFiles ? "cursor-pointer hover:bg-black/[0.02] dark:hover:bg-white/[0.03]" : ""
-              }`}
+            <button
+              type="button"
+              disabled={files.length >= maxFiles}
+              onClick={() => void handlePickFiles()}
+              className="tabular-nums flex w-full flex-wrap items-center justify-between gap-2 rounded-[14px] border border-dashed px-3.5 py-2.5 text-left text-[11.5px] transition-colors enabled:cursor-pointer enabled:hover:bg-black/[0.02] dark:enabled:hover:bg-white/[0.03] disabled:cursor-not-allowed disabled:opacity-65"
               style={{
                 borderColor: draggingExternal
                   ? "var(--zone-accent)"
@@ -1050,7 +1120,7 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
             >
               <span>
                 {uploading
-                  ? "正在连续导入文件..."
+                  ? "正在连续导入文件…"
                   : draggingExternal
                     ? "松开即可继续追加文件"
                     : "继续拖入文件到此处或按 Ctrl+V 粘贴（支持连续拖拽导入）"}
@@ -1058,11 +1128,12 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
               <span>
                 {files.length} / {maxFiles} · 单文件上限 {maxFileSizeMB} MB
               </span>
-            </div>
+            </button>
           ) : (
-            <div
-              onClick={handlePickFiles}
-              className="tabular-nums flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-dashed px-3.5 py-2 text-[11.5px] cursor-pointer transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
+            <button
+              type="button"
+              onClick={() => void handlePickFiles()}
+              className="tabular-nums flex w-full cursor-pointer flex-wrap items-center justify-between gap-2 rounded-[14px] border border-dashed px-3.5 py-2 text-left text-[11.5px] transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.03]"
               style={{
                 borderColor: draggingExternal
                   ? "var(--zone-accent)"
@@ -1077,28 +1148,33 @@ export const FileDropzone: React.FC<FileDropzoneProps> = ({
             >
               <span>
                 {uploading
-                  ? "正在替换文件..."
+                  ? "正在替换文件…"
                   : draggingExternal
                     ? "松开即可直接替换为新文件"
                     : "拖入新文件到此处或按 Ctrl+V 粘贴可直接替换"}
               </span>
               <span>单文件模式 · 上限 {maxFileSizeMB} MB</span>
-            </div>
+            </button>
           )}
         </div>
       )}
 
       {notice && (
-        <div className="animate-float-in mt-3.5 flex items-start gap-2.5 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:border-amber-400/20 dark:text-amber-200">
-          <AlertCircle size={15} className="mt-0.5 shrink-0" />
-          <span className="flex-1 leading-relaxed">{notice}</span>
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-float-in mt-3.5 flex items-start gap-2.5 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:border-amber-400/20 dark:text-amber-200"
+        >
+          <AlertCircle size={15} className="mt-0.5 shrink-0" aria-hidden="true" />
+          <span className="min-w-0 flex-1 break-words leading-relaxed">{notice}</span>
           <button
             type="button"
             onClick={() => setNotice(null)}
-            className="shrink-0 cursor-pointer opacity-60 hover:opacity-100"
+            className="shrink-0 cursor-pointer rounded-full opacity-60 hover:opacity-100"
             title="关闭提示"
+            aria-label="关闭提示"
           >
-            <X size={14} />
+            <X size={14} aria-hidden="true" />
           </button>
         </div>
       )}

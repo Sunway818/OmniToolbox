@@ -56,13 +56,30 @@ export interface StorageCleanupResult extends StorageGcRecord {
   summary: StorageSummary;
 }
 
+export interface CloudLimits {
+  max_file_mb: number;
+  max_batch_mb: number;
+  retention_minutes: number;
+  max_active_tasks_per_owner: number;
+}
+
+export interface ClearMineResult {
+  ok: boolean;
+  removed_tasks: number;
+  removed_files: number;
+  freed_bytes: number;
+  skipped_files: number;
+}
+
 export interface HealthStatus {
   status: string;
   version: string;
+  deploy_mode?: "desktop" | "cloud";
   platform: string;
   python_version: string;
   output_dir: string;
   settings?: EngineSettings;
+  cloud_limits?: CloudLimits;
   dependencies: {
     ffmpeg: DependencyStatus;
     ffprobe: DependencyStatus;
@@ -153,7 +170,18 @@ function isLocalViteOrigin(): boolean {
   return protocol === "http:" && (hostname === "localhost" || hostname === "127.0.0.1");
 }
 
+function isWebHttpOrigin(): boolean {
+  if (typeof window === "undefined" || isTauriRuntime()) return false;
+  const { protocol } = window.location;
+  return protocol === "http:" || protocol === "https:";
+}
+
 export function getApiBase(): string {
+  // On any deployed public/LAN web origin (non-Tauri, non-localhost), always use same-origin /api/v1
+  // so visitors open and use immediately via signed HttpOnly guest cookie without any config.
+  if (isWebHttpOrigin() && !isLocalViteOrigin()) {
+    return "";
+  }
   const saved =
     typeof localStorage !== "undefined" ? localStorage.getItem("omni_api_base") : null;
   if (saved && saved.trim()) {
@@ -410,6 +438,12 @@ export async function cleanupStorage(payload: {
   return requestJson<StorageCleanupResult>("/api/v1/storage/cleanup", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+
+export async function clearMyCloudSessionData(): Promise<ClearMineResult> {
+  return requestJson<ClearMineResult>("/api/v1/storage/clear-mine", {
+    method: "POST",
   });
 }
 

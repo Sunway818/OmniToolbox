@@ -19,6 +19,7 @@ from PIL import Image, ImageOps
 from pydantic import BaseModel
 
 from app.core.config import config, validate_filename
+from app.core.context import DEFAULT_DESKTOP_OWNER, get_current_owner_id
 from app.core.env_check import find_ffmpeg
 from app.core.pdf_input import (
     DocumentInputError,
@@ -35,6 +36,7 @@ router = APIRouter(prefix="/api/v1/files", tags=["files"])
 
 _FILE_REGISTRY: Dict[str, Path] = {}
 _FILE_DISPLAY_NAMES: Dict[str, str] = {}
+_FILE_OWNERS: Dict[str, str] = {}
 _PREVIEW_LOCKS: Dict[str, threading.Lock] = {}
 _LOCK_GUARD = threading.Lock()
 _OFFICE_PREVIEW_SEM = threading.Semaphore(2)
@@ -45,9 +47,29 @@ MAX_UPLOAD_BYTES = 2 * _MAX_FILE_BYTES
 MAX_MULTIPART_OVERHEAD_BYTES = 16 * 1024**2
 
 
+def _effective_max_file_bytes() -> int:
+    return config.max_file_bytes if config.is_cloud_mode else _MAX_FILE_BYTES
+
+
+def _effective_max_batch_bytes() -> int:
+    return config.max_batch_bytes if config.is_cloud_mode else MAX_UPLOAD_BYTES
+
+
+def _upload_limit_error_text() -> str:
+    if config.is_cloud_mode:
+        limits = config.cloud_limits_snapshot()
+        return f"单文件不得超过 {limits['max_file_mb']} MB，一批上传不得超过 {limits['max_batch_mb']} MB"
+    return "单文件不得超过 1 GB，一批上传不得超过 2 GB"
+
+
 def max_upload_request_bytes() -> int:
     """Upper bound for the raw HTTP multipart body (payload quota + bounded protocol overhead)."""
-    return MAX_UPLOAD_BYTES + MAX_MULTIPART_OVERHEAD_BYTES
+    return _effective_max_batch_bytes() + MAX_MULTIPART_OVERHEAD_BYTES
+
+
+def _cache_control(max_age: int) -> str:
+    scope = "private" if config.is_cloud_mode else "public"
+    return f"{scope}, max-age={max_age}"
 
 AUDIO_EXTS = {".mp3", ".wav", ".flac", ".aac", ".m4a", ".ogg"}
 VIDEO_EXTS = {".mp4", ".mkv", ".mov", ".avi", ".webm", ".flv"}
@@ -57,7 +79,11 @@ MEDIA_EXTS = AUDIO_EXTS | VIDEO_EXTS
 
 
 def active_registered_paths() -> list[Path]:
-    """Return paths currently referenced in the live file registry (protected from auto-GC)."""
+    """Return paths currently referenced in the live file registry (protected from auto-GC in desktop mode)."""
+    if config.is_cloud_mode:
+        # In cloud mode, idle uploaded files must expire via cloud_retention_minutes TTL;
+        # only files referenced by actively running/queued tasks remain protected.
+        return []
     with _LOCK_GUARD:
         return [p for p in _FILE_REGISTRY.values() if isinstance(p, Path)]
 
@@ -70,29 +96,61 @@ def prune_missing_registry_entries() -> int:
         for fid in dead_ids:
             _FILE_REGISTRY.pop(fid, None)
             _FILE_DISPLAY_NAMES.pop(fid, None)
+            _FILE_OWNERS.pop(fid, None)
             removed += 1
     return removed
 
 
-def register_managed_file(path: Path, display_name: str | None = None) -> dict:
+def drop_owner_registry_entries(owner_id: str) -> int:
+    """Remove in-memory registry entries belonging to a specific owner whose backing files are gone."""
+    removed = 0
+    with _LOCK_GUARD:
+        target_ids = [
+            fid
+            for fid, owner in list(_FILE_OWNERS.items())
+            if owner == owner_id and (fid not in _FILE_REGISTRY or not _FILE_REGISTRY[fid].is_file())
+        ]
+        for fid in target_ids:
+            _FILE_REGISTRY.pop(fid, None)
+            _FILE_DISPLAY_NAMES.pop(fid, None)
+            _FILE_OWNERS.pop(fid, None)
+            removed += 1
+    return removed
+
+
+def register_managed_file(path: Path, display_name: str | None = None, owner_id: str | None = None) -> dict:
     """Register an existing engine-managed file (e.g. a completed task output) as an input file."""
     resolved = path.resolve(strict=True)
     if not resolved.is_file():
         raise HTTPException(status_code=404, detail="输出文件不存在")
     file_id = uuid.uuid4().hex[:10]
-    _FILE_REGISTRY[file_id] = resolved
+    effective_owner = owner_id or get_current_owner_id()
     meta = _inspect_file(resolved)
     raw_name = validate_filename(display_name) if display_name else resolved.name
     cleaned_name = _OUTPUT_HEX_PREFIX.sub("", raw_name) or raw_name
-    _FILE_DISPLAY_NAMES[file_id] = cleaned_name
+    with _LOCK_GUARD:
+        _FILE_REGISTRY[file_id] = resolved
+        _FILE_DISPLAY_NAMES[file_id] = cleaned_name
+        _FILE_OWNERS[file_id] = effective_owner
     return {"file_id": file_id, "name": cleaned_name, "meta": meta}
 
 
-def resolve_file(file_id: str) -> Path:
-    """Resolve an opaque ID issued for an upload or a desktop file selection."""
+def resolve_file(file_id: str, owner_id: str | None = None) -> Path:
+    """Resolve an opaque ID issued for an upload or a desktop file selection (owner-isolated in cloud mode)."""
     if _FILE_ID.fullmatch(file_id):
-        registered = _FILE_REGISTRY.get(file_id)
-        candidates = [registered] if registered is not None else config.uploads_dir.resolve().glob(f"{file_id}_*")
+        effective_owner = owner_id or get_current_owner_id()
+        with _LOCK_GUARD:
+            registered = _FILE_REGISTRY.get(file_id)
+            registered_owner = _FILE_OWNERS.get(file_id, DEFAULT_DESKTOP_OWNER)
+
+        if registered is not None:
+            if config.is_cloud_mode and registered_owner != effective_owner:
+                raise HTTPException(status_code=404, detail="找不到指定文件，请重新选择文件")
+            candidates = [registered]
+        else:
+            search_root = config.uploads_dir_for(effective_owner).resolve()
+            candidates = search_root.glob(f"{file_id}_*")
+
         for path in candidates:
             try:
                 if path.is_file() and path.resolve(strict=True) == path:
@@ -108,10 +166,16 @@ def clean_stem(path: Path, file_id: str) -> str:
         cleaned = _OUTPUT_HEX_PREFIX.sub("", registered_name) or registered_name
         return Path(cleaned).stem
     prefix = f"{file_id}_"
-    if path.name.startswith(prefix) and path.parent == config.uploads_dir.resolve():
+    if path.name.startswith(prefix) and (
+        path.parent == config.uploads_dir.resolve()
+        or path.parent == config.uploads_dir_for().resolve()
+    ):
         stripped = path.name[len(prefix):]
         return Path(_OUTPUT_HEX_PREFIX.sub("", stripped) or stripped).stem
-    if path.parent == config.outputs_dir.resolve():
+    if (
+        path.parent == config.outputs_dir.resolve()
+        or path.parent == config.outputs_dir_for().resolve()
+    ):
         stripped = _OUTPUT_HEX_PREFIX.sub("", path.name) or path.name
         return Path(stripped).stem
     return path.stem
@@ -210,7 +274,10 @@ async def upload_files(files: List[UploadFile] = File(...)):
     results = []
     staged: list[tuple[str, Path, Path]] = []
     committed: list[Path] = []
-    uploads_dir = config.uploads_dir.resolve()
+    owner_id = get_current_owner_id()
+    uploads_dir = config.uploads_dir_for(owner_id).resolve()
+    max_file_bytes = _effective_max_file_bytes()
+    max_batch_bytes = _effective_max_batch_bytes()
     total = 0
     complete = False
     try:
@@ -225,8 +292,8 @@ async def upload_files(files: List[UploadFile] = File(...)):
                 while chunk := await uf.read(1024 * 1024):
                     size += len(chunk)
                     total += len(chunk)
-                    if size > _MAX_FILE_BYTES or total > MAX_UPLOAD_BYTES:
-                        raise HTTPException(status_code=413, detail="单文件不得超过 1 GB，一批上传不得超过 2 GB")
+                    if size > max_file_bytes or total > max_batch_bytes:
+                        raise HTTPException(status_code=413, detail=_upload_limit_error_text())
                     out.write(chunk)
             if size == 0:
                 raise HTTPException(status_code=422, detail="不能上传空文件")
@@ -235,7 +302,10 @@ async def upload_files(files: List[UploadFile] = File(...)):
         for _, temporary, dest in staged:
             temporary.replace(dest)
             committed.append(dest)
-        _FILE_REGISTRY.update((file_id, dest) for file_id, _, dest in staged)
+        with _LOCK_GUARD:
+            for file_id, _, dest in staged:
+                _FILE_REGISTRY[file_id] = dest
+                _FILE_OWNERS[file_id] = owner_id
         complete = True
     except OSError as exc:
         raise HTTPException(status_code=500, detail="上传未完成，请检查磁盘空间或文件权限") from exc
@@ -276,6 +346,8 @@ class LocalRegisterReq(BaseModel):
 @router.post("/register-local")
 def register_local_files(req: LocalRegisterReq):
     """Desktop fast-path: register local file paths directly without copying gigabytes over HTTP."""
+    if config.is_cloud_mode:
+        raise HTTPException(status_code=403, detail="云端部署模式禁止读取服务器本地文件路径")
     results = []
     registered = {}
     for p_str in req.paths:
@@ -296,7 +368,10 @@ def register_local_files(req: LocalRegisterReq):
         file_id = uuid.uuid4().hex[:10]
         registered[file_id] = path
         results.append({"file_id": file_id, "name": path.name, "path": str(path), "meta": meta})
-    _FILE_REGISTRY.update(registered)
+    with _LOCK_GUARD:
+        for file_id, path in registered.items():
+            _FILE_REGISTRY[file_id] = path
+            _FILE_OWNERS[file_id] = DEFAULT_DESKTOP_OWNER
     return {"files": results}
 
 
@@ -368,7 +443,7 @@ def render_preview_page(
     return Response(
         content=png_bytes,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": _cache_control(3600)},
     )
 
 
@@ -389,7 +464,7 @@ def render_cover_thumbnail(
         return Response(
             content=cached_thumb.read_bytes(),
             media_type="image/png",
-            headers={"Cache-Control": "public, max-age=86400"},
+            headers={"Cache-Control": _cache_control(86400)},
         )
 
     if ext in IMAGE_EXTS:
@@ -405,7 +480,7 @@ def render_cover_thumbnail(
             return Response(
                 content=data,
                 media_type="image/png",
-                headers={"Cache-Control": "public, max-age=86400"},
+                headers={"Cache-Control": _cache_control(86400)},
             )
         except DocumentInputError:
             raise
@@ -427,7 +502,7 @@ def render_cover_thumbnail(
         return Response(
             content=data,
             media_type="image/png",
-            headers={"Cache-Control": "public, max-age=86400"},
+            headers={"Cache-Control": _cache_control(86400)},
         )
 
     if ext in VIDEO_EXTS:
@@ -461,7 +536,7 @@ def render_cover_thumbnail(
         return Response(
             content=data,
             media_type="image/png",
-            headers={"Cache-Control": "public, max-age=86400"},
+            headers={"Cache-Control": _cache_control(86400)},
         )
 
     raise HTTPException(status_code=400, detail=f"文件类型 {ext} 不支持封面缩略图")

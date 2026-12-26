@@ -119,6 +119,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
   const [dragging, setDragging] = useState(false);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
   const [hoverPct, setHoverPct] = useState(0);
+  const [audioError, setAudioError] = useState<string | null>(null);
   const [waveBars, setWaveBars] = useState<number[] | null>(() => WAVEFORM_CACHE.get(src) ?? null);
 
   useEffect(() => {
@@ -132,6 +133,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
   }, [src, compact]);
 
   useEffect(() => {
+    setAudioError(null);
     const audio = audioRef.current;
     if (!audio) return;
     if (autoPlay) {
@@ -253,10 +255,45 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
     }
   };
 
+  const seekByTime = (targetSec: number) => {
+    const audio = audioRef.current;
+    if (!audio || duration <= 0) return;
+    const clamped = Math.max(0, Math.min(duration, targetSec));
+    audio.currentTime = clamped;
+    setCurrentTime(clamped);
+    setAuditioningSlice(false);
+  };
+
   const handlePointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
     if (dragging) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
       setDragging(false);
+    }
+  };
+
+  const handlePointerCancel = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    setDragging(false);
+  };
+
+  const handleTrackKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const step = e.shiftKey ? 15 : 5;
+    if (e.key === "ArrowLeft") {
+      e.preventDefault();
+      seekByTime(currentTime - step);
+    } else if (e.key === "ArrowRight") {
+      e.preventDefault();
+      seekByTime(currentTime + step);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      seekByTime(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      seekByTime(duration);
     }
   };
 
@@ -291,6 +328,12 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
+        onCanPlay={() => setAudioError(null)}
+        onError={() => {
+          setPlaying(false);
+          setAuditioningSlice(false);
+          setAudioError("音频加载或解码失败，请确认文件完整且本地引擎运行正常");
+        }}
         onTimeUpdate={(e) => {
           const now = e.currentTarget.currentTime;
           if (!dragging) setCurrentTime(now);
@@ -312,6 +355,16 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
         }}
       />
 
+      {audioError && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-lg border border-rose-500/20 bg-rose-500/8 px-2.5 py-1.5 text-[11.5px] text-rose-700 dark:text-rose-300"
+        >
+          {audioError}
+        </div>
+      )}
+
       {/* Row 1: Main Playback & Scrubbable Track */}
       <div className={`flex items-center ${compact ? "gap-2" : "gap-3.5"}`}>
         <button
@@ -323,14 +376,16 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
               : "btn-espresso flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full"
           }
           title={playing ? "暂停" : "播放"}
+          aria-label={playing ? "暂停音频" : "播放音频"}
         >
           {playing ? (
-            <Pause size={compact ? 11 : 14} fill="currentColor" strokeWidth={0} />
+            <Pause size={compact ? 11 : 14} fill="currentColor" strokeWidth={0} aria-hidden="true" />
           ) : (
             <Play
               size={compact ? 11 : 14}
               fill="currentColor"
               strokeWidth={0}
+              aria-hidden="true"
               className="translate-x-[1px]"
             />
           )}
@@ -338,7 +393,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
 
         <span
           className={`tabular-nums shrink-0 font-medium ${
-            compact ? "w-8 text-[10.5px]" : "w-11 text-[11.5px]"
+            compact ? "w-8 text-[11px]" : "w-11 text-[11.5px]"
           }`}
           style={{ color: compact ? "var(--mac-ink-1)" : "var(--ink-primary)" }}
         >
@@ -348,17 +403,26 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
         {/* Custom Scrubbable Track + Optional Highlighted Trim Region */}
         <div
           ref={trackRef}
+          role="slider"
+          tabIndex={0}
+          aria-label="音频播放进度"
+          aria-valuemin={0}
+          aria-valuemax={Math.round(duration)}
+          aria-valuenow={Math.round(currentTime)}
+          aria-valuetext={`${fmtShort(currentTime)} / ${fmtShort(duration)}`}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerCancel}
+          onKeyDown={handleTrackKeyDown}
           onPointerLeave={() => {
             if (!dragging) setHoverTime(null);
           }}
-          className="group/track relative flex h-7 flex-1 cursor-pointer items-center select-none touch-none"
+          className="group/track relative flex h-7 flex-1 cursor-pointer items-center rounded-full select-none touch-none"
         >
           {hoverTime !== null && (
             <div
-              className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded-md px-1.5 py-0.5 text-[10px] font-medium tabular-nums shadow-sm"
+              className="pointer-events-none absolute -top-6 -translate-x-1/2 rounded-md px-1.5 py-0.5 text-[11px] font-medium tabular-nums shadow-sm"
               style={{
                 left: `${hoverPct}%`,
                 background: "var(--ink-primary)",
@@ -407,7 +471,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
             </div>
           ) : (
             <div
-              className="relative h-[6px] w-full overflow-hidden rounded-full transition-all duration-150 group-hover/track:h-[7px]"
+              className="relative h-[6px] w-full overflow-hidden rounded-full transition-transform duration-150 group-hover/track:scale-y-[1.18]"
               style={{ background: "var(--glass-well)" }}
             >
               {/* Pine-Sage Highlighted Trim Slice */}
@@ -457,6 +521,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
 
           {/* Playhead Thumb */}
           <div
+            aria-hidden="true"
             className={`pointer-events-none absolute top-1/2 z-20 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full transition-transform duration-150 ${
               dragging
                 ? "scale-115 opacity-100"
@@ -472,7 +537,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
 
         <span
           className={`tabular-nums shrink-0 text-right ${
-            compact ? "w-8 text-[10.5px]" : "w-11 text-[11.5px]"
+            compact ? "w-8 text-[11px]" : "w-11 text-[11.5px]"
           }`}
           style={{ color: compact ? "var(--mac-ink-3)" : "var(--ink-muted)" }}
         >
@@ -484,10 +549,11 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
             type="button"
             onClick={cycleRate}
             className={`tabular-nums cursor-pointer rounded-full font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08] ${
-              compact ? "px-1 py-0.5 text-[10px]" : "px-2 py-1 text-[11px]"
+              compact ? "px-1 py-0.5 text-[11px]" : "px-2 py-1 text-[11px]"
             }`}
             style={{ color: compact ? "var(--mac-ink-2)" : "var(--ink-secondary)" }}
             title="切换播放倍速"
+            aria-label={`播放倍速：当前 ${RATES[rateIdx]} 倍，点击切换`}
           >
             {RATES[rateIdx]}×
           </button>
@@ -500,8 +566,13 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
             }`}
             style={{ color: compact ? "var(--mac-ink-2)" : "var(--ink-secondary)" }}
             title={muted ? "取消静音" : "静音"}
+            aria-label={muted ? "取消静音" : "静音"}
           >
-            {muted ? <VolumeX size={compact ? 12.5 : 14} /> : <Volume2 size={compact ? 12.5 : 14} />}
+            {muted ? (
+              <VolumeX size={compact ? 12.5 : 14} aria-hidden="true" />
+            ) : (
+              <Volume2 size={compact ? 12.5 : 14} aria-hidden="true" />
+            )}
           </button>
         </div>
       </div>
@@ -519,7 +590,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
               className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
               title="将当前播放位置设为裁剪起点"
             >
-              <Flag size={11.5} style={{ color: "var(--zone-accent)" }} />
+              <Flag size={11.5} aria-hidden="true" style={{ color: "var(--zone-accent)" }} />
               设为起点
             </button>
 
@@ -529,7 +600,7 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
               className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[12px] font-medium"
               title="将当前播放位置设为裁剪终点"
             >
-              <Scissors size={11.5} style={{ color: "var(--zone-accent)" }} />
+              <Scissors size={11.5} aria-hidden="true" style={{ color: "var(--zone-accent)" }} />
               设为终点
             </button>
 
@@ -558,12 +629,12 @@ export const InlineAudioPlayer: React.FC<InlineAudioPlayerProps> = ({
           >
             {auditioningSlice ? (
               <>
-                <Pause size={11} fill="currentColor" strokeWidth={0} />
+                <Pause size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                 停止试听
               </>
             ) : (
               <>
-                <Play size={11} fill="currentColor" strokeWidth={0} />
+                <Play size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                 试听裁剪段
               </>
             )}

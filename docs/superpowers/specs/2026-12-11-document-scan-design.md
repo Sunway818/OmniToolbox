@@ -1,7 +1,7 @@
 # Document Scan (拍照扫描增强 & 电子件仿真扫描) Design
 
 **Date:** 2026-12-11  
-**Project:** OmniToolbox (`D:\万能工具箱`)  
+**Project:** OmniToolbox  
 **Status:** Implemented & Verified (Backend 48/48 · Frontend 17/17 · Live E2E Verified)
 
 ---
@@ -199,8 +199,8 @@ Register `scan.router` with prefix `/api/v1/scan`:
    - `POST /api/v1/scan/preview`: verifies valid JPEG bytes returned, dimensions bounded `<= 1200px`, and `422` on invalid page/file.
    - Guards: encrypted PDF, animated GIF, unsupported extension (`422`), `MAX_SCAN_PAGES` exceeded, pixel budget exceeded, and task cancellation mid-batch.
 2. **Frontend Build & Unit Tests**:
-   - `pnpm --dir "D:\万能工具箱\apps\desktop" run build` (0 TS errors, lazy chunks intact).
-   - `pnpm --dir "D:\万能工具箱\apps\desktop" run test` (all existing 16 tests + new tests covering `doc_scan` workflow node type/runner integration and `useAppStore` `img-scan` / `doc:pdf-scan` persistence).
+   - `pnpm --dir apps/desktop run build` (0 TS errors, lazy chunks intact).
+   - `pnpm --dir apps/desktop run test` (all existing 16 tests + new tests covering `doc_scan` workflow node type/runner integration and `useAppStore` `img-scan` / `doc:pdf-scan` persistence).
 3. **Live Full-Stack E2E & Visual Inspection**:
    - Run real backend + Vite preview, upload a shadowy synthetic photo and a digital PDF, open `ScanPreviewModal`, verify left/right preview loads with 0 console/network errors, run batch processing, inspect real output images/PDFs visually.
 

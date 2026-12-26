@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
+import { getScrollBehavior } from "../../utils/modalA11y";
 
 export interface SegmentOption<T extends string> {
   id: T;
@@ -89,7 +90,7 @@ export function SegmentedControl<T extends string>({
       activeBtn.scrollIntoView({
         inline: "nearest",
         block: "nearest",
-        behavior: "smooth",
+        behavior: getScrollBehavior(),
       });
     }
   }, [value]);
@@ -145,7 +146,7 @@ export function SegmentedControl<T extends string>({
           className="btn-ghost-glass flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full"
           style={{ color: "var(--ink-primary)" }}
         >
-          <ChevronLeft size={14} />
+          <ChevronLeft size={14} aria-hidden="true" />
         </button>
       )}
 
@@ -153,6 +154,24 @@ export function SegmentedControl<T extends string>({
         ref={trackRef}
         role="tablist"
         onScroll={checkOverflow}
+        onKeyDown={(e) => {
+          if (options.length <= 1) return;
+          const currIdx = Math.max(
+            0,
+            options.findIndex((o) => o.id === value),
+          );
+          let nextIdx: number | null = null;
+          if (e.key === "ArrowRight") nextIdx = (currIdx + 1) % options.length;
+          else if (e.key === "ArrowLeft") nextIdx = (currIdx - 1 + options.length) % options.length;
+          else if (e.key === "Home") nextIdx = 0;
+          else if (e.key === "End") nextIdx = options.length - 1;
+          if (nextIdx !== null) {
+            e.preventDefault();
+            const nextOpt = options[nextIdx];
+            onChange(nextOpt.id);
+            btnRefs.current[nextOpt.id]?.focus();
+          }
+        }}
         className="no-scrollbar relative isolate flex min-w-0 flex-1 items-center overflow-x-auto overflow-y-hidden rounded-full p-1"
         style={{
           background: "var(--glass-well)",
@@ -173,13 +192,14 @@ export function SegmentedControl<T extends string>({
               boxShadow:
                 "0 1px 4px rgba(52, 40, 26, 0.08), 0 1px 1.5px rgba(52, 40, 26, 0.04)",
               transition:
-                "transform 220ms var(--spring-smooth), width 220ms var(--spring-smooth)",
+                "transform 200ms var(--ease-drawer), width 200ms var(--ease-drawer)",
             }}
           />
         )}
 
-        {options.map((opt) => {
+        {options.map((opt, idx) => {
           const active = opt.id === value;
+          const isFocusable = active || (value === null && idx === 0);
           return (
             <button
               key={opt.id}
@@ -189,12 +209,14 @@ export function SegmentedControl<T extends string>({
               type="button"
               role="tab"
               aria-selected={active}
+              tabIndex={isFocusable ? 0 : -1}
               onClick={() => onChange(opt.id)}
-              onMouseDown={(e) => e.preventDefault()}
-              className={`relative z-10 inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full font-medium transition-colors duration-180 select-none ${
+              className={`relative z-10 inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full font-medium transition-[color,background-color,transform] duration-150 select-none sm:gap-1.5 ${
+                active ? "" : "hover:bg-black/[0.035] hover:text-[var(--ink-primary)] active:scale-[0.97] dark:hover:bg-white/[0.05]"
+              } ${
                 size === "lg"
-                  ? "px-3.5 py-1.5 text-[13px] sm:gap-2 sm:px-4.5 sm:py-2 sm:text-[13.5px]"
-                  : "px-3 py-1.5 text-[12.5px] sm:px-3.5 sm:text-[13px]"
+                  ? "px-2 py-1 text-[12px] min-[430px]:px-2.5 sm:gap-2 sm:px-4 sm:py-1.5 sm:text-[13px]"
+                  : "px-2.5 py-1.5 text-[12px] sm:px-3.5 sm:text-[12.5px]"
               }`}
               style={{
                 color: active ? "var(--ink-primary)" : "var(--ink-secondary)",
@@ -203,9 +225,10 @@ export function SegmentedControl<T extends string>({
             >
               {opt.icon && (
                 <span
-                  className="transition-opacity duration-180"
+                  aria-hidden="true"
+                  className={`${size === "lg" ? "hidden min-[440px]:inline-flex" : "inline-flex"} transition-opacity duration-180`}
                   style={{
-                    opacity: active ? 1 : 0.68,
+                    opacity: active ? 1 : 0.72,
                   }}
                 >
                   {opt.icon}
@@ -225,7 +248,7 @@ export function SegmentedControl<T extends string>({
           className="btn-ghost-glass flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full"
           style={{ color: "var(--ink-primary)" }}
         >
-          <ChevronRight size={14} />
+          <ChevronRight size={14} aria-hidden="true" />
         </button>
       )}
     </div>

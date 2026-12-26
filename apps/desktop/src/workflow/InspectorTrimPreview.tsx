@@ -124,7 +124,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             <span>
               前往「{resolution.missingInputNodeLabel || "文件导入"}」上传
             </span>
-            <ArrowRight size={11} strokeWidth={1.8} />
+            <ArrowRight size={11} strokeWidth={1.8} aria-hidden="true" />
           </button>
         )}
       </div>
@@ -268,7 +268,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             {activeFile.name}
           </div>
           <div
-            className="truncate text-[10px]"
+            className="truncate text-[11px]"
             style={{ color: "var(--mac-ink-3)" }}
           >
             {resolution.mode === "direct"
@@ -285,11 +285,11 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             mediaRef.current?.pause();
             onOpenTimelineModal(activeFile);
           }}
-          className="mac-push-btn inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 px-2 text-[10.5px] font-medium"
+          className="mac-push-btn inline-flex h-[22px] shrink-0 cursor-pointer items-center gap-1 px-2 text-[11px] font-medium"
           style={{ color: "var(--mac-blue)" }}
           title="打开宽屏波形/视频双滑块精准裁剪面板"
         >
-          <Maximize2 size={10.5} strokeWidth={1.8} />
+          <Maximize2 size={10.5} strokeWidth={1.8} aria-hidden="true" />
           <span>展开精裁</span>
         </button>
       </div>
@@ -297,7 +297,9 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
       {/* Duration mismatch notice + 1-click fit */}
       {(startExceedsDuration || endExceedsDuration) && (
         <div
-          className="space-y-1.5 rounded-[5px] p-2 text-[10.5px]"
+          role="alert"
+          aria-live="polite"
+          className="space-y-1.5 rounded-[5px] p-2 text-[11px]"
           style={{
             background: startExceedsDuration
               ? "var(--mac-red-soft)"
@@ -311,6 +313,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
           <div className="flex items-start gap-1.5 leading-snug">
             <AlertTriangle
               size={12}
+              aria-hidden="true"
               className="mt-0.5 shrink-0"
               style={{
                 color: startExceedsDuration
@@ -318,7 +321,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
                   : "var(--mac-orange)",
               }}
             />
-            <span>
+            <span className="tabular-nums">
               {startExceedsDuration
                 ? `裁剪起点超出了原片总时长 (${formatSecToHms(duration, duration < 10)})，运行时会报错。`
                 : `裁剪终点超出了原片总时长 (${formatSecToHms(duration, duration < 10)})。`}
@@ -330,8 +333,8 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             className="mac-push-btn inline-flex h-[23px] w-full cursor-pointer items-center justify-center gap-1 px-2 text-[11px] font-medium"
             style={{ color: "var(--mac-blue)" }}
           >
-            <Scissors size={11} strokeWidth={1.8} />
-            <span>一键适配原片时长 ({formatSecToHms(duration, duration < 10)})</span>
+            <Scissors size={11} strokeWidth={1.8} aria-hidden="true" />
+            <span className="tabular-nums">一键适配原片时长 ({formatSecToHms(duration, duration < 10)})</span>
           </button>
         </div>
       )}
@@ -339,7 +342,9 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
       {/* Warning Banner for Timeline-Altering Unexecuted Upstream (Plan C) */}
       {resolution.mode === "ancestor-altered" && (
         <div
-          className="space-y-1.5 rounded-[5px] p-2 text-[10.5px]"
+          role="alert"
+          aria-live="polite"
+          className="space-y-1.5 rounded-[5px] p-2 text-[11px]"
           style={{
             background: "rgba(255, 149, 0, 0.09)",
             border: "1px solid rgba(255, 149, 0, 0.28)",
@@ -349,6 +354,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
           <div className="flex items-start gap-1.5 leading-snug">
             <AlertTriangle
               size={12}
+              aria-hidden="true"
               className="mt-0.5 shrink-0"
               style={{ color: "var(--mac-orange)" }}
             />
@@ -365,11 +371,11 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
               className="mac-push-btn inline-flex h-[23px] w-full cursor-pointer items-center justify-center gap-1 px-2 text-[11px] font-medium"
             >
               {isWorkflowRunning ? (
-                <Loader2 size={11} className="animate-spin" />
+                <Loader2 size={11} className="animate-spin" aria-hidden="true" />
               ) : (
-                <Sparkles size={11} strokeWidth={1.7} />
+                <Sparkles size={11} strokeWidth={1.7} aria-hidden="true" />
               )}
-              <span>先执行上游获取准确音频</span>
+              <span>{isWorkflowRunning ? "正在执行上游…" : "先执行上游获取准确音频"}</span>
             </button>
           )}
         </div>
@@ -379,6 +385,7 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
       {files.length > 1 && (
         <MacSelect
           variant="field"
+          ariaLabel="选择音视频轨道"
           value={safeIdx}
           onChange={(v) => setSelectedIdx(Number(v))}
           options={files.map((f, i) => ({
@@ -421,9 +428,10 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
               onClick={togglePlay}
               className="absolute inset-0 flex cursor-pointer items-center justify-center bg-black/20 transition-colors hover:bg-black/30"
               title="点击播放音画预览"
+              aria-label="播放音画预览"
             >
               <span className="flex h-8 w-8 items-center justify-center rounded-full bg-black/65 text-white backdrop-blur-sm">
-                <Play size={13} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
+                <Play size={13} fill="currentColor" strokeWidth={0} aria-hidden="true" className="translate-x-[1px]" />
               </span>
             </button>
           )}
@@ -457,14 +465,16 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             onClick={togglePlay}
             className="mac-primary-btn flex h-[24px] w-[24px] shrink-0 cursor-pointer items-center justify-center !rounded-full"
             title={playing ? "暂停" : "播放"}
+            aria-label={playing ? "暂停播放" : "播放预览"}
           >
             {playing ? (
-              <Pause size={10.5} fill="currentColor" strokeWidth={0} />
+              <Pause size={10.5} fill="currentColor" strokeWidth={0} aria-hidden="true" />
             ) : (
               <Play
                 size={10.5}
                 fill="currentColor"
                 strokeWidth={0}
+                aria-hidden="true"
                 className="translate-x-[0.5px]"
               />
             )}
@@ -473,6 +483,33 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
           {/* Track */}
           <div
             ref={trackRef}
+            role="slider"
+            tabIndex={0}
+            aria-label="预览播放进度"
+            aria-valuemin={0}
+            aria-valuemax={Math.round(duration)}
+            aria-valuenow={Math.round(currentTime)}
+            aria-valuetext={`${fmtCompact(currentTime)} / ${fmtCompact(duration)}`}
+            onKeyDown={(e) => {
+              const el = mediaRef.current;
+              if (!el || duration <= 0) return;
+              let next: number | null = null;
+              if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                next = Math.max(0, currentTime - 2);
+              } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                next = Math.min(duration, currentTime + 2);
+              } else if (e.key === "Home") {
+                next = 0;
+              } else if (e.key === "End") {
+                next = duration;
+              }
+              if (next !== null) {
+                e.preventDefault();
+                setAuditioning(false);
+                el.currentTime = next;
+                setCurrentTime(next);
+              }
+            }}
             onPointerDown={(e) => {
               e.currentTarget.setPointerCapture(e.pointerId);
               setDragging(true);
@@ -484,11 +521,19 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             }}
             onPointerUp={(e) => {
               if (dragging) {
-                e.currentTarget.releasePointerCapture(e.pointerId);
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
                 setDragging(false);
               }
             }}
-            className="relative flex h-6 flex-1 cursor-pointer items-center select-none touch-none"
+            onPointerCancel={(e) => {
+              if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                e.currentTarget.releasePointerCapture(e.pointerId);
+              }
+              setDragging(false);
+            }}
+            className="relative flex h-6 flex-1 cursor-pointer items-center rounded-full select-none touch-none"
           >
             <div
               className="relative h-[5px] w-full overflow-hidden rounded-full"
@@ -546,8 +591,9 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
           <button
             type="button"
             onClick={cycleRate}
-            className="mac-tb-btn tabular-nums h-[20px] cursor-pointer px-1 text-[10px]"
+            className="mac-tb-btn tabular-nums h-[24px] cursor-pointer px-1.5 text-[11px]"
             title="播放倍速"
+            aria-label={`播放倍速，当前 ${RATES[rateIdx]} 倍`}
           >
             {RATES[rateIdx]}×
           </button>
@@ -556,14 +602,19 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             onClick={toggleMute}
             className="mac-tb-btn flex h-[20px] w-[20px] cursor-pointer items-center justify-center"
             title={muted ? "取消静音" : "静音"}
+            aria-label={muted ? "取消静音" : "静音"}
           >
-            {muted ? <VolumeX size={11.5} /> : <Volume2 size={11.5} />}
+            {muted ? (
+              <VolumeX size={11.5} aria-hidden="true" />
+            ) : (
+              <Volume2 size={11.5} aria-hidden="true" />
+            )}
           </button>
         </div>
 
         {/* Time & Slice Readout */}
         <div
-          className="tabular-nums flex items-center justify-between text-[10px]"
+          className="tabular-nums flex items-center justify-between text-[11px]"
           style={{ color: "var(--mac-ink-3)" }}
         >
           <span>
@@ -582,26 +633,26 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
         <button
           type="button"
           onClick={handleMarkStart}
-          className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center justify-center gap-1 px-1 text-[10.5px]"
+          className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center justify-center gap-1 px-1 text-[11px]"
           title="将当前播放位置设为裁剪起点"
         >
-          <Flag size={10} style={{ color: "var(--mac-blue)" }} />
+          <Flag size={10} aria-hidden="true" style={{ color: "var(--mac-blue)" }} />
           <span>设起点</span>
         </button>
         <button
           type="button"
           onClick={handleMarkEnd}
-          className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center justify-center gap-1 px-1 text-[10.5px]"
+          className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center justify-center gap-1 px-1 text-[11px]"
           title="将当前播放位置设为裁剪终点"
         >
-          <Scissors size={10} style={{ color: "var(--mac-blue)" }} />
+          <Scissors size={10} aria-hidden="true" style={{ color: "var(--mac-blue)" }} />
           <span>设终点</span>
         </button>
         <button
           type="button"
           disabled={!hasValidRange}
           onClick={handleAudition}
-          className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center justify-center gap-1 px-1 text-[10.5px]"
+          className="mac-push-btn inline-flex h-[24px] cursor-pointer items-center justify-center gap-1 px-1 text-[11px]"
           style={
             auditioning
               ? { color: "var(--mac-blue)", borderColor: "var(--mac-blue)" }
@@ -610,9 +661,9 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
           title="仅试听当前起点到终点的裁剪片段"
         >
           {auditioning ? (
-            <Pause size={10} fill="currentColor" strokeWidth={0} />
+            <Pause size={10} fill="currentColor" strokeWidth={0} aria-hidden="true" />
           ) : (
-            <Play size={10} fill="currentColor" strokeWidth={0} />
+            <Play size={10} fill="currentColor" strokeWidth={0} aria-hidden="true" />
           )}
           <span>{auditioning ? "停止" : "试听段"}</span>
         </button>
@@ -625,16 +676,18 @@ export const InspectorTrimPreview: React.FC<InspectorTrimPreviewProps> = ({
             type="button"
             disabled={isWorkflowRunning}
             onClick={() => onRunUpstream(nodeId)}
-            className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-[5px] py-1 text-[10.5px] transition-colors hover:bg-[var(--mac-hover)] disabled:opacity-45"
+            className="flex w-full cursor-pointer items-center justify-center gap-1 rounded-[5px] py-1 text-[11px] transition-colors hover:bg-[var(--mac-hover)] disabled:opacity-45"
             style={{ color: "var(--mac-ink-3)" }}
             title="预先执行上游节点（如视频提音），将预览切换为提取后的真实音频文件"
           >
             {isWorkflowRunning ? (
-              <Loader2 size={10.5} className="animate-spin" />
+              <Loader2 size={10.5} className="animate-spin" aria-hidden="true" />
             ) : (
-              <Sparkles size={10.5} strokeWidth={1.7} />
+              <Sparkles size={10.5} strokeWidth={1.7} aria-hidden="true" />
             )}
-            <span>先执行上游生成独立音频</span>
+            <span>
+              {isWorkflowRunning ? "正在执行上游…" : "先执行上游生成独立音频"}
+            </span>
           </button>
         )}
     </div>

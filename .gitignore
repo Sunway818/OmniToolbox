@@ -16,8 +16,20 @@ apps/desktop/src-tauri/gen/
 # Engine runtime workspace (user uploads, outputs, preview cache)
 services/engine/workspace/
 
-# Temporary brainstorm / preview sessions
+# Environment secrets & release archives
+.env
+.env.*
+!.env.example
+.cloud_secret
+*.pem
+*.key
+*.pfx
+*.p12
+/omnitoolbox.zip
+
+# Temporary brainstorm / preview / critique sessions
 .superpowers/
+.impeccable/critique/
 
 # OS & editor files
 .DS_Store

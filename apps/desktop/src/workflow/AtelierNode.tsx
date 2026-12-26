@@ -40,7 +40,7 @@ import { getUploadedFilesFromNode } from "./validation";
  * - Unified 8-state visual feedback (unconfigured, idle, ready, running, success, failed, skipped, disabled)
  * - Non-color-only live port compatibility indicators during wire dragging
  */
-export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
+const AtelierNodeImpl: React.FC<NodeProps<WorkflowNode>> = ({
   id,
   data,
   selected,
@@ -129,13 +129,15 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     if (visualState === "running") {
       return (
         <span
-          className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-[1px] text-[10px] font-semibold"
+          role="status"
+          aria-live="polite"
+          className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-[1px] text-[11px] font-semibold"
           style={{
             background: "var(--mac-blue-soft)",
             color: "var(--mac-blue)",
           }}
         >
-          <Loader2 size={11} strokeWidth={2.2} className="animate-spin" />
+          <Loader2 size={11} strokeWidth={2.2} className="animate-spin" aria-hidden="true" />
           {typeof runtime?.progress === "number" && runtime.progress > 0
             ? `${Math.round(runtime.progress)}%`
             : "运行"}
@@ -145,7 +147,9 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     if (visualState === "success") {
       return (
         <span
-          className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-[1px] text-[10px] font-semibold"
+          role="status"
+          aria-live="polite"
+          className="tabular-nums inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-[1px] text-[11px] font-semibold"
           style={{
             background: "var(--mac-green-soft)",
             color: "var(--mac-green)",
@@ -156,7 +160,7 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
               : "执行成功"
           }
         >
-          <CheckCircle2 size={11.5} strokeWidth={2} />
+          <CheckCircle2 size={11.5} strokeWidth={2} aria-hidden="true" />
           {runtime?.elapsedSec !== undefined ? `${runtime.elapsedSec}s` : "完成"}
         </span>
       );
@@ -164,14 +168,16 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     if (visualState === "failed") {
       return (
         <span
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-semibold"
+          role="status"
+          aria-live="polite"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[11px] font-semibold"
           style={{
             background: "var(--mac-red-soft)",
             color: "var(--mac-red)",
           }}
           title={errorText || "执行失败，点击查看错误信息"}
         >
-          <AlertCircle size={11} strokeWidth={2} />
+          <AlertCircle size={11} strokeWidth={2} aria-hidden="true" />
           失败
         </span>
       );
@@ -180,28 +186,28 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
       if (isAwaitingSourceFile) {
         return (
           <span
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-medium"
+            className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[11px] font-medium"
             style={{
               background: "var(--mac-orange-soft)",
               color: "var(--mac-orange)",
             }}
-            title="点击打开检查器上传文件，或直接将文件拖到此卡片上"
+            title="点击底部导入区、双击卡片或拖入文件即可导入"
           >
-            <Upload size={10} strokeWidth={2.1} />
+            <Upload size={10.5} strokeWidth={2.1} aria-hidden="true" />
             待导入
           </span>
         );
       }
       return (
         <span
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px] font-medium"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[11px] font-medium"
           style={{
             background: "var(--mac-orange-soft)",
             color: "var(--mac-orange)",
           }}
           title={statusInfo?.detail || "缺少必要配置，点击在右侧检查器中设置"}
         >
-          <AlertTriangle size={10.5} strokeWidth={2} />
+          <AlertTriangle size={10.5} strokeWidth={2} aria-hidden="true" />
           未配置
         </span>
       );
@@ -209,24 +215,26 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     if (visualState === "idle") {
       return (
         <span
-          className="inline-flex shrink-0 items-center gap-0.5 text-[10px]"
+          role="img"
+          aria-label={statusInfo?.detail || "等待运行"}
+          className="inline-flex shrink-0 items-center gap-0.5 text-[11px]"
           style={{ color: "var(--mac-ink-3)" }}
           title={statusInfo?.detail || "等待运行"}
         >
-          <Clock size={11} strokeWidth={1.8} />
+          <Clock size={11} strokeWidth={1.8} aria-hidden="true" />
         </span>
       );
     }
     if (visualState === "skipped") {
       return (
         <span
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[10px]"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-full px-1.5 py-[1px] text-[11px]"
           style={{
             background: "var(--mac-control-bg)",
             color: "var(--mac-ink-3)",
           }}
         >
-          <SkipForward size={10.5} strokeWidth={1.8} />
+          <SkipForward size={10.5} strokeWidth={1.8} aria-hidden="true" />
           跳过
         </span>
       );
@@ -234,7 +242,7 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     if (visualState === "disabled") {
       return (
         <span
-          className="shrink-0 rounded-full px-1.5 py-[1px] text-[10px]"
+          className="shrink-0 rounded-full px-1.5 py-[1px] text-[11px]"
           style={{
             background: "var(--mac-control-bg)",
             color: "var(--mac-ink-3)",
@@ -246,12 +254,19 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     }
     if (firstWarnIssue) {
       return (
-        <AlertTriangle
-          size={12}
-          strokeWidth={1.85}
-          className="shrink-0"
-          style={{ color: "var(--mac-orange)" }}
-        />
+        <span
+          role="img"
+          aria-label={firstWarnIssue.message || "节点配置警告"}
+          title={firstWarnIssue.message || "节点配置警告"}
+          className="inline-flex shrink-0 items-center"
+        >
+          <AlertTriangle
+            size={12}
+            strokeWidth={1.85}
+            aria-hidden="true"
+            style={{ color: "var(--mac-orange)" }}
+          />
+        </span>
       );
     }
     // Ready state: clean normal node without extra decoration
@@ -290,12 +305,27 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     }
   };
 
+  const hasOutgoingEdges = (ctx.outgoingCountMap[id] ?? 0) > 0;
+  const idleFlowLabel =
+    def.inputType && outType
+      ? `${def.multiInput ? "多路" : ""}${MEDIA_LABELS[def.inputType]} → ${MEDIA_LABELS[outType]}`
+      : def.inputType
+        ? `${MEDIA_LABELS[def.inputType]} → 导出交付`
+        : `输出 ${outType ? MEDIA_LABELS[outType] : "文件"}`;
+  const omitRedundantCategory = idleFlowLabel.includes(catStyle.label);
+
   return (
     <div
       onDragOver={handleNodeDragOver}
       onDragLeave={handleNodeDragLeave}
       onDrop={handleNodeDrop}
-      className="group relative w-[212px] rounded-[9px] transition-[border-color,box-shadow,opacity] duration-120 select-none"
+      onDoubleClick={(e) => {
+        if (data.kind === "file_input" && !isDisabled) {
+          e.stopPropagation();
+          ctx.onPickFilesForNode(id);
+        }
+      }}
+      className="group relative flex h-[82px] w-[224px] flex-col rounded-[13px] transition-[border-color,box-shadow,opacity] duration-150 select-none"
       style={{
         background: fileDropHover ? "var(--mac-blue-soft)" : "var(--mac-surface)",
         border: borderStyle,
@@ -310,7 +340,7 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
     >
       {fileDropHover && (
         <div
-          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[8px] text-[11.5px] font-semibold backdrop-blur-[1px]"
+          className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-[12px] text-[11.5px] font-semibold backdrop-blur-[2px]"
           style={{
             background: "var(--mac-blue-soft)",
             color: "var(--mac-blue)",
@@ -319,29 +349,71 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
           松手导入到此节点
         </div>
       )}
+      {/* Floating Edge Quick-Action Pill (≥24px targets; GPU-light without nested backdrop-filter) */}
+      <div className="mac-node-float pointer-events-none absolute -top-3.5 right-2 z-20 flex origin-bottom scale-95 items-center gap-0.5 rounded-full px-1 py-0.5 opacity-0 transition-[opacity,transform] duration-150 group-hover:pointer-events-auto group-hover:scale-100 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:scale-100 group-focus-within:opacity-100">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.onDuplicate(id);
+          }}
+          className="nodrag mac-tb-btn flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-full"
+          title="复制节点 (Ctrl+D)"
+          aria-label="复制节点"
+        >
+          <Copy size={11.5} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.onToggleDisable(id);
+          }}
+          className="nodrag mac-tb-btn flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-full"
+          style={{
+            color: isDisabled ? "var(--mac-orange)" : undefined,
+          }}
+          title={isDisabled ? "启用节点" : "禁用节点"}
+          aria-label={isDisabled ? "启用节点" : "禁用节点"}
+        >
+          <Power size={11.5} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.onDelete(id);
+          }}
+          className="nodrag mac-tb-btn flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-full hover:!bg-[var(--mac-red-soft)] hover:!text-[var(--mac-red)]"
+          title="删除节点 (Delete)"
+          aria-label="删除节点"
+        >
+          <Trash2 size={11.5} strokeWidth={1.75} aria-hidden="true" />
+        </button>
+      </div>
       {/* Non-Color-Only Live Wire Compatibility Pill */}
       {isWireCompatible && (
         <div
-          className={`pointer-events-none absolute z-30 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap shadow-sm ${portCompatBadgePos}`}
+          className={`pointer-events-none absolute z-30 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shadow-sm ${portCompatBadgePos}`}
           style={{
             background: "var(--mac-blue)",
             color: "#ffffff",
           }}
         >
-          <Check size={10} strokeWidth={2.5} />
+          <Check size={10.5} strokeWidth={2.5} aria-hidden="true" />
           <span>可连接</span>
         </div>
       )}
       {isWireIncompatible && def.inputType && !isDisabled && (
         <div
-          className={`pointer-events-none absolute z-30 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[10px] font-semibold whitespace-nowrap shadow-sm ${portCompatBadgePos}`}
+          className={`pointer-events-none absolute z-30 inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap shadow-sm ${portCompatBadgePos}`}
           style={{
             background: "var(--mac-surface)",
             border: "1px solid var(--mac-red)",
             color: "var(--mac-red)",
           }}
         >
-          <X size={10} strokeWidth={2.5} />
+          <X size={10.5} strokeWidth={2.5} aria-hidden="true" />
           <span>类型不兼容</span>
         </div>
       )}
@@ -368,150 +440,149 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
         />
       )}
 
-      {/* Action Block Header */}
-      <div className="relative flex items-center justify-between gap-1.5 px-3 pt-2.5 pb-1">
-        <div className="flex min-w-0 flex-1 items-center gap-2">
-          <span
-            aria-hidden="true"
-            className="h-3.5 w-[2.5px] shrink-0 rounded-full"
-            style={{ background: accentColor, opacity: 0.9 }}
-          />
-          <span
-            className="flex shrink-0 items-center justify-center"
-            style={{ color: accentColor }}
-          >
-            <NodeIcon name={def.iconName} size={14} />
-          </span>
-          <span
-            className="truncate text-[13px] leading-tight font-medium tracking-[-0.01em]"
-            style={{ color: "var(--mac-ink-1)" }}
-          >
-            {data.label || def.title}
-          </span>
-        </div>
-
-        {renderStatusBadge()}
-
-        {/* Hover Actions Overlay */}
-        <div
-          className="pointer-events-none absolute top-1.5 right-2 flex items-center gap-0.5 rounded-[5px] px-0.5 py-0.5 opacity-0 transition-opacity duration-120 group-hover:pointer-events-auto group-hover:opacity-100"
+      {/* Apple Shortcuts-Style Action Block Body (Locked 56px height for uniform 224×82px footprint) */}
+      <div className="relative flex h-[56px] shrink-0 items-center gap-2.5 px-3">
+        <span
+          aria-hidden="true"
+          className="flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-[7px]"
           style={{
-            background: "var(--mac-surface)",
-            boxShadow: "-6px 0 10px var(--mac-surface)",
+            background: accentColor,
+            color: "#ffffff",
+            boxShadow: "inset 0 1px 0 rgba(255, 255, 255, 0.24)",
           }}
         >
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              ctx.onDuplicate(id);
-            }}
-            className="nodrag mac-tb-btn flex h-5 w-5 cursor-pointer items-center justify-center"
-            title="复制节点 (Ctrl+D)"
-          >
-            <Copy size={11.5} strokeWidth={1.65} />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              ctx.onToggleDisable(id);
-            }}
-            className="nodrag mac-tb-btn flex h-5 w-5 cursor-pointer items-center justify-center"
+          <NodeIcon name={def.iconName} size={14} />
+        </span>
+
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center justify-between gap-1.5">
+            <span
+              className="truncate text-[13px] leading-tight font-semibold tracking-[-0.01em]"
+              style={{ color: "var(--mac-ink-1)" }}
+            >
+              {data.label || def.title}
+            </span>
+            {renderStatusBadge()}
+          </div>
+
+          <div
+            aria-live="polite"
+            className="tabular-nums mt-0.5 truncate text-[11px] leading-snug"
             style={{
-              color: isDisabled ? "var(--mac-orange)" : undefined,
+              color: errorText
+                ? "var(--mac-red)"
+                : visualState === "running" && runtime?.message
+                  ? "var(--mac-blue)"
+                  : "var(--mac-ink-2)",
             }}
-            title={isDisabled ? "启用节点" : "禁用节点"}
+            title={errorText || (visualState === "running" ? runtime?.message : undefined) || summaryText}
           >
-            <Power size={11.5} strokeWidth={1.65} />
-          </button>
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              ctx.onDelete(id);
-            }}
-            className="nodrag mac-tb-btn flex h-5 w-5 cursor-pointer items-center justify-center hover:!text-[#E5484D]"
-            title="删除节点 (Delete)"
-          >
-            <Trash2 size={11.5} strokeWidth={1.65} />
-          </button>
+            {errorText
+              ? errorText
+              : visualState === "running" && runtime?.message
+                ? runtime.message
+                : summaryText}
+          </div>
         </div>
       </div>
 
-      {/* Essential Compact Body Summary */}
-      <div className="px-3 pt-0.5 pb-2">
-        <div
-          className="tabular-nums truncate pl-[10.5px] text-[11.5px] leading-snug"
-          style={{ color: "var(--mac-ink-2)" }}
-          title={summaryText}
+      {/* Uniform 24px Recessed Footer Strip (Zero-friction direct canvas import for file_input) */}
+      {data.kind === "file_input" && !isDisabled ? (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            ctx.onPickFilesForNode(id);
+          }}
+          className="nodrag nopan relative flex h-[24px] w-full shrink-0 cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-b-[12px] px-3 text-left text-[11px] transition-colors hover:bg-[var(--mac-blue-soft)]"
+          style={{
+            background: "var(--mac-surface-subtle)",
+            borderTop: "1px solid var(--mac-divider)",
+            color: uploadedFiles.length > 0 ? "var(--mac-ink-2)" : "var(--mac-blue)",
+          }}
+          title={uploadedFiles.length > 0 ? "点击继续添加或更换本地文件" : "点击选择本地文件，或直接将文件拖到此节点上"}
+          aria-label={uploadedFiles.length > 0 ? `更换或追加 ${data.label} 的本地文件` : `为 ${data.label} 导入本地文件`}
         >
-          {summaryText}
-        </div>
-
-        {visualState === "running" && runtime?.message && (
-          <div
-            className="mt-1 truncate pl-[10.5px] text-[10.5px]"
-            style={{ color: "var(--mac-blue)" }}
-            title={runtime.message}
+          <span className="tabular-nums truncate font-medium">
+            {uploadedFiles.length > 0
+              ? `已选 ${uploadedFiles.length} 个文件`
+              : "点击导入或拖入文件"}
+          </span>
+          <span
+            className="tabular-nums shrink-0 font-semibold"
+            style={{
+              color: uploadedFiles.length > 0 ? "var(--mac-blue)" : "var(--mac-orange)",
+            }}
           >
-            {runtime.message}
-          </div>
-        )}
-
-        {errorText && (
-          <div
-            className="mt-1 truncate pl-[10.5px] text-[10.5px] font-medium"
-            style={{ color: "var(--mac-red)" }}
-            title={errorText}
+            {uploadedFiles.length > 0 ? "追加" : "待导入"}
+          </span>
+        </button>
+      ) : (
+        <div
+          className="relative flex h-[24px] shrink-0 items-center justify-between gap-2 overflow-hidden rounded-b-[12px] px-3 text-[11px]"
+          style={{
+            background: "var(--mac-surface-subtle)",
+            borderTop: "1px solid var(--mac-divider)",
+            color: "var(--mac-ink-3)",
+          }}
+        >
+          <span
+            className="tabular-nums truncate"
+            style={{
+              color:
+                visualState === "running"
+                  ? "var(--mac-blue)"
+                  : visualState === "failed"
+                    ? "var(--mac-red)"
+                    : runtime?.outputs && runtime.outputs.length > 0
+                      ? "var(--mac-ink-2)"
+                      : "var(--mac-ink-3)",
+            }}
           >
-            {errorText}
-          </div>
-        )}
-      </div>
+            {visualState === "running"
+              ? "正在执行…"
+              : visualState === "failed"
+                ? "执行异常"
+                : runtime?.outputs && runtime.outputs.length > 0
+                  ? `已产出 ${runtime.outputs.length} 个文件`
+                  : idleFlowLabel}
+          </span>
 
-      {/* Endpoint & File Count Metadata Row */}
-      <div
-        className="relative flex h-[25px] items-center justify-between overflow-hidden rounded-b-[8px] px-3 text-[10.5px]"
-        style={{
-          background: "var(--mac-surface-subtle)",
-          borderTop: "1px solid var(--mac-divider)",
-          color: "var(--mac-ink-2)",
-        }}
-      >
-        <span className="truncate">
-          {data.kind === "file_input"
-            ? uploadedFiles.length > 0
-              ? `已选 ${uploadedFiles.length} 文件`
-              : "输入起点"
-            : def.inputType
-              ? `入 ${MEDIA_LABELS[def.inputType]}${def.multiInput ? "+" : ""}`
-              : "输入起点"}
-        </span>
-        <span className="tabular-nums truncate">
-          {runtime?.outputs && runtime.outputs.length > 0
-            ? `产物 ${runtime.outputs.length}`
-            : outType
-              ? `出 ${MEDIA_LABELS[outType]}`
-              : "输出终点"}
-        </span>
+          {runtime?.outputs && runtime.outputs.length > 0 ? (
+            <span
+              className="tabular-nums shrink-0 font-medium"
+              style={{ color: "var(--mac-green)" }}
+            >
+              可预览
+            </span>
+          ) : !omitRedundantCategory ? (
+            <span className="shrink-0 font-medium">
+              {catStyle.label}
+            </span>
+          ) : null}
 
-        {/* Thin 2px real SSE execution progress strip while running */}
-        {visualState === "running" && (
-          <div
-            className="absolute right-0 bottom-0 left-0 h-[2px]"
-            style={{ background: "var(--mac-blue-soft)" }}
-          >
+          {/* Thin 2px real SSE execution progress strip while running */}
+          {visualState === "running" && (
             <div
-              className="h-full transition-[width] duration-200"
-              style={{
-                background: "var(--mac-blue)",
-                width: `${Math.max(8, Math.min(100, runtime?.progress || 12))}%`,
-              }}
-            />
-          </div>
-        )}
-      </div>
+              role="progressbar"
+              aria-label="节点执行进度"
+              aria-valuemin={0}
+              aria-valuemax={100}
+              aria-valuenow={Math.round(Math.max(0, Math.min(100, runtime?.progress || 0)))}
+              className="absolute right-0 bottom-0 left-0 h-[2px]"
+              style={{ background: "var(--mac-blue-soft)" }}
+            >
+              <div
+                className="h-full w-full origin-left transition-transform duration-200"
+                style={{
+                  background: "var(--mac-blue)",
+                  transform: `scaleX(${Math.max(8, Math.min(100, runtime?.progress || 12)) / 100})`,
+                }}
+              />
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Bottom Output Port (Vertical TB mode) */}
       {outType && isVertical && (
@@ -535,7 +606,7 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
         />
       )}
 
-      {/* Quick-Append Compatible Downstream Node Trigger */}
+      {/* Quick-Append Compatible Downstream Node Trigger (≥24px target; offset when node has outgoing edges so it never sits on top of the wire) */}
       {outType && !isDisabled && !ctx.connectingFrom && (
         <button
           type="button"
@@ -547,26 +618,31 @@ export const AtelierNode: React.FC<NodeProps<WorkflowNode>> = ({
               y: isVertical ? rect.bottom + 6 : rect.top + rect.height / 2,
             });
           }}
-          className={`nodrag nopan absolute z-20 flex h-[20px] w-[20px] cursor-pointer items-center justify-center rounded-full shadow-sm transition-all duration-150 hover:scale-110 ${
+          className={`nodrag nopan mac-node-float absolute z-20 flex h-[24px] w-[24px] cursor-pointer items-center justify-center rounded-full transition-[opacity,transform] duration-150 hover:scale-110 active:scale-95 ${
             selected
               ? "opacity-100"
-              : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100"
+              : "pointer-events-none opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100"
           } ${
             isVertical
-              ? "bottom-[-24px] left-1/2 -translate-x-1/2"
-              : "right-[-24px] top-1/2 -translate-y-1/2"
+              ? hasOutgoingEdges
+                ? "bottom-[-28px] left-[calc(50%+26px)] -translate-x-1/2"
+                : "bottom-[-28px] left-1/2 -translate-x-1/2"
+              : hasOutgoingEdges
+                ? "right-[-28px] top-[calc(50%+24px)] -translate-y-1/2"
+                : "right-[-28px] top-1/2 -translate-y-1/2"
           }`}
           style={{
-            background: "var(--mac-surface)",
-            border: "1px solid var(--mac-blue)",
+            borderColor: "var(--mac-blue)",
             color: "var(--mac-blue)",
           }}
           title="快捷接入兼容的下一步节点"
           aria-label="快捷接入兼容的下一步节点"
         >
-          <Plus size={12} strokeWidth={2.4} />
+          <Plus size={12.5} strokeWidth={2.4} aria-hidden="true" />
         </button>
       )}
     </div>
   );
 };
+
+export const AtelierNode = React.memo(AtelierNodeImpl);

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { getDownloadUrl, isTauriRuntime, TaskRecord } from "../api/client";
 import { useAppStore } from "../stores/useAppStore";
+import { useDialogFocusTrap } from "../utils/modalA11y";
 import { QuickLookModal } from "./preview/QuickLookModal";
 
 type TaskCategory = "all" | "doc" | "image" | "media";
@@ -51,10 +52,16 @@ function fmtBytes(bytes?: number | null): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const CLOCK_FORMATTER = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit",
+  minute: "2-digit",
+  second: "2-digit",
+  hour12: false,
+});
+
 function fmtClock(epochSec?: number): string {
   if (typeof epochSec !== "number" || !Number.isFinite(epochSec) || epochSec <= 0) return "";
-  const d = new Date(epochSec * 1000);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}:${String(d.getSeconds()).padStart(2, "0")}`;
+  return CLOCK_FORMATTER.format(new Date(epochSec * 1000));
 }
 
 function classifyTask(t: TaskRecord): Exclude<TaskCategory, "all"> {
@@ -79,18 +86,39 @@ const FILTER_OPTIONS: { id: TaskCategory; label: string }[] = [
  * Topbar-docked task history trigger & frosted popover drawer.
  * Docked inside the top utility bar so it NEVER occludes bottom-right action/download buttons.
  */
-export const TaskDrawer: React.FC = () => {
+interface TaskDrawerProps {
+  variant?: "atelier" | "workflow";
+}
+
+export const TaskDrawer: React.FC<TaskDrawerProps> = ({ variant = "atelier" }) => {
   const { tasks, cancelTaskById, removeTaskById, clearDoneTasks } = useAppStore();
   const [expanded, setExpanded] = useState(false);
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState<TaskCategory>("all");
   const [previewTask, setPreviewTask] = useState<TaskRecord | null>(null);
+  const [confirmClearDone, setConfirmClearDone] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
   const [anchor, setAnchor] = useState<{ top: number; right: number }>({
     top: 64,
     right: 20,
   });
+
+  useDialogFocusTrap(expanded, popoverRef, {
+    initialFocusRef: popoverRef,
+    restoreFocus: true,
+    trapTab: false,
+  });
+
+  useEffect(() => {
+    if (!expanded) {
+      setConfirmClearDone(false);
+      return;
+    }
+    if (!confirmClearDone) return;
+    const timer = window.setTimeout(() => setConfirmClearDone(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [expanded, confirmClearDone]);
 
   useEffect(() => {
     if (!expanded) return;
@@ -116,7 +144,11 @@ export const TaskDrawer: React.FC = () => {
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !previewTask) {
+        e.preventDefault();
         setExpanded(false);
+        window.requestAnimationFrame(() => {
+          triggerRef.current?.focus({ preventScroll: true });
+        });
       }
     };
     window.addEventListener("resize", syncPos);
@@ -166,6 +198,12 @@ export const TaskDrawer: React.FC = () => {
   const radius = 7;
   const circumference = 2 * Math.PI * radius;
   const strokeOffset = circumference - (avgProgress / 100) * circumference;
+  const triggerStatusLabel =
+    activeTasks.length > 0
+      ? hasDeterminateProgress
+        ? `任务记录：正在处理 ${activeTasks.length} 项，平均进度 ${avgProgress}%`
+        : `任务记录：正在处理 ${activeTasks.length} 项`
+      : `任务记录：已完成 ${doneCount} 项（共 ${tasks.length} 条）`;
 
   return (
     <>
@@ -173,23 +211,28 @@ export const TaskDrawer: React.FC = () => {
         ref={triggerRef}
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="btn-ghost-glass inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-[12px] font-medium sm:px-3"
-        style={{
-          background: expanded ? "var(--glass-elevated)" : undefined,
-          borderColor: expanded ? "var(--hairline-strong)" : undefined,
-          color: "var(--ink-primary)",
-        }}
-        title={
-          activeTasks.length > 0
-            ? `任务记录：正在处理 ${activeTasks.length} 项`
-            : `任务记录：已完成 ${doneCount} 项（共 ${tasks.length} 条）`
+        className={
+          variant === "workflow"
+            ? `mac-tb-btn inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap px-2 text-[12px] font-medium ${expanded ? "is-active" : ""}`
+            : "btn-ghost-glass inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-[12px] font-medium sm:h-9 sm:px-3"
         }
+        style={
+          variant === "workflow"
+            ? undefined
+            : {
+                background: expanded ? "var(--glass-elevated)" : undefined,
+                borderColor: expanded ? "var(--hairline-strong)" : undefined,
+                color: "var(--ink-primary)",
+              }
+        }
+        title={triggerStatusLabel}
+        aria-haspopup="dialog"
         aria-expanded={expanded}
-        aria-label="任务记录"
+        aria-label={triggerStatusLabel}
       >
         {activeTasks.length > 0 ? (
           hasDeterminateProgress ? (
-            <svg className="h-4 w-4 shrink-0 -rotate-90" viewBox="0 0 18 18">
+            <svg className="h-4 w-4 shrink-0 -rotate-90" viewBox="0 0 18 18" aria-hidden="true">
               <circle
                 cx="9"
                 cy="9"
@@ -212,13 +255,23 @@ export const TaskDrawer: React.FC = () => {
               />
             </svg>
           ) : (
-            <Loader2 size={14} className="shrink-0 animate-spin" style={{ color: "var(--zone-accent)" }} />
+            <Loader2
+              size={14}
+              className="shrink-0 animate-spin"
+              style={{ color: "var(--zone-accent)" }}
+              aria-hidden="true"
+            />
           )
         ) : (
-          <History size={14} className="shrink-0" style={{ color: "var(--ink-secondary)" }} />
+          <History
+            size={14}
+            className="shrink-0"
+            style={{ color: "var(--ink-secondary)" }}
+            aria-hidden="true"
+          />
         )}
 
-        <span className="tabular-nums hidden xl:inline">
+        <span className="tabular-nums hidden 2xl:inline">
           {activeTasks.length > 0
             ? hasDeterminateProgress
               ? `处理中 ${avgProgress}%`
@@ -227,16 +280,16 @@ export const TaskDrawer: React.FC = () => {
         </span>
 
         <span
-          className="tabular-nums inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[10.5px] font-semibold"
+          className="tabular-nums inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-[11px] font-semibold"
           style={{
             background:
               activeTasks.length > 0
                 ? "var(--zone-accent-soft)"
-                : "rgba(16, 185, 129, 0.14)",
+                : "var(--status-ok-soft)",
             color:
               activeTasks.length > 0
                 ? "var(--zone-accent)"
-                : "rgb(5, 150, 105)",
+                : "var(--status-ok)",
           }}
         >
           {activeTasks.length > 0 ? activeTasks.length : doneCount || tasks.length}
@@ -250,11 +303,13 @@ export const TaskDrawer: React.FC = () => {
             ref={popoverRef}
             role="dialog"
             aria-label="任务记录"
-            className="glass-floating animate-spring-pop fixed z-[95] flex w-[430px] max-w-[calc(100vw-24px)] flex-col overflow-hidden rounded-[22px]"
+            tabIndex={-1}
+            className="glass-floating mac-origin-pop fixed z-[95] flex w-[430px] max-w-[calc(100vw-24px)] flex-col overscroll-contain overflow-hidden rounded-[22px] outline-none"
             style={{
               top: anchor.top,
               right: anchor.right,
               maxHeight: "min(560px, calc(100vh - 88px))",
+              transformOrigin: "top right",
             }}
           >
             {/* Header */}
@@ -281,17 +336,48 @@ export const TaskDrawer: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-1">
-                {tasks.some((t) => ["done", "error", "cancelled"].includes(t.status)) && (
-                  <button
-                    type="button"
-                    onClick={() => void clearDoneTasks()}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
-                    style={{ color: "var(--ink-secondary)" }}
-                  >
-                    <Trash2 size={12} />
-                    清空已完成
-                  </button>
-                )}
+                {tasks.some((t) => ["done", "error", "cancelled"].includes(t.status)) &&
+                  (confirmClearDone ? (
+                    <div
+                      role="group"
+                      aria-label="确认清空已完成记录"
+                      className="inline-flex items-center gap-1 rounded-full px-1 py-0.5"
+                      style={{
+                        background: "var(--status-err-soft)",
+                        border: "1px solid var(--status-err-border)",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setConfirmClearDone(false);
+                          void clearDoneTasks();
+                        }}
+                        className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-semibold transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                        style={{ color: "var(--status-err)" }}
+                      >
+                        确认清空？
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmClearDone(false)}
+                        className="cursor-pointer rounded-full px-1.5 py-0.5 text-[11px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
+                        style={{ color: "var(--ink-secondary)" }}
+                      >
+                        取消
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearDone(true)}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 text-[11.5px] transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.06]"
+                      style={{ color: "var(--ink-secondary)" }}
+                    >
+                      <Trash2 size={12} aria-hidden="true" />
+                      清空已完成
+                    </button>
+                  ))}
                 <button
                   type="button"
                   onClick={() => setExpanded(false)}
@@ -300,7 +386,7 @@ export const TaskDrawer: React.FC = () => {
                   title="关闭 (Esc)"
                   aria-label="关闭任务记录"
                 >
-                  <X size={14} />
+                  <X size={14} aria-hidden="true" />
                 </button>
               </div>
             </div>
@@ -314,30 +400,33 @@ export const TaskDrawer: React.FC = () => {
               }}
             >
               <div
-                className="flex items-center gap-2 rounded-full px-3 py-1.5"
+                className="flex items-center gap-2 rounded-full px-3 py-1.5 focus-within:ring-2 focus-within:ring-[var(--focus-ring)]"
                 style={{
                   background: "var(--glass-well)",
                   border: "1px solid var(--hairline)",
                 }}
               >
-                <Search size={13} style={{ color: "var(--ink-muted)" }} />
+                <Search size={13} style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
                 <input
                   type="text"
+                  name="task-search"
+                  autoComplete="off"
+                  aria-label="搜索文件名或任务名称"
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="搜索文件名或任务名称..."
-                  className="w-full bg-transparent text-[12px]"
+                  placeholder="搜索文件名或任务名称…"
+                  className="w-full bg-transparent text-[12px] [&:focus-visible]:shadow-none"
                   style={{ color: "var(--ink-primary)" }}
                 />
                 {query && (
                   <button
                     type="button"
                     onClick={() => setQuery("")}
-                    className="cursor-pointer opacity-60 hover:opacity-100"
+                    className="cursor-pointer rounded-full opacity-60 hover:opacity-100"
                     style={{ color: "var(--ink-muted)" }}
                     aria-label="清空搜索"
                   >
-                    <X size={12} />
+                    <X size={12} aria-hidden="true" />
                   </button>
                 )}
               </div>
@@ -349,13 +438,13 @@ export const TaskDrawer: React.FC = () => {
                     <button
                       key={opt.id}
                       type="button"
+                      aria-pressed={active}
                       onClick={() => setCategory(opt.id)}
-                      className="cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors"
-                      style={{
-                        background: active ? "var(--glass-elevated)" : "transparent",
-                        color: active ? "var(--ink-primary)" : "var(--ink-muted)",
-                        border: active ? "1px solid var(--hairline-strong)" : "1px solid transparent",
-                      }}
+                      className={`cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                        active
+                          ? "border border-[var(--hairline-strong)] bg-[var(--glass-elevated)] text-[var(--ink-primary)]"
+                          : "border border-transparent bg-transparent text-[var(--ink-muted)] hover:bg-black/[0.045] hover:text-[var(--ink-primary)] dark:hover:bg-white/[0.06]"
+                      }`}
                     >
                       {opt.label}
                     </button>
@@ -366,7 +455,7 @@ export const TaskDrawer: React.FC = () => {
 
             {/* Task List */}
             <div
-              className="min-h-0 flex-1 divide-y overflow-y-auto"
+              className="min-h-0 flex-1 divide-y overscroll-contain overflow-y-auto"
               style={{ borderColor: "var(--hairline)" }}
             >
               {filteredTasks.length === 0 ? (
@@ -397,11 +486,12 @@ export const TaskDrawer: React.FC = () => {
                         : `${t.elapsed_sec.toFixed(1)}s`
                       : "";
                   const timeLabel = fmtClock(t.updated_at || t.created_at);
+                  const statusText = t.error ? t.error : t.message;
 
                   return (
                     <div
                       key={t.task_id}
-                      className="px-4 py-3"
+                      className="px-4 py-3 [content-visibility:auto] [contain-intrinsic-size:auto_72px]"
                       style={{ borderColor: "var(--hairline)" }}
                     >
                       <div className="flex items-start justify-between gap-2.5">
@@ -412,6 +502,7 @@ export const TaskDrawer: React.FC = () => {
                                 size={12.5}
                                 strokeWidth={2.5}
                                 className="shrink-0 text-emerald-600 dark:text-emerald-400"
+                                aria-hidden="true"
                               />
                             )}
                             <span
@@ -450,13 +541,18 @@ export const TaskDrawer: React.FC = () => {
                                 {sizeLabel && <span className="tabular-nums">· {sizeLabel}</span>}
                                 {elapsedLabel && (
                                   <span className="tabular-nums inline-flex items-center gap-0.5">
-                                    · <Clock size={10} /> {elapsedLabel}
+                                    · <Clock size={10} aria-hidden="true" /> {elapsedLabel}
                                   </span>
                                 )}
                                 {timeLabel && <span className="tabular-nums">· {timeLabel}</span>}
                               </>
                             ) : (
-                              <span className="truncate">{t.error ? t.error : t.message}</span>
+                              <span
+                                className="line-clamp-2 break-words"
+                                title={statusText || undefined}
+                              >
+                                {statusText}
+                              </span>
                             )}
                           </div>
                         </div>
@@ -471,13 +567,13 @@ export const TaskDrawer: React.FC = () => {
                               title="取消任务"
                               aria-label="取消任务"
                             >
-                              <X size={13} />
+                              <X size={13} aria-hidden="true" />
                             </button>
                           )}
 
                           {t.status === "done" && outputMissing && (
                             <span
-                              className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                              className="rounded-full px-2 py-0.5 text-[11px] font-medium"
                               style={{
                                 background: "var(--glass-well)",
                                 color: "var(--ink-muted)",
@@ -499,7 +595,7 @@ export const TaskDrawer: React.FC = () => {
                                   title="预览成品"
                                   aria-label="预览成品"
                                 >
-                                  <Eye size={13} />
+                                  <Eye size={13} aria-hidden="true" />
                                 </button>
                               )}
                               {isTauriRuntime() && t.output_path && (
@@ -511,7 +607,7 @@ export const TaskDrawer: React.FC = () => {
                                   title="打开所在文件夹"
                                   aria-label="打开所在文件夹"
                                 >
-                                  <FolderOpen size={13} />
+                                  <FolderOpen size={13} aria-hidden="true" />
                                 </button>
                               )}
                               <a
@@ -519,7 +615,7 @@ export const TaskDrawer: React.FC = () => {
                                 download={cleanName || undefined}
                                 className="btn-espresso inline-flex h-7 items-center gap-1 rounded-full px-2.5 text-[11px] font-medium"
                               >
-                                <Download size={11.5} />
+                                <Download size={11.5} aria-hidden="true" />
                                 下载
                               </a>
                             </>
@@ -529,12 +625,12 @@ export const TaskDrawer: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => void removeTaskById(t.task_id)}
-                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full opacity-55 transition-all hover:bg-black/[0.06] hover:opacity-100 dark:hover:bg-white/[0.08]"
+                              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full opacity-55 transition-[background-color,opacity,transform] duration-150 hover:bg-black/[0.06] hover:opacity-100 focus-visible:opacity-100 active:scale-95 dark:hover:bg-white/[0.08]"
                               style={{ color: "var(--ink-secondary)" }}
                               title="移除此记录"
                               aria-label="移除此记录"
                             >
-                              <X size={12.5} />
+                              <X size={12.5} aria-hidden="true" />
                             </button>
                           )}
                         </div>
@@ -542,14 +638,24 @@ export const TaskDrawer: React.FC = () => {
 
                       {isActive && (
                         <div
+                          role="progressbar"
+                          aria-label={`${cleanName || cleanDisplayName(t.title)} 任务进度`}
+                          aria-valuemin={0}
+                          aria-valuemax={100}
+                          aria-valuenow={
+                            hasRealPct
+                              ? Math.round(Math.min(100, Math.max(0, t.progress)))
+                              : undefined
+                          }
                           className="mt-2 h-[3px] w-full overflow-hidden rounded-full"
                           style={{ background: "var(--glass-well)" }}
                         >
                           {hasRealPct ? (
                             <div
-                              className="h-full rounded-full transition-all duration-300"
+                              className="h-full w-full rounded-full transition-transform duration-200 ease-out"
                               style={{
-                                width: `${Math.min(100, t.progress)}%`,
+                                transform: `scaleX(${Math.min(100, Math.max(0, t.progress)) / 100})`,
+                                transformOrigin: "left",
                                 background: "var(--zone-accent)",
                               }}
                             />

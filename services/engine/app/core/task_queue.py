@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from app.core.config import atomic_write_json, config
+from app.core.context import DEFAULT_DESKTOP_OWNER, get_current_owner_id
 from app.core.proc_utils import kill_process_tree
 
 _TERMINAL_STATUSES = {"done", "error", "cancelled"}
@@ -45,11 +46,16 @@ class TaskCancelledError(Exception):
     """Raised when a running task is cancelled by the user."""
 
 
+class TaskLimitExceededError(Exception):
+    """Raised when a cloud user exceeds the concurrent active task quota."""
+
+
 @dataclass
 class TaskRecord:
     task_id: str
     kind: str
     title: str
+    owner_id: str = DEFAULT_DESKTOP_OWNER
     status: str = "queued"  # queued | running | done | error | cancelled
     progress: float = 0.0
     message: str = "等待处理..."
@@ -82,6 +88,7 @@ class TaskRecord:
                 output_exists = Path(self.output_path).is_file()
             except OSError:
                 output_exists = False
+        hide_host_paths = config.is_cloud_mode
         return {
             "task_id": self.task_id,
             "kind": self.kind,
@@ -89,9 +96,9 @@ class TaskRecord:
             "status": self.status,
             "progress": round(float(self.progress), 1),
             "message": self.message,
-            "output_path": self.output_path,
+            "output_path": None if hide_host_paths else self.output_path,
             "output_name": self.output_name,
-            "output_dir": str(Path(self.output_path).parent) if self.output_path else None,
+            "output_dir": None if hide_host_paths else (str(Path(self.output_path).parent) if self.output_path else None),
             "output_exists": output_exists,
             "input_size_bytes": self.input_size_bytes,
             "output_size_bytes": self.output_size_bytes,
@@ -182,25 +189,56 @@ class TaskQueue:
         output_path: Optional[Path] = None,
         output_name: Optional[str] = None,
         input_size_bytes: Optional[int] = None,
+        owner_id: Optional[str] = None,
     ) -> TaskRecord:
         task_id = uuid.uuid4().hex[:12]
         return TaskRecord(
             task_id=task_id,
             kind=kind,
             title=title,
+            owner_id=owner_id or get_current_owner_id(),
             output_path=str(output_path) if output_path else None,
             output_name=output_name,
             input_size_bytes=input_size_bytes,
         )
 
-    def get_task(self, task_id: str) -> Optional[TaskRecord]:
-        with self._lock:
-            return self._tasks.get(task_id)
+    @staticmethod
+    def _owner_matches(rec: TaskRecord, owner_id: Optional[str]) -> bool:
+        if not config.is_cloud_mode:
+            return True
+        effective_owner = owner_id or get_current_owner_id()
+        return rec.owner_id == effective_owner
 
-    def list_tasks(self) -> List[Dict[str, Any]]:
+    def get_task(self, task_id: str, owner_id: Optional[str] = None) -> Optional[TaskRecord]:
         with self._lock:
-            ordered = sorted(self._tasks.values(), key=lambda t: t.created_at, reverse=True)
+            rec = self._tasks.get(task_id)
+            if rec is None or not self._owner_matches(rec, owner_id):
+                return None
+            return rec
+
+    def list_tasks(self, owner_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        with self._lock:
+            ordered = sorted(
+                (t for t in self._tasks.values() if self._owner_matches(t, owner_id)),
+                key=lambda t: t.created_at,
+                reverse=True,
+            )
             return [t.to_dict() for t in ordered]
+
+    def prune_expired_cloud_tasks(self, max_age_seconds: float) -> int:
+        """Drop expired terminal task records in cloud mode to bound memory."""
+        cutoff = time.time() - max(60.0, float(max_age_seconds))
+        with self._lock:
+            expired = [
+                tid
+                for tid, rec in self._tasks.items()
+                if rec.status in _TERMINAL_STATUSES and (rec.finished_at or rec.updated_at) < cutoff
+            ]
+            for tid in expired:
+                self._tasks.pop(tid, None)
+            if expired:
+                self._version += 1
+            return len(expired)
 
     def active_protected_paths(self) -> List[Path]:
         """Return output paths belonging to queued/running tasks so GC never deletes them."""
@@ -222,7 +260,7 @@ class TaskQueue:
             self._tasks.pop(overflow.task_id, None)
 
     def _save_history_locked(self) -> None:
-        if not self._persist:
+        if not self._persist or config.is_cloud_mode:
             return
         self._trim_terminal_history_locked()
         terminal = sorted(
@@ -326,10 +364,10 @@ class TaskQueue:
                 except Exception:  # noqa: BLE001
                     pass
 
-    def cancel_task(self, task_id: str) -> bool:
+    def cancel_task(self, task_id: str, owner_id: Optional[str] = None) -> bool:
         with self._lock:
             rec = self._tasks.get(task_id)
-            if not rec:
+            if not rec or not self._owner_matches(rec, owner_id):
                 return False
             if rec.status in {"done", "error", "cancelled"} or rec.cancel_event.is_set():
                 return True
@@ -352,28 +390,45 @@ class TaskQueue:
                 pass
         return True
 
-    def delete_task(self, task_id: str) -> bool:
+    def delete_task(self, task_id: str, owner_id: Optional[str] = None) -> bool:
         with self._lock:
             rec = self._tasks.get(task_id)
-            if not rec or rec.status not in {"done", "error", "cancelled"}:
+            if not rec or not self._owner_matches(rec, owner_id) or rec.status not in {"done", "error", "cancelled"}:
                 return False
             del self._tasks[task_id]
             self._version += 1
             self._save_history_locked()
             return True
 
-    def clear_finished(self) -> int:
+    def clear_finished(self, owner_id: Optional[str] = None) -> int:
         with self._lock:
             to_delete = [
                 tid
                 for tid, rec in self._tasks.items()
-                if rec.status in {"done", "error", "cancelled"}
+                if rec.status in {"done", "error", "cancelled"} and self._owner_matches(rec, owner_id)
             ]
             for tid in to_delete:
                 del self._tasks[tid]
             self._version += 1
             self._save_history_locked()
             return len(to_delete)
+
+    def _active_count_for_owner_locked(self, owner_id: str) -> int:
+        return sum(
+            1
+            for rec in self._tasks.values()
+            if rec.owner_id == owner_id and rec.status not in _TERMINAL_STATUSES
+        )
+
+    def _enforce_owner_quota_locked(self, owner_id: str, adding: int) -> None:
+        if not config.is_cloud_mode:
+            return
+        limit = max(1, int(config.cloud_max_active_tasks_per_owner))
+        active = self._active_count_for_owner_locked(owner_id)
+        if active + adding > limit:
+            raise TaskLimitExceededError(
+                f"当前同时处理任务已达上限（最多 {limit} 个），请等待现有任务完成后再试"
+            )
 
     def submit(self, task: TaskRecord, fn: Callable[[TaskRecord, Path], None]) -> None:
         if task.output_path is None:
@@ -443,12 +498,15 @@ class TaskQueue:
                     )
 
         with self._lock:
+            self._enforce_owner_quota_locked(task.owner_id, 1)
             self._executor.submit(_runner)
             self._tasks[task.task_id] = task
             self._version += 1
 
     def submit_batch(self, jobs: list[tuple[TaskRecord, Callable[[TaskRecord, Path], None]]]) -> list[dict]:
         with self._lock:
+            if jobs:
+                self._enforce_owner_quota_locked(jobs[0][0].owner_id, len(jobs))
             # Workers acquire this lock before starting, so a scheduling failure
             # can discard the whole batch before any worker touches a file.
             try:
@@ -461,11 +519,13 @@ class TaskQueue:
                 raise
             return [task.to_dict() for task, _ in jobs]
 
-    async def stream_task(self, task_id: str) -> AsyncGenerator[str, None]:
+    async def stream_task(self, task_id: str, owner_id: Optional[str] = None) -> AsyncGenerator[str, None]:
         last_payload = ""
         while True:
             with self._lock:
                 rec = self._tasks.get(task_id)
+                if rec is not None and not self._owner_matches(rec, owner_id):
+                    rec = None
                 snapshot = rec.to_dict() if rec is not None else None
             if snapshot is None:
                 yield f"data: {json.dumps({'error': 'not_found'}, ensure_ascii=False)}\n\n"

@@ -1,0 +1,616 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-18T14:20:00+08:00",
+  "title": "Design System: OmniToolbox",
+  "extensions": {
+    "mode": "Operate",
+    "colorMeta": {
+      "espresso-top": {
+        "role": "primary",
+        "displayName": "Espresso CTA Top",
+        "canonical": "#3b322a",
+        "tonalRamp": ["#1f1914", "#2a231c", "#3b322a", "#52463c", "#746559", "#9c8d80", "#c8bdb3", "#f1ede8"]
+      },
+      "espresso-bottom": {
+        "role": "primary",
+        "displayName": "Espresso CTA Bottom",
+        "canonical": "#231e19",
+        "tonalRamp": ["#171310", "#231e19", "#362f28", "#4e453c", "#70655b", "#978b80", "#c4bbb2", "#efebe6"]
+      },
+      "espresso-cta-text": {
+        "role": "primary",
+        "displayName": "Espresso Ivory Ink",
+        "canonical": "#fbf8f3",
+        "tonalRamp": ["#26221c", "#423c33", "#645c50", "#898073", "#aea598", "#d2cac0", "#eae4dc", "#fbf8f3"]
+      },
+      "espresso-dark-top": {
+        "role": "primary",
+        "displayName": "Dark Mode Ivory CTA Top",
+        "canonical": "#f2eee6",
+        "tonalRamp": ["#25221d", "#403b33", "#615a4f", "#847c6f", "#a8a092", "#cbc4b8", "#e3ddd3", "#f2eee6"]
+      },
+      "espresso-dark-bottom": {
+        "role": "primary",
+        "displayName": "Dark Mode Ivory CTA Bottom",
+        "canonical": "#e2dcd1",
+        "tonalRamp": ["#24201a", "#3f3930", "#5f574b", "#82786a", "#a59b8c", "#c6beb0", "#e2dcd1", "#f4f1eb"]
+      },
+      "espresso-dark-text": {
+        "role": "primary",
+        "displayName": "Dark Mode CTA Charcoal Ink",
+        "canonical": "#1c1a18",
+        "tonalRamp": ["#141211", "#1c1a18", "#312e2a", "#4b4741", "#6c675f", "#928c84", "#beb8b0", "#edeae5"]
+      },
+      "alabaster-canvas-start": {
+        "role": "neutral",
+        "displayName": "Warm Alabaster Canvas Start",
+        "canonical": "#f3efe8",
+        "tonalRamp": ["#26231e", "#433d35", "#655e53", "#888073", "#aba395", "#cdc6ba", "#e4dfd5", "#f3efe8"]
+      },
+      "alabaster-canvas-end": {
+        "role": "neutral",
+        "displayName": "Warm Alabaster Canvas End",
+        "canonical": "#e7e1d7",
+        "tonalRamp": ["#24201a", "#403a31", "#61594d", "#847b6c", "#a79d8e", "#c9c0b2", "#e7e1d7", "#f5f2ec"]
+      },
+      "alabaster-stage": {
+        "role": "neutral",
+        "displayName": "Atelier Frosted Stage",
+        "canonical": "rgba(255, 253, 249, 0.72)",
+        "tonalRamp": ["#27241f", "#454038", "#686156", "#8c8478", "#b0a89b", "#d3ccc1", "#ebe6de", "#fffdf9"]
+      },
+      "alabaster-elevated": {
+        "role": "neutral",
+        "displayName": "Atelier Elevated Surface",
+        "canonical": "rgba(255, 254, 251, 0.92)",
+        "tonalRamp": ["#262420", "#44413a", "#676258", "#8b857a", "#afa99d", "#d3cec4", "#ece9e2", "#fffefb"]
+      },
+      "alabaster-sidebar": {
+        "role": "neutral",
+        "displayName": "Atelier Frosted Sidebar",
+        "canonical": "rgba(247, 244, 238, 0.64)",
+        "tonalRamp": ["#26231e", "#443f36", "#665f54", "#8a8275", "#aea699", "#d0c9bd", "#e7e2d9", "#f7f4ee"]
+      },
+      "alabaster-topbar": {
+        "role": "neutral",
+        "displayName": "Atelier Frosted Topbar",
+        "canonical": "rgba(243, 239, 232, 0.86)",
+        "tonalRamp": ["#26231e", "#433d35", "#655e53", "#888073", "#aba395", "#cdc6ba", "#e4dfd5", "#f3efe8"]
+      },
+      "alabaster-well": {
+        "role": "neutral",
+        "displayName": "Warm Recessed Well",
+        "canonical": "rgba(82, 68, 52, 0.058)",
+        "tonalRamp": ["#241d16", "#3d3126", "#524434", "#71604d", "#94826f", "#b8a898", "#dbd0c5", "#f4efea"]
+      },
+      "charcoal-canvas-start": {
+        "role": "neutral",
+        "displayName": "Obsidian Charcoal Start",
+        "canonical": "#1c1c1e",
+        "tonalRamp": ["#111113", "#1c1c1e", "#2e2e32", "#47474c", "#66666d", "#8d8d94", "#babac0", "#ebebf0"]
+      },
+      "charcoal-canvas-end": {
+        "role": "neutral",
+        "displayName": "Obsidian Charcoal End",
+        "canonical": "#141416",
+        "tonalRamp": ["#0d0d0f", "#141416", "#27272b", "#404046", "#606067", "#87878f", "#b6b6bc", "#eaeaf0"]
+      },
+      "charcoal-stage": {
+        "role": "neutral",
+        "displayName": "Dark Atelier Stage",
+        "canonical": "rgba(36, 36, 39, 0.78)",
+        "tonalRamp": ["#141417", "#242427", "#36363b", "#505057", "#707078", "#96969e", "#c2c2c8", "#ededf2"]
+      },
+      "charcoal-elevated": {
+        "role": "neutral",
+        "displayName": "Dark Elevated Surface",
+        "canonical": "rgba(48, 48, 52, 0.92)",
+        "tonalRamp": ["#17171a", "#26262a", "#303034", "#4a4a50", "#6a6a72", "#909098", "#bebec4", "#ececf1"]
+      },
+      "ink-primary": {
+        "role": "neutral",
+        "displayName": "Primary Espresso Ink",
+        "canonical": "#26211c",
+        "tonalRamp": ["#181411", "#26211c", "#3c352e", "#584f46", "#7a7065", "#a1978c", "#cbc3ba", "#f1ede8"]
+      },
+      "ink-secondary": {
+        "role": "neutral",
+        "displayName": "Secondary Warm Slate Ink",
+        "canonical": "#544c43",
+        "tonalRamp": ["#24201c", "#3d3730", "#544c43", "#685f55", "#887f74", "#aca399", "#d1cac2", "#f2efeb"]
+      },
+      "ink-muted": {
+        "role": "neutral",
+        "displayName": "Muted Limestone Ink",
+        "canonical": "#5f564c",
+        "tonalRamp": ["#26231f", "#413c36", "#5f564c", "#7a7268", "#92887d", "#b2a99f", "#d5cfc7", "#f3f0ec"]
+      },
+      "ink-primary-dark": {
+        "role": "neutral",
+        "displayName": "Dark Mode Primary Alabaster Ink",
+        "canonical": "#f2efe9",
+        "tonalRamp": ["#25231e", "#413d36", "#635d53", "#878073", "#aba497", "#cdc7bc", "#e4e0d8", "#f2efe9"]
+      },
+      "ink-secondary-dark": {
+        "role": "neutral",
+        "displayName": "Dark Mode Secondary Ink",
+        "canonical": "#c0bab0",
+        "tonalRamp": ["#24221e", "#3e3b35", "#5c5850", "#7c776e", "#999389", "#c0bab0", "#d4cfc8", "#f3f1ee"]
+      },
+      "ink-muted-dark": {
+        "role": "neutral",
+        "displayName": "Dark Mode Muted Ink",
+        "canonical": "#a6a096",
+        "tonalRamp": ["#23211e", "#3d3a35", "#5a564f", "#77726a", "#a6a096", "#b1aba3", "#d4cfc8", "#f3f1ee"]
+      },
+      "hairline-light": {
+        "role": "neutral",
+        "displayName": "Atelier Hairline Light",
+        "canonical": "rgba(74, 60, 44, 0.085)",
+        "tonalRamp": ["#221b13", "#392e21", "#4a3c2c", "#6a5946", "#8e7d69", "#b4a593", "#d8cdc0", "#f4efe8"]
+      },
+      "hairline-strong-light": {
+        "role": "neutral",
+        "displayName": "Atelier Strong Hairline Light",
+        "canonical": "rgba(74, 60, 44, 0.16)",
+        "tonalRamp": ["#221b13", "#392e21", "#4a3c2c", "#6a5946", "#8e7d69", "#b4a593", "#d8cdc0", "#f4efe8"]
+      },
+      "hairline-dark": {
+        "role": "neutral",
+        "displayName": "Atelier Hairline Dark",
+        "canonical": "rgba(255, 250, 244, 0.085)",
+        "tonalRamp": ["#26231f", "#433e38", "#655f57", "#898279", "#aea69d", "#d2cbc2", "#ece7e0", "#fffaf4"]
+      },
+      "mineral-terracotta": {
+        "role": "secondary",
+        "displayName": "Mineral Terracotta (PDF & Error)",
+        "canonical": "#87331e",
+        "tonalRamp": ["#3a1911", "#5e281b", "#87331e", "#b4533c", "#cb715b", "#de9785", "#eec4b9", "#f9ece8"]
+      },
+      "mineral-terracotta-dark": {
+        "role": "secondary",
+        "displayName": "Luminous Terracotta (Dark PDF & Error)",
+        "canonical": "#df846e",
+        "tonalRamp": ["#3e1d15", "#653124", "#8e4736", "#b8614c", "#df846e", "#eaa695", "#f4cbc1", "#fbf0ed"]
+      },
+      "mineral-slate": {
+        "role": "secondary",
+        "displayName": "Mineral Slate Blue (Word)",
+        "canonical": "#365b78",
+        "tonalRamp": ["#13222e", "#20384c", "#365b78", "#4f7796", "#7195b1", "#98b5cc", "#c4d7e6", "#ebf2f7"]
+      },
+      "mineral-slate-dark": {
+        "role": "secondary",
+        "displayName": "Luminous Slate Blue (Dark Word)",
+        "canonical": "#7aa9cc",
+        "tonalRamp": ["#162735", "#27435a", "#3d6382", "#5883a6", "#7aa9cc", "#9fc2dc", "#c7dceb", "#edf4f9"]
+      },
+      "mineral-ochre": {
+        "role": "secondary",
+        "displayName": "Mineral Ochre (PPT & Warning)",
+        "canonical": "#8a5310",
+        "tonalRamp": ["#3a250c", "#5e3d14", "#8a5310", "#b3762a", "#ca934c", "#ddb37b", "#eed5b3", "#f9f1e6"]
+      },
+      "mineral-ochre-dark": {
+        "role": "secondary",
+        "displayName": "Luminous Ochre (Dark PPT & Warning)",
+        "canonical": "#e0a960",
+        "tonalRamp": ["#3d290f", "#64441b", "#8f642c", "#ba8643", "#e0a960", "#eac188", "#f4dcba", "#fbf4ea"]
+      },
+      "mineral-plum": {
+        "role": "secondary",
+        "displayName": "Mineral Mauve Plum (Images)",
+        "canonical": "#6c4957",
+        "tonalRamp": ["#2c1d23", "#49313a", "#6c4957", "#7e5a68", "#9b7886", "#b99ca7", "#d9c6ce", "#f5eef0"]
+      },
+      "mineral-plum-dark": {
+        "role": "secondary",
+        "displayName": "Luminous Mauve Plum (Dark Images)",
+        "canonical": "#c099a8",
+        "tonalRamp": ["#2f2026", "#4f3740", "#71515d", "#94707e", "#c099a8", "#d2b4c0", "#e6d4dc", "#f7f0f3"]
+      },
+      "mineral-sage": {
+        "role": "secondary",
+        "displayName": "Mineral Forest Sage (Audio & Success)",
+        "canonical": "#2d6652",
+        "tonalRamp": ["#10261e", "#1c4234", "#2d6652", "#44836d", "#66a18c", "#8fc0ae", "#bedcd1", "#eaf4f0"]
+      },
+      "mineral-sage-dark": {
+        "role": "secondary",
+        "displayName": "Luminous Forest Sage (Dark Audio & Success)",
+        "canonical": "#6db39a",
+        "tonalRamp": ["#132b22", "#224a3b", "#356d59", "#4f9079", "#6db39a", "#93cab6", "#bfe0d4", "#ecf6f2"]
+      },
+      "mineral-espresso": {
+        "role": "secondary",
+        "displayName": "Warm Espresso Accent Bar (Settings)",
+        "canonical": "#6b5845",
+        "tonalRamp": ["#261e17", "#403428", "#584838", "#6b5845", "#8a7662", "#ad9b89", "#d2c5b8", "#f3eee9"]
+      },
+      "wf-slate-blue": {
+        "role": "primary",
+        "displayName": "Workflow Mineral Slate Blue (Light Accent)",
+        "canonical": "#2e6bb5",
+        "tonalRamp": ["#102440", "#1b3d6b", "#245491", "#2e6bb5", "#4c85cb", "#78a6dd", "#afcbee", "#e8f1fb"]
+      },
+      "wf-slate-blue-dark": {
+        "role": "primary",
+        "displayName": "Workflow Luminous Slate Blue (Dark Accent)",
+        "canonical": "#64a6f0",
+        "tonalRamp": ["#132844", "#214472", "#3464a3", "#4b85cf", "#64a6f0", "#8bc0f6", "#b8d9fa", "#ebf4fe"]
+      },
+      "wf-window-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Window Frame (Light)",
+        "canonical": "#f6f4f0",
+        "tonalRamp": ["#262420", "#43403a", "#656158", "#898479", "#ada79b", "#d0cbc0", "#e7e3db", "#f6f4f0"]
+      },
+      "wf-toolbar-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Unified Toolbar Vibrancy (Light)",
+        "canonical": "rgba(249, 248, 245, 0.78)",
+        "tonalRamp": ["#262522", "#44423d", "#66635c", "#8b877e", "#afa99f", "#d2cec6", "#eae7e1", "#f9f8f5"]
+      },
+      "wf-sidebar-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Full-Height Sidebar Vibrancy (Light)",
+        "canonical": "rgba(244, 242, 238, 0.78)",
+        "tonalRamp": ["#25231f", "#423f39", "#645f57", "#888277", "#aca69a", "#cfc9be", "#e6e2da", "#f4f2ee"]
+      },
+      "wf-inspector-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Inspector Vibrancy (Light)",
+        "canonical": "rgba(247, 245, 242, 0.86)",
+        "tonalRamp": ["#262420", "#43403b", "#656159", "#8a857a", "#aea89d", "#d1ccc2", "#e8e4dd", "#f7f5f2"]
+      },
+      "wf-canvas-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Crisp Paper Canvas (Light)",
+        "canonical": "#fcfbf9",
+        "tonalRamp": ["#262523", "#45433f", "#68655f", "#8c8982", "#b1ada5", "#d4d1ca", "#eceae5", "#fcfbf9"]
+      },
+      "wf-vibrant-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Floating Glass HUD & Popover (Light)",
+        "canonical": "rgba(255, 255, 255, 0.78)",
+        "tonalRamp": ["#242424", "#424242", "#666666", "#8a8a8a", "#b0b0b0", "#d4d4d4", "#ededed", "#ffffff"]
+      },
+      "wf-console-header": {
+        "role": "neutral",
+        "displayName": "Workflow Console Header (Light)",
+        "canonical": "rgba(246, 244, 240, 0.92)",
+        "tonalRamp": ["#262420", "#43403a", "#656158", "#898479", "#ada79b", "#d0cbc0", "#e7e3db", "#f6f4f0"]
+      },
+      "wf-console-body": {
+        "role": "neutral",
+        "displayName": "Workflow Console Body (Light)",
+        "canonical": "#faf9f7",
+        "tonalRamp": ["#262522", "#44423d", "#67645d", "#8b877f", "#b0aba2", "#d3cfc7", "#ebe8e2", "#faf9f7"]
+      },
+      "wf-statusbar-bg": {
+        "role": "neutral",
+        "displayName": "Workflow Statusbar (Light)",
+        "canonical": "rgba(245, 243, 239, 0.92)",
+        "tonalRamp": ["#25231f", "#434039", "#646057", "#888378", "#aca69a", "#d0cac0", "#e7e3db", "#f5f3ef"]
+      },
+      "wf-surface": {
+        "role": "neutral",
+        "displayName": "Workflow Node & Grouped Card Surface (Light)",
+        "canonical": "#ffffff",
+        "tonalRamp": ["#242424", "#424242", "#666666", "#8a8a8a", "#b0b0b0", "#d4d4d4", "#ededed", "#ffffff"]
+      },
+      "wf-surface-subtle": {
+        "role": "neutral",
+        "displayName": "Workflow Subtle Hover Surface (Light)",
+        "canonical": "#f7f6f3",
+        "tonalRamp": ["#262420", "#43413b", "#656259", "#89857b", "#ada89d", "#d1cdc3", "#e8e5de", "#f7f6f3"]
+      },
+      "wf-wire": {
+        "role": "neutral",
+        "displayName": "Workflow Neutral Wire (Light)",
+        "canonical": "#b9b4ac",
+        "tonalRamp": ["#252320", "#413e38", "#605b54", "#807a71", "#9e988f", "#b9b4ac", "#dad6d0", "#f5f3f0"]
+      },
+      "wf-window-bg-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Window Frame (Dark)",
+        "canonical": "#18181a",
+        "tonalRamp": ["#0f0f11", "#18181a", "#2b2b2f", "#45454b", "#65656d", "#8c8c94", "#babac0", "#ececf0"]
+      },
+      "wf-canvas-bg-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Obsidian Canvas (Dark)",
+        "canonical": "#151517",
+        "tonalRamp": ["#0d0d0f", "#151517", "#28282c", "#424248", "#62626a", "#898991", "#b8b8be", "#ebebf0"]
+      },
+      "wf-sidebar-bg-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Full-Height Sidebar Vibrancy (Dark)",
+        "canonical": "rgba(29, 29, 32, 0.80)",
+        "tonalRamp": ["#121215", "#1d1d20", "#303035", "#4a4a51", "#6a6a73", "#91919a", "#bebec5", "#ededf2"]
+      },
+      "wf-inspector-bg-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Inspector Vibrancy (Dark)",
+        "canonical": "rgba(30, 30, 34, 0.86)",
+        "tonalRamp": ["#121216", "#1e1e22", "#323238", "#4c4c54", "#6c6c76", "#93939d", "#c0c0c8", "#eeeef3"]
+      },
+      "wf-vibrant-bg-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Floating Glass HUD & Popover (Dark)",
+        "canonical": "rgba(38, 38, 43, 0.80)",
+        "tonalRamp": ["#16161a", "#26262b", "#3a3a41", "#54545d", "#75757f", "#9b9ba5", "#c6c6ce", "#f0f0f4"]
+      },
+      "wf-surface-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Node & Grouped Card Surface (Dark)",
+        "canonical": "#26262a",
+        "tonalRamp": ["#161619", "#26262a", "#3a3a40", "#54545c", "#75757e", "#9b9ba4", "#c6c6cd", "#f0f0f3"]
+      },
+      "wf-wire-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Neutral Wire (Dark)",
+        "canonical": "#6f6f77",
+        "tonalRamp": ["#1d1d20", "#343439", "#505057", "#6f6f77", "#8f8f97", "#b0b0b7", "#d4d4d9", "#f2f2f5"]
+      },
+      "wf-ink-1-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Primary Ink (Dark)",
+        "canonical": "#f3f2ef",
+        "tonalRamp": ["#252421", "#42403b", "#646159", "#88847a", "#aca89d", "#cfcbc2", "#e6e4de", "#f3f2ef"]
+      },
+      "wf-ink-2-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Secondary Ink (Dark)",
+        "canonical": "#c4c2bd",
+        "tonalRamp": ["#242321", "#3f3e3a", "#5f5d57", "#817f77", "#a19f98", "#c4c2bd", "#dbd9d5", "#f5f4f2"]
+      },
+      "wf-ink-3-dark": {
+        "role": "neutral",
+        "displayName": "Workflow Tertiary Ink (Dark)",
+        "canonical": "#a3a19c",
+        "tonalRamp": ["#232220", "#3d3c39", "#5b5955", "#767470", "#a3a19c", "#aeaca8", "#d2d0cd", "#f3f2f1"]
+      }
+    },
+    "typographyMeta": {
+      "page-title": {
+        "displayName": "Page Title",
+        "purpose": "Single studio H1 heading anchoring the active Atelier workspace (22px mobile / 26px sm+)."
+      },
+      "brand-title": {
+        "displayName": "Brand & Modal Title",
+        "purpose": "Sidebar brand wordmark (OmniToolbox), preview modal headers, and settings section headings."
+      },
+      "body-studio": {
+        "displayName": "Studio Body & Navigation Label",
+        "purpose": "Atelier sidebar items, studio subtitles, primary CTA buttons, and large segmented control tabs."
+      },
+      "workbench-control": {
+        "displayName": "Workbench Control & Node Title",
+        "purpose": "Optical-sized SF Pro Text controls across .wf-mac 52px toolbar, 252px sidebar, 280px grouped inspector, and 224px Shortcuts nodes."
+      },
+      "eyebrow": {
+        "displayName": "Mineral Zone Eyebrow",
+        "purpose": "Numbered uppercase zone eyebrow (e.g. 01 · PDF ATELIER) with tabular-nums and 0.14em tracking."
+      },
+      "metric-mono": {
+        "displayName": "Metric & Path Monospace",
+        "purpose": "Local file paths, execution console timestamps, SHA-256 manifests, and technical media metrics."
+      }
+    },
+    "shadows": [
+      {
+        "name": "atelier-glass-stage-light",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.78), 0 18px 46px -20px rgba(62, 48, 34, 0.13), 0 2px 6px rgba(62, 48, 34, 0.035)",
+        "purpose": "Primary frosted alabaster studio stage container (Light mode)."
+      },
+      {
+        "name": "atelier-glass-stage-dark",
+        "value": "inset 0 1px 0 rgba(255, 250, 244, 0.08), 0 24px 56px -22px rgba(0, 0, 0, 0.58), 0 2px 8px rgba(0, 0, 0, 0.28)",
+        "purpose": "Primary frosted charcoal studio stage container (Dark mode)."
+      },
+      {
+        "name": "atelier-glass-floating-light",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.75), 0 18px 44px -12px rgba(42, 32, 22, 0.18), 0 4px 12px -2px rgba(42, 32, 22, 0.07)",
+        "purpose": "Portal popovers (MacSelect, TaskDrawer, handoff menu) in Light mode."
+      },
+      {
+        "name": "atelier-cta-espresso",
+        "value": "inset 0 1px 0 rgba(255, 246, 234, 0.22), 0 10px 22px -8px rgba(38, 30, 22, 0.30), 0 2px 5px -1px rgba(0, 0, 0, 0.1)",
+        "purpose": "Tactile elevation for .btn-espresso primary actions."
+      },
+      {
+        "name": "wf-vibrant-hud-light",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 4px 16px -4px rgba(29, 27, 24, 0.10), 0 1px 3px rgba(29, 27, 24, 0.05)",
+        "purpose": "Floating top-center canvas HUD, zoom HUD, minimap frame, and hover quick-action pill (Light mode)."
+      },
+      {
+        "name": "wf-node-default-light",
+        "value": "0 1px 2px rgba(29, 27, 24, 0.05), 0 4px 12px -4px rgba(29, 27, 24, 0.08)",
+        "purpose": "Grounded crisp shadow on Shortcuts-style AtelierNode cards (Light mode)."
+      },
+      {
+        "name": "wf-node-default-dark",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 2px 5px rgba(0, 0, 0, 0.36), 0 8px 18px -6px rgba(0, 0, 0, 0.44)",
+        "purpose": "Elevated dark AtelierNode card with subtle 1px top specular rim highlight."
+      },
+      {
+        "name": "wf-node-selected",
+        "value": "0 0 0 2.5px rgba(46, 107, 181, 0.24), 0 6px 18px -6px rgba(46, 107, 181, 0.20)",
+        "purpose": "Restrained Mineral Slate Blue selection halo (non-neon) for active nodes."
+      },
+      {
+        "name": "wf-popover",
+        "value": "inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 14px 36px -8px rgba(29, 27, 24, 0.15), 0 2px 6px rgba(29, 27, 24, 0.06)",
+        "purpose": "Origin-aware Portal overlays (Document Title Popover and QuickAppendMenu)."
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "Punchy macOS ease-out for origin-aware popovers (165-170ms), press recovery (150-160ms), and crisp stage transitions."
+      },
+      {
+        "name": "ease-drawer",
+        "value": "cubic-bezier(0.32, 0.72, 0, 1)",
+        "purpose": "Zero-overshoot Apple sheet/drawer deceleration for modals (210ms), mobile drawer (240ms), sidebars/console, SegmentedControl, and MacToggle (200ms)."
+      },
+      {
+        "name": "ease-in-out",
+        "value": "cubic-bezier(0.77, 0, 0.175, 1)",
+        "purpose": "Natural acceleration/deceleration for on-screen sliding motion."
+      },
+      {
+        "name": "mac-press-feedback",
+        "value": "90ms-100ms ease-out",
+        "purpose": "Immediate pointer-down scale(0.96-0.97) tactile response across Atelier and .wf-mac buttons."
+      },
+      {
+        "name": "spotlight-instant",
+        "value": "0ms",
+        "purpose": "Zero animation on keyboard-initiated Ctrl+K SpotlightSearch (100+ times/day frequency rule)."
+      }
+    ],
+    "breakpoints": [
+      { "name": "sm", "value": "640px" },
+      { "name": "md", "value": "768px" },
+      { "name": "wf-undo-show", "value": "940px" },
+      { "name": "topbar-full-mid", "value": "960px" },
+      { "name": "lg", "value": "1024px" },
+      { "name": "wf-toolbar-icons", "value": "1140px" },
+      { "name": "topbar-full-desktop", "value": "1240px" },
+      { "name": "xl", "value": "1280px" },
+      { "name": "wf-switcher-full", "value": "1460px" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Atelier Primary Button (.btn-espresso)",
+      "kind": "button",
+      "refersTo": "atelier-button-primary",
+      "description": "Standalone studio primary action CTA in tactile Warm Espresso pill form.",
+      "html": "<button class=\"ds-btn-espresso\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><polygon points=\"6 3 20 12 6 21 6 3\"/></svg><span>开始处理 (3)</span></button>",
+      "css": ".ds-btn-espresso { position: relative; overflow: hidden; display: inline-flex; align-items: center; gap: 8px; padding: 10px 20px; border-radius: 9999px; border: 1px solid rgba(255,255,255,0.1); background: linear-gradient(180deg, var(--cta-bg-top, #3b322a) 0%, var(--cta-bg-bottom, #231e19) 100%); color: var(--cta-text, #fbf8f3); font: 600 13.5px/1.3 -apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"PingFang SC\", sans-serif; box-shadow: inset 0 1px 0 rgba(255,246,234,0.22), 0 10px 22px -8px rgba(38,30,22,0.30), 0 2px 5px -1px rgba(0,0,0,0.1); cursor: pointer; transition: transform 240ms cubic-bezier(0.34,1.38,0.64,1), box-shadow 220ms cubic-bezier(0.22,1,0.36,1); } .ds-btn-espresso:hover { transform: translateY(-1px) scale(1.012); box-shadow: inset 0 1px 0 rgba(255,248,238,0.30), 0 14px 28px -8px rgba(38,30,22,0.34); } .ds-btn-espresso:active { transform: scale(0.965); } .ds-btn-espresso:focus-visible { outline: none; box-shadow: 0 0 0 2.5px rgba(107,88,69,0.28); }"
+    },
+    {
+      "name": "Atelier Secondary Ghost Pill (.btn-ghost-glass)",
+      "kind": "button",
+      "refersTo": "atelier-button-ghost",
+      "description": "Restrained translucent secondary pill for live sample comparison and topbar utilities.",
+      "html": "<button class=\"ds-btn-ghost\" type=\"button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.9\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"2\"/><line x1=\"12\" y1=\"3\" x2=\"12\" y2=\"21\"/></svg><span>样张前后对比</span></button>",
+      "css": ".ds-btn-ghost { display: inline-flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 9999px; background: var(--glass-well, rgba(82,68,52,0.058)); color: var(--ink-primary, #26211c); border: 1px solid var(--hairline, rgba(74,60,44,0.085)); font: 500 12.5px/1.3 -apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"PingFang SC\", sans-serif; cursor: pointer; transition: background 180ms ease, border-color 180ms ease, transform 220ms cubic-bezier(0.34,1.38,0.64,1); } .ds-btn-ghost:hover { background: var(--glass-elevated, rgba(255,254,251,0.92)); border-color: var(--hairline-strong, rgba(74,60,44,0.16)); } .ds-btn-ghost:active { transform: scale(0.96); } .ds-btn-ghost:focus-visible { outline: none; box-shadow: 0 0 0 2.5px rgba(107,88,69,0.28); }"
+    },
+    {
+      "name": "Atelier Frosted Stage (GlassStage)",
+      "kind": "card",
+      "refersTo": "atelier-glass-stage",
+      "description": "Single primary warm alabaster frosted workspace surface per studio page (28px radius).",
+      "html": "<section class=\"ds-glass-stage\"><div class=\"ds-stage-eyebrow\"><span class=\"ds-stage-dot\"></span>01 · PDF ATELIER</div><div class=\"ds-stage-title\">PDF 体积压缩与文档归档</div><p class=\"ds-stage-sub\">拖入本地 PDF 文件或按 Ctrl+V 粘贴，全本地离线处理。</p></section>",
+      "css": ".ds-glass-stage { padding: 24px; border-radius: 28px; background: var(--glass-stage, rgba(255,253,249,0.72)); backdrop-filter: blur(16px) saturate(142%); border: 1px solid var(--glass-border, rgba(255,253,248,0.92)); box-shadow: inset 0 1px 0 rgba(255,255,255,0.78), 0 18px 46px -20px rgba(62,48,34,0.13), 0 2px 6px rgba(62,48,34,0.035); font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"PingFang SC\", sans-serif; } .ds-stage-eyebrow { display: inline-flex; align-items: center; gap: 6px; font-size: 10.5px; font-weight: 600; letter-spacing: 0.14em; color: #b4533c; font-variant-numeric: tabular-nums; } .ds-stage-dot { width: 6px; height: 6px; border-radius: 9999px; background: #b4533c; } .ds-stage-title { margin-top: 6px; font-size: 18px; font-weight: 600; letter-spacing: -0.02em; color: var(--ink-primary, #26211c); } .ds-stage-sub { margin-top: 6px; font-size: 13px; color: var(--ink-secondary, #685f55); }"
+    },
+    {
+      "name": "Atelier Segmented Control & Input",
+      "kind": "nav",
+      "refersTo": "atelier-input",
+      "description": "Measured sliding-thumb pill segmented control paired with crisp warm alabaster input.",
+      "html": "<div class=\"ds-atelier-row\"><div class=\"ds-seg\" role=\"tablist\"><button class=\"ds-seg-btn ds-is-active\" type=\"button\">文档工作室</button><button class=\"ds-seg-btn\" type=\"button\">图片工作室</button><button class=\"ds-seg-btn\" type=\"button\">音视频工作室</button></div><input class=\"ds-mac-input\" value=\"交付合集.pdf\" aria-label=\"输出文件名\" /></div>",
+      "css": ".ds-atelier-row { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Display\", \"PingFang SC\", sans-serif; } .ds-seg { display: inline-flex; align-items: center; padding: 4px; border-radius: 9999px; background: var(--glass-well, rgba(82,68,52,0.058)); border: 1px solid var(--hairline, rgba(74,60,44,0.085)); box-shadow: inset 0 1px 1.5px rgba(62,48,34,0.04); } .ds-seg-btn { padding: 6px 14px; border-radius: 9999px; border: 1px solid transparent; background: transparent; color: var(--ink-secondary, #685f55); font-size: 13px; font-weight: 500; cursor: pointer; transition: color 180ms ease; } .ds-seg-btn.ds-is-active { background: var(--glass-elevated, rgba(255,254,251,0.92)); border-color: var(--hairline, rgba(74,60,44,0.085)); color: var(--ink-primary, #26211c); font-weight: 600; box-shadow: 0 1px 4px rgba(52,40,26,0.08); } .ds-mac-input { padding: 7px 14px; border-radius: 9999px; background: rgba(255,254,251,0.76); color: var(--ink-primary, #26211c); border: 1px solid var(--hairline-strong, rgba(74,60,44,0.16)); font-size: 12.5px; box-shadow: inset 0 1px 2px rgba(62,48,34,0.035); transition: border-color 180ms ease, box-shadow 180ms ease; } .ds-mac-input:focus { outline: none; border-color: #6b5845; background: rgba(255,254,251,0.96); box-shadow: 0 0 0 3px rgba(107,88,69,0.28); }"
+    },
+    {
+      "name": "Workflow Primary Run CTA (.wf-mac .mac-primary-btn)",
+      "kind": "button",
+      "refersTo": "wf-button-primary",
+      "description": "Level 1 unified toolbar execution trigger (30px, 8px radius) bridging Atelier Espresso gradient into macOS geometry.",
+      "html": "<button class=\"ds-wf-primary\" type=\"button\"><svg width=\"11\" height=\"11\" viewBox=\"0 0 24 24\" fill=\"currentColor\"><polygon points=\"5 3 19 12 5 21 5 3\"/></svg><span>运行</span></button>",
+      "css": ".ds-wf-primary { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 14px; border-radius: 8px; border: 1px solid rgba(255,255,255,0.1); background: linear-gradient(180deg, var(--cta-bg-top, #3b322a) 0%, var(--cta-bg-bottom, #231e19) 100%); color: var(--cta-text, #fbf8f3); font: 600 12px/1 -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", sans-serif; box-shadow: 0 2px 8px -2px rgba(38,30,22,0.28), inset 0 1px 0 rgba(255,246,234,0.22); cursor: pointer; transition: filter 140ms ease, transform 90ms ease-out; } .ds-wf-primary:hover { filter: brightness(1.07); } .ds-wf-primary:active { transform: scale(0.97); } .ds-wf-primary:focus-visible { outline: none; box-shadow: 0 0 0 2.5px rgba(46,107,181,0.18), 0 0 0 1px #2e6bb5; }"
+    },
+    {
+      "name": "Workflow Secondary Push Button (.wf-mac .mac-push-btn)",
+      "kind": "button",
+      "refersTo": "wf-button-push",
+      "description": "Level 2 unmistakably clickable 7px macOS Sequoia push button for toolbar and inspector actions.",
+      "html": "<button class=\"ds-wf-push\" type=\"button\"><svg width=\"12\" height=\"12\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"3\" y=\"3\" width=\"7\" height=\"7\"/><rect x=\"14\" y=\"3\" width=\"7\" height=\"7\"/><rect x=\"14\" y=\"14\" width=\"7\" height=\"7\"/><rect x=\"3\" y=\"14\" width=\"7\" height=\"7\"/></svg><span>自动排版</span></button>",
+      "css": ".ds-wf-push { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 7px; background: var(--mac-surface, #ffffff); border: 1px solid var(--mac-border, rgba(29,27,24,0.125)); color: var(--mac-ink-1, #1d1b18); font: 500 12px/1 -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", sans-serif; box-shadow: 0 1px 1.5px rgba(29,27,24,0.04); cursor: pointer; transition: background-color 120ms ease, border-color 120ms ease, transform 90ms ease-out; } .ds-wf-push:hover { background: var(--mac-surface-subtle, #f7f6f3); border-color: var(--mac-border-strong, rgba(29,27,24,0.22)); } .ds-wf-push:active { background: rgba(29,27,24,0.10); transform: scale(0.97); } .ds-wf-push:focus-visible { outline: none; box-shadow: 0 0 0 2.5px rgba(46,107,181,0.12), 0 0 0 1px #2e6bb5; }"
+    },
+    {
+      "name": "Workflow Inspector Field (.wf-mac .mac-field)",
+      "kind": "input",
+      "refersTo": "wf-field",
+      "description": "Visibly editable 30px 7px-radius desktop form field inside a 10px Inset Grouped Card in the 280px WorkflowInspector.",
+      "html": "<label class=\"ds-wf-field-wrap\"><span class=\"ds-wf-field-label\">压缩档位 / 输出名称</span><input class=\"ds-wf-field\" value=\"交付合集_最终版\" /></label>",
+      "css": ".ds-wf-field-wrap { display: flex; flex-direction: column; gap: 4px; width: 236px; font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", sans-serif; } .ds-wf-field-label { font-size: 11px; color: var(--mac-ink-2, #5c5750); } .ds-wf-field { height: 30px; padding: 0 10px; border-radius: 7px; background: var(--mac-surface, #ffffff); border: 1px solid var(--mac-border, rgba(29,27,24,0.125)); color: var(--mac-ink-1, #1d1b18); font-size: 12px; box-shadow: inset 0 1px 1.5px rgba(29,27,24,0.03); transition: border-color 120ms ease, box-shadow 120ms ease; } .ds-wf-field:hover { border-color: var(--mac-border-strong, rgba(29,27,24,0.22)); } .ds-wf-field:focus { outline: none; border-color: #2e6bb5; box-shadow: 0 0 0 2.5px rgba(46,107,181,0.12); }"
+    },
+    {
+      "name": "Apple Shortcuts-Style Workflow Node Card (AtelierNode)",
+      "kind": "custom",
+      "refersTo": "wf-node-card",
+      "description": "Strict uniform 224x82px 13px-radius macOS Shortcuts action block with 26x26px colored icon badge, uniform 24px recessed status/flow strip, Mineral Slate Blue selection ring, hover-only GPU-light quick-action pill, and hollow/solid ports.",
+      "html": "<article class=\"ds-wf-node\"><span class=\"ds-port-in\" aria-hidden=\"true\"></span><div class=\"ds-wf-node-head\"><span class=\"ds-wf-node-badge\">A</span><div class=\"ds-wf-node-titles\"><div class=\"ds-wf-node-title\">视频提音</div><div class=\"ds-wf-node-sub\">WAV · 48 kHz</div></div><span class=\"ds-wf-badge-ok\">1.4s</span></div><span class=\"ds-port-out\" aria-hidden=\"true\"></span></article>",
+      "css": ".ds-wf-node { position: relative; width: 224px; padding: 10px 12px; border-radius: 13px; background: var(--mac-surface, #ffffff); border: 1.5px solid #2e6bb5; box-shadow: 0 0 0 2.5px rgba(46,107,181,0.24), 0 6px 18px -6px rgba(46,107,181,0.20); font-family: -apple-system, BlinkMacSystemFont, \"SF Pro Text\", \"PingFang SC\", sans-serif; } .ds-wf-node-head { display: flex; align-items: center; gap: 10px; } .ds-wf-node-badge { width: 26px; height: 26px; border-radius: 7px; background: #2d7a5e; color: #ffffff; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0; box-shadow: inset 0 1px 0 rgba(255,255,255,0.24); } .ds-wf-node-titles { min-width: 0; flex: 1; } .ds-wf-node-title { font-size: 13px; font-weight: 600; letter-spacing: -0.01em; color: var(--mac-ink-1, #1d1b18); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-wf-node-sub { margin-top: 2px; font-size: 11px; color: var(--mac-ink-2, #5c5750); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .ds-wf-badge-ok { flex-shrink: 0; padding: 2px 6px; border-radius: 9999px; background: rgba(45,122,94,0.12); color: #2d7a5e; font-size: 10px; font-weight: 600; font-variant-numeric: tabular-nums; } .ds-port-in { position: absolute; top: -5px; left: 50%; width: 9px; height: 9px; transform: translateX(-50%); border-radius: 9999px; background: #ffffff; border: 1.75px solid #2e6bb5; } .ds-port-out { position: absolute; bottom: -5px; left: 50%; width: 9px; height: 9px; transform: translateX(-50%); border-radius: 9999px; background: #2e6bb5; border: 1.75px solid #ffffff; box-shadow: 0 0 0 1px #2e6bb5; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "Warm Porcelain Workbench & Native macOS Sequoia Canvas（暖瓷案台与原生 macOS 工作流画布）",
+    "overview": "OmniToolbox 定位于 **Operate 模式（专业本地桌面效率工具）**。在此模式下，界面设计的唯一职责是让用户以最低认知摩擦完成真实的高频文件处理与流水线编排任务——工具退居幕后，信息层级、物理阻尼反馈、对齐精度与真实状态退无可退地站在台前。\n\n为同时胜任“单步沉浸式文件处理”与“高密度 DAG 自动化编排”两类桌面工作场景，本系统在代码层明确锁定并隔离了两套视觉体系（均完整支持浅色与深色双主题，**严禁混改**），并通过低暖微调中性色温与统一意式浓缩主按钮实现跨工作室切换零割裂：\n\n1. **体系 A · 独立工作室（Warm Alabaster / Atelier 暖瓷磨砂体系）**：覆盖文档工作室、图片工作室、音视频工作室、设置页与通用预览弹窗，采用暖瓷石膏底色、`GlassStage` 单舞台磨砂与 `.btn-espresso` 主按钮。\n2. **体系 B · 工作流工作室（`.wf-mac` Tinted macOS Vibrancy 原生 macOS Sequoia 体系）**：以 `.wf-mac` 为严格 CSS 作用域，采用全高半透明左侧栏、单行 `52px` 统一工具栏（含 Portal 文档标题弹出菜单与原生紧凑工作室分段器）、顶部悬浮毛玻璃画布 HUD、`224px / 13px` Apple Shortcuts 图标徽章节点卡、`280px` 系统设置式分组内嵌检查器、带橡皮筋阻尼的底部控制台与 `26px` 极简状态栏，配 1%–2% 微暖中性玻璃材质与矿物石板蓝主交互色（`#2e6bb5` / Dark `#64a6f0`）。",
+    "keyCharacteristics": [
+      "**Operate 模式优先**：熟悉感高于新奇感；固定像素字阶、等宽数字（`tabular-nums`）、清晰 `1px` 发丝边界与即刻 `90ms` 按压回弹反馈。",
+      "**双视觉体系严格边界 + 温和桥接**：独立工作室独享 Atelier 暖瓷磨砂语汇；工作流工作室独享 `.wf-mac` 原生 macOS Sequoia 材质与几何，通过微暖白平衡与意式浓缩主运行钮自然融洽。",
+      "**克制色彩与 Apple Shortcuts 识别度**：大面积背景保持极低饱和度中性材质；功能色彩收敛在 `26×26px` / `22×22px` 图标徽章、选中环与真实语义状态上。",
+      "**绝对真实与三信号无障碍**：零装饰性霓虹、零廉价浮卡、零虚构状态；完整响应 `prefers-reduced-motion`、`prefers-reduced-transparency` 与 `prefers-contrast: more`。"
+    ],
+    "rules": [
+      {
+        "name": "The Dual-System Boundary Rule",
+        "body": "独立工作室与工作流工作室通过色温微调与意式浓缩主按钮保持品牌连续性，但严格隔离渲染语汇：独立工作室仅消费 `:root` 的 `--glass-*`、`--ink-*`、`--zone-accent*` 与 Atelier 组件；工作流工作室必须全部落在 `.wf-mac` 容器内并消费 `--mac-*` 变量与 `.mac-vibrant-*` 原生 macOS 材质。唯一受控的跨区桥接是 `TrimTimelineModal`（Portal 外包 `.wf-mac`）。",
+        "section": "colors"
+      },
+      {
+        "name": "The 5% Mineral Pigment Rule",
+        "body": "彩色颜料在独立工作室严格受限于 ≤5% 功能点缀；在工作流工作室严格收束于 `26×26px` / `22×22px` Shortcuts 图标徽章、选中描边与真实语义徽章，严禁大面积高饱和卡片背景或彩虹渐变。",
+        "section": "colors"
+      },
+      {
+        "name": "The Semantic State Honesty Rule",
+        "body": "绿（Forest Sage）、橙（Ochre）、红（Terracotta）三种语义色只能绑定真实引擎健康、节点校验、任务执行或文件加密状态；禁止在静止空闲状态下使用高饱和色块博取注意力。",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Precision Rule",
+        "body": "所有会随状态变化或纵向成列对齐的数字（文件大小、页数、时长、码率、百分比进度、耗时、节点与连线计数、缩放比例、快捷键眉标编号）必须添加 `.tabular-nums`（`font-variant-numeric: tabular-nums`），杜绝进度跳动时的水平抖动。",
+        "section": "typography"
+      },
+      {
+        "name": "The Quiet Horizon Rule",
+        "body": "独立工作室坚持“每页一个 `GlassStage` 主舞台”，不在舞台内嵌套厚重浮卡；工作流工作室的半透明材质仅用于顶栏、侧栏、悬浮 HUD 与 Portal 弹层，主画布与控制台正文保持纯实底以维持 60fps 缩放拖拽与文字锐利度。",
+        "section": "elevation"
+      },
+      {
+        "name": "The Portal Escape Rule",
+        "body": "所有全屏预览弹窗、下拉列表与上下文弹层（含 `WorkflowZone` 文档标题弹出菜单、`QuickAppendMenu`、`MacSelect` 与全部预览模态框）必须经 `createPortal(..., document.body)` 挂载，防止被 `overflow: hidden` 或 `transform` 裁切。",
+        "section": "elevation"
+      },
+      {
+        "name": "The Animation Separation Rule",
+        "body": "纯材质类（`.mac-vibrant-hud`）绝不绑定带 `animation-fill-mode: both` 的入场动画，以免覆写依赖 `opacity-0 group-hover:opacity-100` 显隐的悬浮快捷条；入场动画统一通过显式修饰类 `.mac-hud-enter` 按需启用。",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "**Do** 严格锁定双视觉体系边界：独立工作室只使用 Atelier 暖瓷磨砂语汇；工作流工作室全部封装在 `.wf-mac` 作用域内并使用 `--mac-*`、`.mac-vibrant-*`、`7px–13px` 圆角与三级 `.mac-*` 按钮。",
+      "**Do** 保持 Operate 模式的清晰区域层级与即刻触感反馈：可编辑输入与次级推按按钮保留清晰 `1px` 边框与对比底面，点击给予 `90ms` 轻压缩放，焦点统一 `:focus-visible` 柔环。",
+      "**Do** 将高饱和色彩严控在独立工作室 ≤5% 标识区与工作流 `26×26px` / `22×22px` Shortcuts 图标徽章及真实状态徽章内，并在明暗双主题下同步校对对比度。",
+      "**Do** 在所有文件体积、页数、分辨率、音视频时长、进度百分比、耗时、节点数与缩放比例上使用 `.tabular-nums`，并严格绑定后端引擎真实返回值。",
+      "**Do** 将所有弹窗、下拉选单、文档标题菜单与快捷追加菜单经 `createPortal(..., document.body)` 挂载，提供 `Escape` 关闭与键盘导航。",
+      "**Do** 将材质类（`.mac-vibrant-hud`）与入场动画类（`.mac-hud-enter`）严格分离，并完整支持 `prefers-reduced-motion`、`prefers-reduced-transparency`、`prefers-contrast: more` 与 `html.theme-switching`。"
+    ],
+    "donts": [
+      "**Don't** 混改两套视觉体系：禁止把 `.glass-stage` 或 `28px` 大圆角浮卡塞进 `.wf-mac` 工作流面板，也禁止把 `--mac-*` 变量暴露到独立工作室主舞台。",
+      "**Don't** 在 `.wf-mac` 工作流组件中硬编码 `#007AFF`、`#2D6652`、`#E5484D` 等旧色值，一切交互与语义色必须消费 `--mac-*` CSS 变量。",
+      "**Don't** 使用花哨多色渐变、大面积饱和色块浮卡、沉重弥散阴影、霓虹发光节点边框或炫彩动画连线；也不要在节点卡片上堆砌常驻的“入/出”页脚噪音或常显悬浮快捷条。",
+      "**Don't** 在独立工作室 `GlassStage` 内层层嵌套浮卡，也不要在可横滚 `SegmentedControl` 容器上开启 `backdrop-filter`。",
+      "**Don't** 伪造假进度条、假缩略图、虚构耗时或对加密 PDF 强行请求 `/thumbnail`。",
+      "**Don't** 仅凭颜色区分端口兼容性或校验状态：连线兼容性必须保留非纯色的文字胶囊/虚线框提示，状态标签必须配以明确图标或中文状态文案。"
+    ]
+  }
+}

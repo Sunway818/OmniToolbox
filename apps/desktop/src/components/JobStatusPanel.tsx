@@ -29,9 +29,11 @@ import {
   TaskRecord,
 } from "../api/client";
 import { useAppStore, ZoneId } from "../stores/useAppStore";
+import { getScrollBehavior } from "../utils/modalA11y";
 import { InlineAudioPlayer } from "./preview/InlineAudioPlayer";
 import { OcrCompareModal } from "./preview/OcrCompareModal";
 import { QuickLookModal } from "./preview/QuickLookModal";
+import { copyTextToClipboard } from "../utils/clipboard";
 
 interface HandoffTarget {
   label: string;
@@ -53,10 +55,10 @@ function getHandoffTargets(ext: string, isEncrypted: boolean): HandoffTarget[] {
     return [
       { label: "PDF 体积压缩", zone: "doc-pdf", subAction: "pdf-compress" },
       { label: "PDF 拆分 · 旋转", zone: "doc-pdf", subAction: "pdf-split", singleFileMode: true },
-      { label: "PDF 添加水印", zone: "doc-pdf", subAction: "pdf-watermark" },
       { label: "PDF 加密保护", zone: "doc-pdf", subAction: "pdf-security", singleFileMode: true },
-      { label: "PDF 扫描件处理", zone: "doc-pdf", subAction: "pdf-scan" },
-      { label: "PDF 离线 OCR", zone: "doc-pdf", subAction: "pdf-ocr" },
+      { label: "PDF 添加水印", zone: "doc-pdf-enhance", subAction: "pdf-watermark" },
+      { label: "PDF 离线 OCR", zone: "doc-pdf-enhance", subAction: "pdf-ocr" },
+      { label: "PDF 扫描件处理", zone: "doc-pdf-enhance", subAction: "pdf-scan" },
       { label: "PDF 转 Word", zone: "doc-word", subAction: "pdf-to-word" },
       { label: "PDF 转高清图片", zone: "doc-images", subAction: "pdf-to-images" },
     ];
@@ -169,6 +171,8 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
     openUp: boolean;
   } | null>(null);
   const handoffMenuRef = useRef<HTMLDivElement>(null);
+  const handoffTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const handoffItemRefs = useRef<(HTMLButtonElement | null)[]>([]);
   const panelRef = useRef<HTMLDivElement>(null);
   const prevTaskSigRef = useRef<string>("");
   const taskSig = taskIds.join(",");
@@ -180,14 +184,14 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
     }
     if (prevTaskSigRef.current && prevTaskSigRef.current !== taskSig) {
       const id = window.requestAnimationFrame(() => {
-        panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        panelRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: "nearest" });
       });
       prevTaskSigRef.current = taskSig;
       return () => window.cancelAnimationFrame(id);
     }
     if (!prevTaskSigRef.current) {
       const id = window.requestAnimationFrame(() => {
-        panelRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        panelRef.current?.scrollIntoView({ behavior: getScrollBehavior(), block: "nearest" });
       });
       prevTaskSigRef.current = taskSig;
       return () => window.cancelAnimationFrame(id);
@@ -196,16 +200,65 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
 
   useEffect(() => {
     if (!handoffMenu) return;
+    handoffItemRefs.current = handoffItemRefs.current.slice(0, handoffMenu.targets.length);
+    const rafId = window.requestAnimationFrame(() => {
+      handoffItemRefs.current[0]?.focus({ preventScroll: true });
+    });
+
+    const closeAndRestoreFocus = () => {
+      setHandoffMenu(null);
+      window.requestAnimationFrame(() => {
+        if (handoffTriggerRef.current?.isConnected) {
+          handoffTriggerRef.current.focus({ preventScroll: true });
+        }
+      });
+    };
+
     const onDown = (e: MouseEvent) => {
-      if (handoffMenuRef.current?.contains(e.target as Node)) return;
+      const target = e.target as Node;
+      if (
+        handoffMenuRef.current?.contains(target) ||
+        handoffTriggerRef.current?.contains(target)
+      ) {
+        return;
+      }
       setHandoffMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setHandoffMenu(null);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeAndRestoreFocus();
+        return;
+      }
+      if (e.key === "Tab") {
+        setHandoffMenu(null);
+        return;
+      }
+      const items = handoffItemRefs.current.filter(
+        (el): el is HTMLButtonElement => Boolean(el),
+      );
+      if (items.length === 0) return;
+      const activeIdx = items.indexOf(document.activeElement as HTMLButtonElement);
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const nextIdx = activeIdx >= 0 ? (activeIdx + 1) % items.length : 0;
+        items[nextIdx]?.focus();
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = activeIdx >= 0 ? (activeIdx - 1 + items.length) % items.length : items.length - 1;
+        items[prevIdx]?.focus();
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        items[0]?.focus();
+      } else if (e.key === "End") {
+        e.preventDefault();
+        items[items.length - 1]?.focus();
+      }
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
     return () => {
+      window.cancelAnimationFrame(rafId);
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
@@ -239,6 +292,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
     task: TaskRecord,
     targets: HandoffTarget[],
   ) => {
+    handoffTriggerRef.current = e.currentTarget;
     if (handoffMenu?.task.task_id === task.task_id) {
       setHandoffMenu(null);
       return;
@@ -278,14 +332,11 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
       }
     }
     if (!textToCopy) return;
-    try {
-      await navigator.clipboard.writeText(textToCopy);
+    if (await copyTextToClipboard(textToCopy)) {
       setCopiedTaskId(task.task_id);
       window.setTimeout(() => {
         setCopiedTaskId((curr) => (curr === task.task_id ? null : curr));
       }, 2000);
-    } catch {
-      // ignore clipboard denial
     }
   };
 
@@ -298,6 +349,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
   return (
     <div
       ref={panelRef}
+      aria-live="polite"
       className="animate-float-in mt-5 space-y-3 pt-5"
       style={{ borderTop: "1px solid var(--hairline)" }}
     >
@@ -317,11 +369,15 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
               className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium disabled:opacity-50"
             >
               {batchBusy ? (
-                <Loader2 size={12} className="animate-spin" />
+                <Loader2 size={12} className="animate-spin" aria-hidden="true" />
               ) : (
-                <Archive size={12} />
+                <Archive size={12} aria-hidden="true" />
               )}
-              <span>打包下载全部 ({doneTasks.length})</span>
+              <span className="tabular-nums">
+                {batchBusy
+                  ? `正在打包 (${doneTasks.length})…`
+                  : `打包下载全部 (${doneTasks.length})`}
+              </span>
             </button>
           )}
           <button
@@ -341,7 +397,11 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
       </div>
 
       {handoffError && (
-        <div className="rounded-2xl border border-rose-500/20 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+        <div
+          role="alert"
+          aria-live="polite"
+          className="break-words rounded-2xl border border-rose-500/20 bg-rose-500/10 px-3.5 py-2 text-[12px] text-rose-700 dark:text-rose-300"
+        >
           {handoffError}
         </div>
       )}
@@ -409,12 +469,12 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         color: "var(--zone-accent)",
                       }}
                     >
-                      <Check size={14} strokeWidth={2.4} />
+                      <Check size={14} strokeWidth={2.4} aria-hidden="true" />
                     </span>
                   )}
                   {t.status === "error" && (
                     <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-rose-600/15 text-rose-700 dark:bg-rose-400/15 dark:text-rose-300">
-                      <AlertCircle size={14} />
+                      <AlertCircle size={14} aria-hidden="true" />
                     </span>
                   )}
                   {(isActive || t.status === "cancelled") && (
@@ -431,6 +491,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       <span
                         className="truncate text-[13.5px] font-semibold"
                         style={{ color: "var(--ink-primary)" }}
+                        title={displayTitle}
                       >
                         {displayTitle}
                       </span>
@@ -473,7 +534,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         ) : null}
                         {savedPct && Number(savedPct) >= 1 && (
                           <span
-                            className="tabular-nums rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
+                            className="tabular-nums rounded-full px-2 py-0.5 text-[11px] font-semibold"
                             style={{
                               background: "var(--zone-accent-soft)",
                               color: "var(--zone-accent)",
@@ -484,7 +545,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         )}
                         {t.kind === "ocr_extract" && (ocrRunPages > 0 || ocrNativePages > 0) && (
                           <span
-                            className="tabular-nums rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                            className="tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium"
                             style={{
                               background: "var(--glass-well)",
                               color: "var(--ink-secondary)",
@@ -502,7 +563,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           <button
                             type="button"
                             onClick={onForceOcr}
-                            className="cursor-pointer rounded-full px-2 py-0.5 text-[10.5px] font-medium underline decoration-dotted underline-offset-2 transition-opacity hover:opacity-80"
+                            className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium underline decoration-dotted underline-offset-2 transition-opacity hover:opacity-80"
                             style={{ color: "var(--zone-accent)" }}
                             title="若页面含内嵌图片文字未提取，可强制逐页重新识别"
                           >
@@ -511,7 +572,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         )}
                         {isOcrNoText && (
                           <span
-                            className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                            className="rounded-full px-2 py-0.5 text-[11px] font-medium"
                             style={{
                               background: "var(--glass-well)",
                               color: "var(--ink-secondary)",
@@ -526,30 +587,34 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                             className="tabular-nums inline-flex items-center gap-1"
                             style={{ color: "var(--ink-muted)" }}
                           >
-                            <Clock size={11} />
+                            <Clock size={11} aria-hidden="true" />
                             {t.elapsed_sec < 1
                               ? `${Math.round(t.elapsed_sec * 1000)}ms`
                               : `${t.elapsed_sec.toFixed(1)}s`}
                           </span>
                         )}
                       </div>
-                    ) : (
-                      <div
-                        className={`mt-0.5 truncate text-[12px] ${
-                          t.status === "error"
-                            ? "text-rose-700 dark:text-rose-300"
-                            : ""
-                        }`}
-                        style={{
-                          color:
+                    ) : (() => {
+                      const statusText = t.status === "error" ? t.error || t.message : t.message;
+                      return (
+                        <div
+                          title={statusText || undefined}
+                          className={`mt-0.5 break-words text-[12px] leading-snug ${
                             t.status === "error"
-                              ? undefined
-                              : "var(--ink-secondary)",
-                        }}
-                      >
-                        {t.status === "error" ? t.error || t.message : t.message}
-                      </div>
-                    )}
+                              ? "text-rose-700 dark:text-rose-300"
+                              : "line-clamp-2"
+                          }`}
+                          style={{
+                            color:
+                              t.status === "error"
+                                ? undefined
+                                : "var(--ink-secondary)",
+                          }}
+                        >
+                          {statusText}
+                        </div>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -560,7 +625,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       onClick={() => void cancelTaskById(t.task_id)}
                       className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-medium"
                     >
-                      <X size={13} />
+                      <X size={13} aria-hidden="true" />
                       取消
                     </button>
                   )}
@@ -570,6 +635,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       {isAudioOutput && (
                         <button
                           type="button"
+                          aria-expanded={auditionOpen}
                           onClick={() =>
                             setAuditionTaskId((curr) =>
                               curr === t.task_id ? null : t.task_id,
@@ -577,7 +643,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           }
                           className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium"
                         >
-                          <Play size={11} fill="currentColor" strokeWidth={0} />
+                          <Play size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                           {auditionOpen ? "收起试听" : "试听成品"}
                         </button>
                       )}
@@ -591,7 +657,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           }}
                           title="已启用打开密码保护，需解密后预览"
                         >
-                          <Lock size={11} />
+                          <Lock size={11} aria-hidden="true" />
                           AES-256 已加密
                         </span>
                       )}
@@ -602,7 +668,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           onClick={() => setPreviewTask(t)}
                           className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium"
                         >
-                          <Eye size={12} />
+                          <Eye size={12} aria-hidden="true" />
                           预览成品
                         </button>
                       )}
@@ -613,7 +679,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                           onClick={() => void openInFolder(t)}
                           className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium"
                         >
-                          <FolderOpen size={13} />
+                          <FolderOpen size={13} aria-hidden="true" />
                           目录
                         </button>
                       )}
@@ -629,21 +695,24 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         );
                         if (targets.length === 0) return null;
                         const busyThis = handoffBusyId === t.task_id;
+                        const menuOpenForThis = handoffMenu?.task.task_id === t.task_id;
                         return (
                           <button
                             type="button"
                             disabled={busyThis}
+                            aria-haspopup="menu"
+                            aria-expanded={menuOpenForThis}
                             onClick={(e) => openHandoffMenu(e, t, targets)}
                             className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-3 py-1.5 text-[12px] font-medium disabled:opacity-50"
                             title="直接将此成品送入下一个工具继续处理（无需重新上传）"
                           >
                             {busyThis ? (
-                              <Loader2 size={12} className="animate-spin" />
+                              <Loader2 size={12} className="animate-spin" aria-hidden="true" />
                             ) : (
-                              <Forward size={12} />
+                              <Forward size={12} aria-hidden="true" />
                             )}
-                            <span>继续处理</span>
-                            <ChevronDown size={11} className="opacity-70" />
+                            <span>{busyThis ? "正在发送…" : "继续处理"}</span>
+                            <ChevronDown size={11} className="opacity-70" aria-hidden="true" />
                           </button>
                         );
                       })()}
@@ -653,7 +722,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         onClick={onReprocess}
                         className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-[12px] font-medium"
                       >
-                        <RotateCcw size={12} />
+                        <RotateCcw size={12} aria-hidden="true" />
                         重新处理
                       </button>
 
@@ -662,7 +731,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         download={t.output_name || undefined}
                         className="btn-espresso inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-medium"
                       >
-                        <Download size={13} />
+                        <Download size={13} aria-hidden="true" />
                         下载
                       </a>
                     </>
@@ -674,7 +743,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       onClick={onReprocess}
                       className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-[12px] font-medium"
                     >
-                      <RotateCcw size={12} />
+                      <RotateCcw size={12} aria-hidden="true" />
                       重新处理
                     </button>
                   )}
@@ -683,14 +752,24 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
 
               {isActive && (
                 <div
+                  role="progressbar"
+                  aria-label="任务进度"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={
+                    hasRealProgress
+                      ? Math.round(Math.min(100, Math.max(0, t.progress)))
+                      : undefined
+                  }
                   className="mt-3 h-[3.5px] w-full overflow-hidden rounded-full"
                   style={{ background: "var(--glass-well)" }}
                 >
                   {hasRealProgress ? (
                     <div
-                      className="h-full rounded-full transition-all duration-300"
+                      className="h-full w-full rounded-full transition-transform duration-200 ease-out"
                       style={{
-                        width: `${Math.min(100, t.progress)}%`,
+                        transform: `scaleX(${Math.min(100, Math.max(0, t.progress)) / 100})`,
+                        transformOrigin: "left",
                         background: "var(--zone-accent)",
                       }}
                     />
@@ -734,13 +813,14 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                       className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium"
                       title="全屏左右对照：左侧原文件页面，右侧 OCR 识别结果"
                     >
-                      <Columns2 size={12} />
+                      <Columns2 size={12} aria-hidden="true" />
                       左右对照放大
                     </button>
                     {Number(t.meta.ocr_char_count ?? 0) > 0 && (
                       <>
                         <button
                           type="button"
+                          aria-expanded={Boolean(expandedOcrIds[t.task_id])}
                           onClick={() =>
                             setExpandedOcrIds((prev) => ({
                               ...prev,
@@ -751,12 +831,12 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         >
                           {expandedOcrIds[t.task_id] ? (
                             <>
-                              <ChevronUp size={12} />
+                              <ChevronUp size={12} aria-hidden="true" />
                               收起
                             </>
                           ) : (
                             <>
-                              <ChevronDown size={12} />
+                              <ChevronDown size={12} aria-hidden="true" />
                               展开更高
                             </>
                           )}
@@ -768,12 +848,12 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                         >
                           {copiedTaskId === t.task_id ? (
                             <>
-                              <Check size={12} />
+                              <Check size={12} aria-hidden="true" />
                               已复制全文
                             </>
                           ) : (
                             <>
-                              <Copy size={12} />
+                              <Copy size={12} aria-hidden="true" />
                               一键复制文字
                             </>
                           )}
@@ -786,7 +866,7 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
                   <pre
                     className={`${
                       expandedOcrIds[t.task_id] ? "max-h-[480px]" : "max-h-72"
-                    } overflow-y-auto whitespace-pre-wrap break-words rounded-[12px] p-3.5 font-sans text-[13px] leading-relaxed select-text transition-[max-height] duration-200`}
+                    } overscroll-contain overflow-y-auto whitespace-pre-wrap break-words rounded-[12px] p-3.5 font-sans text-[13px] leading-relaxed select-text`}
                     style={{
                       background: "var(--glass-elevated)",
                       color: "var(--ink-primary)",
@@ -818,7 +898,9 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
         createPortal(
           <div
             ref={handoffMenuRef}
-            className="glass-floating fixed z-[230] w-[188px] overflow-hidden rounded-[14px] p-1.5"
+            role="menu"
+            aria-label="送往下一工具"
+            className="glass-floating fixed z-[230] max-h-[320px] w-[188px] overscroll-contain overflow-y-auto rounded-[14px] p-1.5"
             style={{
               top: handoffMenu.top,
               left: handoffMenu.left,
@@ -826,22 +908,26 @@ export const JobStatusPanel: React.FC<JobStatusPanelProps> = ({
             }}
           >
             <div
-              className="px-2.5 py-1 text-[10.5px] font-semibold tracking-wider uppercase"
+              className="px-2.5 py-1 text-[11px] font-semibold tracking-wider uppercase"
               style={{ color: "var(--ink-muted)" }}
             >
               送往下一工具
             </div>
             <div className="space-y-0.5">
-              {handoffMenu.targets.map((target) => (
+              {handoffMenu.targets.map((target, idx) => (
                 <button
                   key={`${target.zone}-${target.subAction || ""}`}
+                  ref={(el) => {
+                    handoffItemRefs.current[idx] = el;
+                  }}
                   type="button"
+                  role="menuitem"
                   onClick={() => void executeHandoff(handoffMenu.task, target)}
                   className="flex w-full cursor-pointer items-center justify-between rounded-[8px] px-2.5 py-1.5 text-left text-[12.5px] font-medium transition-colors hover:bg-black/[0.05] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-primary)" }}
                 >
                   <span>{target.label}</span>
-                  <Forward size={11.5} className="opacity-45" />
+                  <Forward size={11.5} className="opacity-45" aria-hidden="true" />
                 </button>
               ))}
             </div>

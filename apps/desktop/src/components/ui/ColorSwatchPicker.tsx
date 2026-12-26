@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useId } from "react";
 
 const PRESET_COLORS = [
   { hex: "#1D1D1F", name: "深炭黑" },
@@ -19,16 +19,25 @@ export const ColorSwatchPicker: React.FC<ColorSwatchPickerProps> = ({
   value,
   onChange,
 }) => {
+  const groupLabelId = useId();
   const normalized = value.toUpperCase();
+  const isCustomActive = !PRESET_COLORS.some((c) => c.hex === normalized);
 
   return (
     <div className="inline-flex items-center gap-2 text-[13px]">
       {label && (
-        <span className="font-medium whitespace-nowrap" style={{ color: "var(--ink-secondary)" }}>
+        <span
+          id={groupLabelId}
+          className="font-medium whitespace-nowrap"
+          style={{ color: "var(--ink-secondary)" }}
+        >
           {label}
         </span>
       )}
       <div
+        role="radiogroup"
+        aria-labelledby={label ? groupLabelId : undefined}
+        aria-label={!label ? "选择颜色" : undefined}
         className="inline-flex items-center gap-1.5 rounded-full px-2 py-1"
         style={{
           background: "var(--glass-well)",
@@ -41,10 +50,12 @@ export const ColorSwatchPicker: React.FC<ColorSwatchPickerProps> = ({
             <button
               key={c.hex}
               type="button"
+              role="radio"
+              aria-checked={active}
               onClick={() => onChange(c.hex)}
               title={`${c.name} (${c.hex})`}
               aria-label={c.name}
-              className="h-5 w-5 cursor-pointer rounded-full transition-transform duration-150 hover:scale-110"
+              className="focus-ring-outline h-5 w-5 cursor-pointer rounded-full transition-transform duration-150 hover:scale-110"
               style={{
                 background: c.hex,
                 boxShadow: active
@@ -56,16 +67,19 @@ export const ColorSwatchPicker: React.FC<ColorSwatchPickerProps> = ({
         })}
 
         <label
-          className="relative ml-0.5 inline-flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full"
+          className="relative ml-0.5 inline-flex h-5 w-5 cursor-pointer items-center justify-center overflow-hidden rounded-full transition-transform duration-150 hover:scale-110 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--accent-bar)]"
           title="自定义颜色"
           style={{
             background:
               "conic-gradient(from 0deg, #ef4444, #f59e0b, #10b981, #3b82f6, #8b5cf6, #ef4444)",
-            boxShadow: "inset 0 0 0 1px rgba(0,0,0,0.16)",
+            boxShadow: isCustomActive
+              ? "0 0 0 2px var(--glass-elevated), 0 0 0 3.5px var(--zone-accent)"
+              : "inset 0 0 0 1px rgba(0,0,0,0.16)",
           }}
         >
           <input
             type="color"
+            name="custom-swatch-color"
             value={value}
             onChange={(e) => onChange(e.target.value)}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"

@@ -1,0 +1,59 @@
+services:
+  engine:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.engine
+    container_name: omnitoolbox-engine
+    restart: unless-stopped
+    init: true
+    environment:
+      OMNI_DEPLOY_MODE: "cloud"
+      OMNI_APP_EDITION: "public"
+      OMNI_HOST: "0.0.0.0"
+      OMNI_PORT: "18765"
+      OMNI_WORKSPACE_DIR: "/data/workspace"
+      OMNI_PROXY_HEADERS: "true"
+      OMNI_CLOUD_SECRET: "${OMNI_CLOUD_SECRET:-}"
+      OMNI_ALLOWED_ORIGINS: "${OMNI_ALLOWED_ORIGINS:-}"
+      OMNI_COOKIE_SECURE: "${OMNI_COOKIE_SECURE:-auto}"
+      OMNI_MAX_WORKERS: "${OMNI_MAX_WORKERS:-2}"
+      OMNI_MAX_FILE_MB: "${OMNI_MAX_FILE_MB:-100}"
+      OMNI_MAX_BATCH_MB: "${OMNI_MAX_BATCH_MB:-200}"
+      OMNI_MAX_ACTIVE_TASKS_PER_OWNER: "${OMNI_MAX_ACTIVE_TASKS_PER_OWNER:-4}"
+      OMNI_CLOUD_RETENTION_MINUTES: "${OMNI_CLOUD_RETENTION_MINUTES:-60}"
+      OMNI_RATE_LIMIT_RPM: "${OMNI_RATE_LIMIT_RPM:-60}"
+    volumes:
+      - omni_workspace:/data/workspace
+    # Keep engine private inside Docker network; all public traffic enters via `web`.
+    expose:
+      - "18765"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:18765/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+
+  web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    container_name: omnitoolbox-web
+    restart: unless-stopped
+    depends_on:
+      engine:
+        condition: service_healthy
+    environment:
+      SITE_ADDRESS: "${SITE_ADDRESS:-:80}"
+    # Private deployment: bind ONLY to host loopback (127.0.0.1), never expose publicly.
+    # Access via SSH local port forwarding: ssh -N -L 8080:127.0.0.1:8080 <user>@<server-ip>
+    ports:
+      - "127.0.0.1:${HTTP_PORT:-8080}:80"
+    volumes:
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  omni_workspace:
+  caddy_data:
+  caddy_config:

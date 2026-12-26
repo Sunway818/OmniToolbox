@@ -32,6 +32,8 @@ import {
   TaskRecord,
   UploadedFile,
 } from "../../api/client";
+import { getScrollBehavior, useDialogFocusTrap } from "../../utils/modalA11y";
+import { copyTextToClipboard } from "../../utils/clipboard";
 
 interface QuickLookModalProps {
   file?: UploadedFile | null;
@@ -77,7 +79,6 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
   const pageNodeRefs = useRef<Record<number, HTMLDivElement | null>>({});
   const programmaticScrollUntilRef = useRef<number>(0);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
 
   // Custom video player state
   const videoRef = useRef<HTMLVideoElement>(null);
@@ -105,11 +106,14 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       task?.meta?.needs_password,
   );
 
-  // Focus management & media teardown on open/close
+  const isOpen = Boolean(file || task);
+
+  // Accessible dialog focus trap & focus restoration
+  useDialogFocusTrap(isOpen, dialogRef);
+
+  // Media teardown on close / target switch
   useEffect(() => {
-    if (!file && !task) return;
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    requestAnimationFrame(() => dialogRef.current?.focus());
+    if (!isOpen) return;
     return () => {
       const v = videoRef.current;
       if (v) {
@@ -117,10 +121,8 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
         v.removeAttribute("src");
         v.load();
       }
-      prevFocusRef.current?.focus?.();
-      prevFocusRef.current = null;
     };
-  }, [targetKey, file, task]);
+  }, [targetKey, isOpen]);
 
   useEffect(() => {
     if (!file && !task) return;
@@ -216,13 +218,23 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
     return () => observer.disconnect();
   }, [info, viewMode, zoom]);
 
-  // Keyboard navigation (Esc, plus Left/Right in paged mode)
+  // Keyboard navigation (Esc, Left/Right in paged mode, Space/Arrows/M in video mode)
   useEffect(() => {
     if (!file && !task) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onClose();
-      } else if (info?.kind === "document" && viewMode === "paged" && info.page_count) {
+        return;
+      }
+      const target = e.target as HTMLElement | null;
+      const isTextField =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT");
+      if (isTextField) return;
+
+      if (info?.kind === "document" && viewMode === "paged" && info.page_count) {
         if (e.key === "ArrowLeft" && page > 1) {
           setPageLoading(true);
           setPage((p) => p - 1);
@@ -230,11 +242,34 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
           setPageLoading(true);
           setPage((p) => p + 1);
         }
+      } else if (info?.kind === "video") {
+        const v = videoRef.current;
+        if (!v) return;
+        const isInteractiveButton =
+          target?.tagName === "BUTTON" || target?.tagName === "A";
+        const isSlider = target?.getAttribute("role") === "slider";
+        if (e.key === " " && !isInteractiveButton) {
+          e.preventDefault();
+          if (v.paused) void v.play();
+          else v.pause();
+        } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && !isSlider) {
+          if (duration > 0) {
+            e.preventDefault();
+            const delta = e.key === "ArrowLeft" ? -5 : 5;
+            const next = Math.max(0, Math.min(duration, v.currentTime + delta));
+            v.currentTime = next;
+            setCurrentTime(next);
+          }
+        } else if (e.key === "m" || e.key === "M") {
+          e.preventDefault();
+          v.muted = !v.muted;
+          setMuted(v.muted);
+        }
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [file, task, info, viewMode, page, onClose]);
+  }, [file, task, info, viewMode, page, duration, onClose]);
 
   if (!file && !task) return null;
 
@@ -271,13 +306,14 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
       programmaticScrollUntilRef.current = Date.now() + 550;
       const root = scrollViewportRef.current;
       const node = pageNodeRefs.current[clamped];
+      const behavior = getScrollBehavior();
       if (root && node) {
         const rootRect = root.getBoundingClientRect();
         const nodeRect = node.getBoundingClientRect();
         const targetTop = Math.max(0, root.scrollTop + (nodeRect.top - rootRect.top) - 20);
-        root.scrollTo({ top: targetTop, behavior: "smooth" });
+        root.scrollTo({ top: targetTop, behavior });
       } else if (node) {
-        node.scrollIntoView({ behavior: "smooth", block: "start" });
+        node.scrollIntoView({ behavior, block: "start" });
       }
       return;
     }
@@ -317,11 +353,25 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
     setCurrentTime(ratio * duration);
   };
 
+  const seekVideoTo = (targetSec: number) => {
+    const v = videoRef.current;
+    if (!v || !duration) return;
+    const clamped = Math.max(0, Math.min(duration, targetSec));
+    v.currentTime = clamped;
+    setCurrentTime(clamped);
+  };
+
   const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const imgIntrinsicW =
+    file?.meta.width ||
+    (typeof task?.meta?.width === "number" && task.meta.width > 0 ? task.meta.width : 1200);
+  const imgIntrinsicH =
+    file?.meta.height ||
+    (typeof task?.meta?.height === "number" && task.meta.height > 0 ? task.meta.height : 800);
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[100] flex items-center justify-center p-4 sm:p-8"
+      className="mac-backdrop fixed inset-0 z-[100] flex items-center justify-center overscroll-contain p-4 sm:p-8"
       style={{
         background: "rgba(24, 20, 16, 0.36)",
         backdropFilter: "blur(14px)",
@@ -345,7 +395,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
         >
           <div className="flex min-w-0 items-center gap-3">
             <span
-              className="tabular-nums shrink-0 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
+              className="tabular-nums shrink-0 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wider"
               style={{
                 background: "var(--zone-accent-soft)",
                 color: "var(--zone-accent)",
@@ -373,8 +423,12 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               >
                 <button
                   type="button"
+                  aria-label="连续滚动"
+                  aria-pressed={viewMode === "scroll"}
                   onClick={() => switchViewMode("scroll")}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all"
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-[background-color,color] duration-150 ${
+                    viewMode === "scroll" ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  }`}
                   style={{
                     background:
                       viewMode === "scroll" ? "var(--glass-elevated)" : "transparent",
@@ -385,13 +439,17 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   }}
                   title="连续向下滚动浏览"
                 >
-                  <Rows3 size={12} />
+                  <Rows3 size={12} aria-hidden="true" />
                   <span className="hidden sm:inline">连续滚动</span>
                 </button>
                 <button
                   type="button"
+                  aria-label="逐页翻页"
+                  aria-pressed={viewMode === "paged"}
                   onClick={() => switchViewMode("paged")}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all"
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-[background-color,color] duration-150 ${
+                    viewMode === "paged" ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  }`}
                   style={{
                     background:
                       viewMode === "paged" ? "var(--glass-elevated)" : "transparent",
@@ -402,7 +460,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   }}
                   title="逐页翻页浏览"
                 >
-                  <BookOpen size={12} />
+                  <BookOpen size={12} aria-hidden="true" />
                   <span className="hidden sm:inline">逐页翻页</span>
                 </button>
               </div>
@@ -412,18 +470,16 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  void navigator.clipboard
-                    .writeText(textContent)
-                    .then(() => {
-                      setCopiedText(true);
-                      window.setTimeout(() => setCopiedText(false), 2000);
-                    })
-                    .catch(() => {});
+                  void copyTextToClipboard(textContent).then((ok) => {
+                    if (!ok) return;
+                    setCopiedText(true);
+                    window.setTimeout(() => setCopiedText(false), 2000);
+                  });
                 }}
                 className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
               >
-                {copiedText ? <Check size={13} /> : <Copy size={13} />}
-                <span>{copiedText ? "已复制全文" : "复制全文"}</span>
+                {copiedText ? <Check size={13} aria-hidden="true" /> : <Copy size={13} aria-hidden="true" />}
+                <span aria-live="polite">{copiedText ? "已复制全文" : "复制全文"}</span>
               </button>
             )}
 
@@ -437,26 +493,32 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               >
                 <button
                   type="button"
+                  aria-pressed={!imageCompare}
                   onClick={() => setImageCompare(false)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all"
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-[background-color,color] duration-150 ${
+                    !imageCompare ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  }`}
                   style={{
                     background: !imageCompare ? "var(--glass-elevated)" : "transparent",
                     color: !imageCompare ? "var(--ink-primary)" : "var(--ink-secondary)",
                   }}
                 >
-                  <ImageIcon size={12} />
+                  <ImageIcon size={12} aria-hidden="true" />
                   <span>成品预览</span>
                 </button>
                 <button
                   type="button"
+                  aria-pressed={imageCompare}
                   onClick={() => setImageCompare(true)}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-all"
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-[background-color,color] duration-150 ${
+                    imageCompare ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  }`}
                   style={{
                     background: imageCompare ? "var(--glass-elevated)" : "transparent",
                     color: imageCompare ? "var(--ink-primary)" : "var(--ink-secondary)",
                   }}
                 >
-                  <Columns2 size={12} />
+                  <Columns2 size={12} aria-hidden="true" />
                   <span>原图对比</span>
                 </button>
               </div>
@@ -470,29 +532,32 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.max(50, z - 15))}
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
                   title="缩小"
+                  aria-label="缩小"
                 >
-                  <ZoomOut size={14} />
+                  <ZoomOut size={14} aria-hidden="true" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setZoom(100)}
-                  className="tabular-nums w-11 cursor-pointer rounded-full py-0.5 text-center text-[11.5px] font-medium transition hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="tabular-nums w-11 cursor-pointer rounded-full py-0.5 text-center text-[11.5px] font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-primary)" }}
                   title="点击恢复 100% 适配"
+                  aria-label={`当前缩放 ${zoom}%，点击恢复 100% 适配`}
                 >
                   {zoom}%
                 </button>
                 <button
                   type="button"
                   onClick={() => setZoom((z) => Math.min(220, z + 15))}
-                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
                   title="放大"
+                  aria-label="放大"
                 >
-                  <ZoomIn size={14} />
+                  <ZoomIn size={14} aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -502,8 +567,9 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               onClick={onClose}
               className="btn-ghost-glass flex h-9 w-9 cursor-pointer items-center justify-center rounded-full"
               title="关闭预览 (Esc)"
+              aria-label="关闭预览"
             >
-              <X size={16} />
+              <X size={16} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -527,14 +593,15 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 <button
                   type="button"
                   onClick={() => goPage(page - 1)}
-                  className="glass-floating absolute top-1/2 left-4 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-108 active:scale-95 sm:left-6"
+                  className="glass-floating absolute top-1/2 left-4 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.04] active:scale-[0.96] sm:left-6"
                   style={{
                     color: "var(--ink-primary)",
-                    transitionTimingFunction: "var(--spring-snappy)",
+                    transitionTimingFunction: "var(--ease-out)",
                   }}
                   title="上一页 (←)"
+                  aria-label="上一页"
                 >
-                  <ChevronLeft size={20} />
+                  <ChevronLeft size={20} aria-hidden="true" />
                 </button>
               )}
 
@@ -542,14 +609,15 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 <button
                   type="button"
                   onClick={() => goPage(page + 1)}
-                  className="glass-floating absolute top-1/2 right-4 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full transition-transform hover:scale-108 active:scale-95 sm:right-6"
+                  className="glass-floating absolute top-1/2 right-4 z-20 flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full transition-transform duration-150 hover:scale-[1.04] active:scale-[0.96] sm:right-6"
                   style={{
                     color: "var(--ink-primary)",
-                    transitionTimingFunction: "var(--spring-snappy)",
+                    transitionTimingFunction: "var(--ease-out)",
                   }}
                   title="下一页 (→)"
+                  aria-label="下一页"
                 >
-                  <ChevronRight size={20} />
+                  <ChevronRight size={20} aria-hidden="true" />
                 </button>
               )}
             </>
@@ -557,7 +625,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
           <div
             ref={scrollViewportRef}
-            className="h-full w-full overflow-auto"
+            className="h-full w-full overflow-auto overscroll-contain"
           >
             {isEncryptedTarget && (
               <div className="flex h-full items-center justify-center p-6">
@@ -575,7 +643,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                       color: "var(--zone-accent)",
                     }}
                   >
-                    <Lock size={22} strokeWidth={1.9} />
+                    <Lock size={22} strokeWidth={1.9} aria-hidden="true" />
                   </span>
                   <div
                     className="text-[15px] font-semibold"
@@ -594,14 +662,19 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
             )}
 
             {!isEncryptedTarget && loading && (
-              <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
+              >
                 <Loader2
                   size={26}
+                  aria-hidden="true"
                   className="animate-spin"
                   style={{ color: "var(--ink-primary)" }}
                 />
                 <div className="text-[13.5px] font-medium" style={{ color: "var(--ink-primary)" }}>
-                  正在生成高清文档预览...
+                  正在生成高清文档预览…
                 </div>
                 <div className="text-[12px]" style={{ color: "var(--ink-muted)" }}>
                   大型 Word / PPT 首次预览需数秒渲染排版，后续浏览即时加载
@@ -611,7 +684,11 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
             {error && (
               <div className="flex h-full items-center justify-center p-6">
-                <div className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-5 py-4 text-center text-[13px] text-red-700 dark:text-red-300">
+                <div
+                  role="alert"
+                  aria-live="assertive"
+                  className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-5 py-4 text-center text-[13px] text-red-700 dark:text-red-300"
+                >
                   {error}
                 </div>
               </div>
@@ -627,13 +704,15 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                       pageNodeRefs.current[pNum] = el;
                     }}
                     data-page={pNum}
-                    className="flex shrink-0 flex-col items-center gap-2.5"
+                    className="flex shrink-0 flex-col items-center gap-2.5 [content-visibility:auto] [contain-intrinsic-size:auto_720px]"
                   >
                     <img
                       src={pageUrl(pNum)}
                       alt={`${displayName} 第 ${pNum} 页`}
+                      width={800}
+                      height={1131}
                       loading="lazy"
-                      className={`block rounded-[12px] bg-white object-contain transition-all duration-200 dark:brightness-[0.92] ${
+                      className={`block h-auto rounded-[12px] bg-white object-contain transition-opacity duration-200 dark:brightness-[0.92] ${
                         zoom <= 100 ? "max-w-full" : "max-w-none"
                       }`}
                       style={{
@@ -664,9 +743,15 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               >
                 <div className="relative flex shrink-0 items-center justify-center">
                   {pageLoading && (
-                    <div className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-black/5 backdrop-blur-[2px]">
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      aria-label="正在加载页面"
+                      className="absolute inset-0 z-10 flex items-center justify-center rounded-2xl bg-black/5 backdrop-blur-[2px]"
+                    >
                       <Loader2
                         size={22}
+                        aria-hidden="true"
                         className="animate-spin"
                         style={{ color: "var(--ink-primary)" }}
                       />
@@ -676,9 +761,11 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                     key={`${targetKey}-paged-${page}`}
                     src={pageUrl(page)}
                     alt={`${displayName} 第 ${page} 页`}
+                    width={800}
+                    height={1131}
                     onLoad={() => setPageLoading(false)}
                     onError={() => setPageLoading(false)}
-                    className={`block shrink-0 rounded-[14px] bg-white object-contain transition-all duration-200 ${
+                    className={`block shrink-0 rounded-[14px] bg-white object-contain transition-opacity duration-200 ${
                       zoom === 100
                         ? "max-h-[calc(88vh-156px)] max-w-full w-auto h-auto"
                         : "max-w-none h-auto"
@@ -698,7 +785,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               <div className="flex h-full w-full items-center justify-center p-6">
                 <div className="flex h-full w-full max-w-[820px] flex-col">
                   <pre
-                    className="h-full w-full overflow-auto whitespace-pre-wrap break-words rounded-[20px] p-6 font-sans text-[14px] leading-7 select-text"
+                    className="h-full w-full overflow-auto overscroll-contain whitespace-pre-wrap break-words rounded-[20px] p-6 font-sans text-[14px] leading-7 select-text"
                     style={{
                       background: "var(--glass-elevated)",
                       color: "var(--ink-primary)",
@@ -721,6 +808,13 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                 <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-5 sm:p-6">
                   <div
                     ref={compareContainerRef}
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="原图与成品对比分割位置"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(compareSplit)}
+                    aria-valuetext={`${Math.round(compareSplit)}%`}
                     onPointerDown={(e) => {
                       e.currentTarget.setPointerCapture(e.pointerId);
                       const rect = e.currentTarget.getBoundingClientRect();
@@ -733,7 +827,33 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                       const pct = Math.max(0, Math.min(100, ((e.clientX - rect.left) / rect.width) * 100));
                       setCompareSplit(pct);
                     }}
-                    className="relative flex max-h-[calc(88vh-180px)] max-w-full cursor-ew-resize select-none overflow-hidden rounded-[16px] touch-none"
+                    onPointerUp={(e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    }}
+                    onPointerCancel={(e) => {
+                      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                        e.currentTarget.releasePointerCapture(e.pointerId);
+                      }
+                    }}
+                    onKeyDown={(e) => {
+                      const step = e.shiftKey ? 10 : 2;
+                      if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        setCompareSplit((v) => Math.max(0, v - step));
+                      } else if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        setCompareSplit((v) => Math.min(100, v + step));
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        setCompareSplit(0);
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        setCompareSplit(100);
+                      }
+                    }}
+                    className="focus-ring-outline relative flex max-h-[calc(88vh-180px)] max-w-full cursor-ew-resize select-none overflow-hidden rounded-[16px] touch-none"
                     style={{
                       boxShadow: "0 24px 60px -18px rgba(38, 29, 20, 0.24)",
                       border: "1px solid var(--hairline-strong)",
@@ -742,12 +862,16 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                     <img
                       src={rawUrl}
                       alt="处理后成品"
+                      width={imgIntrinsicW}
+                      height={imgIntrinsicH}
                       draggable={false}
-                      className="block max-h-[calc(88vh-180px)] max-w-full object-contain"
+                      className="block max-h-[calc(88vh-180px)] max-w-full h-auto w-auto object-contain"
                     />
                     <img
                       src={getRawFileUrl(effectiveCompareSourceId)}
                       alt="处理前原图"
+                      width={imgIntrinsicW}
+                      height={imgIntrinsicH}
                       draggable={false}
                       className="pointer-events-none absolute inset-0 h-full w-full object-contain"
                       style={{
@@ -785,7 +909,9 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   <img
                     src={rawUrl}
                     alt={displayName}
-                    className={`block shrink-0 rounded-[16px] object-contain transition-all duration-200 ${
+                    width={imgIntrinsicW}
+                    height={imgIntrinsicH}
+                    className={`block shrink-0 rounded-[16px] object-contain transition-opacity duration-200 ${
                       zoom === 100
                         ? "max-h-full max-w-full h-auto w-auto"
                         : "max-w-none h-auto"
@@ -806,12 +932,11 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                   <div
                     className="relative flex max-h-[calc(100%-74px)] w-full items-center justify-center overflow-hidden rounded-[22px] bg-black"
                     style={{ boxShadow: "0 24px 56px -16px rgba(0, 0, 0, 0.42)" }}
-                    onClick={toggleVideoPlay}
                   >
                     <video
                       ref={videoRef}
                       src={rawUrl}
-                      className="max-h-[58vh] w-full cursor-pointer object-contain"
+                      className="max-h-[58vh] w-full object-contain"
                       onLoadedMetadata={(e) => {
                         const d = e.currentTarget.duration;
                         if (Number.isFinite(d) && d > 0) setDuration(d);
@@ -823,18 +948,26 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                       onPause={() => setPlaying(false)}
                       onEnded={() => setPlaying(false)}
                     />
+                    <button
+                      type="button"
+                      onClick={toggleVideoPlay}
+                      aria-label={playing ? "暂停视频" : "播放视频"}
+                      className="focus-ring-outline absolute inset-0 cursor-pointer rounded-[22px] bg-transparent"
+                    />
                   </div>
 
                   <div className="glass-floating flex w-full items-center gap-4 rounded-full px-4 py-2.5">
                     <button
                       type="button"
                       onClick={toggleVideoPlay}
+                      aria-label={playing ? "暂停视频" : "播放视频"}
+                      title={playing ? "暂停 (Space)" : "播放 (Space)"}
                       className="btn-espresso flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full"
                     >
                       {playing ? (
-                        <Pause size={14} fill="currentColor" strokeWidth={0} />
+                        <Pause size={14} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                       ) : (
-                        <Play size={14} fill="currentColor" strokeWidth={0} className="translate-x-[1px]" />
+                        <Play size={14} fill="currentColor" strokeWidth={0} aria-hidden="true" className="translate-x-[1px]" />
                       )}
                     </button>
 
@@ -847,6 +980,13 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
 
                     <div
                       ref={trackRef}
+                      role="slider"
+                      tabIndex={0}
+                      aria-label="视频播放进度"
+                      aria-valuemin={0}
+                      aria-valuemax={Math.round(duration)}
+                      aria-valuenow={Math.round(currentTime)}
+                      aria-valuetext={`${fmtTime(currentTime)} / ${fmtTime(duration)}`}
                       onPointerDown={(e) => {
                         e.currentTarget.setPointerCapture(e.pointerId);
                         setDragging(true);
@@ -857,11 +997,39 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                       }}
                       onPointerUp={(e) => {
                         if (dragging) {
-                          e.currentTarget.releasePointerCapture(e.pointerId);
+                          if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                            e.currentTarget.releasePointerCapture(e.pointerId);
+                          }
                           setDragging(false);
                         }
                       }}
-                      className="group/vtrack relative flex h-6 flex-1 cursor-pointer items-center select-none touch-none"
+                      onPointerCancel={(e) => {
+                        if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                          e.currentTarget.releasePointerCapture(e.pointerId);
+                        }
+                        setDragging(false);
+                      }}
+                      onKeyDown={(e) => {
+                        const step = e.shiftKey ? 15 : 5;
+                        if (e.key === "ArrowLeft") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          seekVideoTo(currentTime - step);
+                        } else if (e.key === "ArrowRight") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          seekVideoTo(currentTime + step);
+                        } else if (e.key === "Home") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          seekVideoTo(0);
+                        } else if (e.key === "End") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          seekVideoTo(duration);
+                        }
+                      }}
+                      className="group/vtrack relative flex h-6 flex-1 cursor-pointer items-center rounded-full select-none touch-none"
                     >
                       <div
                         className="h-[5px] w-full overflow-hidden rounded-full"
@@ -873,6 +1041,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                         />
                       </div>
                       <div
+                        aria-hidden="true"
                         className="pointer-events-none absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full"
                         style={{
                           left: `${progressPct}%`,
@@ -895,7 +1064,9 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                         setRateIdx(next);
                         if (videoRef.current) videoRef.current.playbackRate = RATES[next];
                       }}
-                      className="tabular-nums cursor-pointer rounded-full px-2 py-1 text-[11px] font-medium hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                      aria-label={`播放倍速：当前 ${RATES[rateIdx]} 倍，点击切换`}
+                      title="切换播放倍速"
+                      className="tabular-nums cursor-pointer rounded-full px-2 py-1 text-[11px] font-medium transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                       style={{ color: "var(--ink-secondary)" }}
                     >
                       {RATES[rateIdx]}×
@@ -908,10 +1079,12 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
                         videoRef.current.muted = !videoRef.current.muted;
                         setMuted(videoRef.current.muted);
                       }}
-                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                      aria-label={muted ? "取消静音" : "静音"}
+                      title={muted ? "取消静音 (M)" : "静音 (M)"}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                       style={{ color: "var(--ink-secondary)" }}
                     >
-                      {muted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                      {muted ? <VolumeX size={14} aria-hidden="true" /> : <Volume2 size={14} aria-hidden="true" />}
                     </button>
                   </div>
                 </div>
@@ -932,7 +1105,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               onClick={() => goPage(page - 1)}
               className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-[12px] font-medium disabled:opacity-35"
             >
-              <ChevronLeft size={14} />
+              <ChevronLeft size={14} aria-hidden="true" />
               上一页
             </button>
 
@@ -950,7 +1123,7 @@ export const QuickLookModal: React.FC<QuickLookModalProps> = ({
               className="btn-ghost-glass inline-flex cursor-pointer items-center gap-1 rounded-full px-3.5 py-1.5 text-[12px] font-medium disabled:opacity-35"
             >
               下一页
-              <ChevronRight size={14} />
+              <ChevronRight size={14} aria-hidden="true" />
             </button>
           </div>
         )}

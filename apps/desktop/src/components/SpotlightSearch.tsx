@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   ArrowLeftRight,
@@ -9,6 +9,7 @@ import {
   FileImage,
   FileType2,
   Film,
+  HelpCircle,
   Layers,
   Lock,
   Maximize2,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import { getDownloadUrl, TaskRecord } from "../api/client";
 import { useAppStore, ZoneId } from "../stores/useAppStore";
+import { useDialogFocusTrap } from "../utils/modalA11y";
 import type { SavedWorkflow } from "../workflow/types";
 import { loadAndMigrateWorkflows } from "../workflow/workflowStorage";
 
@@ -34,8 +36,8 @@ interface SearchEntry {
   id: string;
   title: string;
   subtitle: string;
-  category: "文档工具" | "图片工具" | "音视频工具" | "工作流" | "最近成品" | "系统";
-  kind?: "tool" | "workflow" | "task";
+  category: "文档工具" | "图片工具" | "音视频工具" | "工作流" | "最近成品" | "参数说明" | "系统";
+  kind?: "tool" | "workflow" | "task" | "help";
   zone?: ZoneId;
   subAction?: string;
   workflowId?: string;
@@ -79,9 +81,9 @@ const TOOL_CATALOG: SearchEntry[] = [
   {
     id: "pdf-watermark",
     title: "PDF 添加水印",
-    subtitle: "PDF 专区 · 中文斜向平铺文字水印与 Logo 图片水印",
+    subtitle: "PDF 水印 · OCR · 扫描 · 中文斜向平铺文字水印与 Logo 图片水印",
     category: "文档工具",
-    zone: "doc-pdf",
+    zone: "doc-pdf-enhance",
     subAction: "pdf-watermark",
     keywords: ["pdf", "watermark", "水印", "平铺", "logo", "防泄密"],
     icon: <Stamp size={16} strokeWidth={1.8} />,
@@ -89,7 +91,7 @@ const TOOL_CATALOG: SearchEntry[] = [
   {
     id: "pdf-security",
     title: "PDF 加密与解密",
-    subtitle: "PDF 专区 · AES-256 加密保护、权限控制与已知密码解密",
+    subtitle: "PDF 整理与加密 · AES-256 加密保护、权限控制与已知密码解密",
     category: "文档工具",
     zone: "doc-pdf",
     subAction: "pdf-security",
@@ -99,19 +101,19 @@ const TOOL_CATALOG: SearchEntry[] = [
   {
     id: "pdf-ocr",
     title: "扫描版 PDF 离线 OCR 识别",
-    subtitle: "PDF 专区 · 提取纯文本/Word 或生成双层可搜索 PDF（支持一键复制）",
+    subtitle: "PDF 水印 · OCR · 扫描 · 提取纯文本/Word 或生成双层可搜索 PDF（支持一键复制）",
     category: "文档工具",
-    zone: "doc-pdf",
+    zone: "doc-pdf-enhance",
     subAction: "pdf-ocr",
     keywords: ["pdf", "ocr", "扫描", "识字", "识别", "提取文字", "可搜索", "双层pdf"],
     icon: <ScanText size={16} strokeWidth={1.8} />,
   },
   {
     id: "pdf-scan",
-    title: "PDF 扫描件增强与仿真扫描",
-    subtitle: "PDF 专区 · 扫描 PDF 去阴影清底，或将电子 PDF 转为逼真纸质扫描件",
+    title: "PDF 扫描件处理与仿真扫描",
+    subtitle: "PDF 水印 · OCR · 扫描 · 扫描 PDF 去阴影清底，或将电子 PDF 转为逼真纸质扫描件",
     category: "文档工具",
-    zone: "doc-pdf",
+    zone: "doc-pdf-enhance",
     subAction: "pdf-scan",
     keywords: ["pdf", "scan", "扫描", "扫描件", "仿真扫描", "去阴影", "清底", "纸质", "纠偏"],
     icon: <ScanLine size={16} strokeWidth={1.8} />,
@@ -340,6 +342,48 @@ const TOOL_CATALOG: SearchEntry[] = [
     keywords: ["settings", "config", "设置", "偏好", "引擎", "目录", "libreoffice", "ffmpeg"],
     icon: <SlidersHorizontal size={16} strokeWidth={1.8} />,
   },
+  // Searchable technical glossary & parameter help entries (F20)
+  {
+    id: "help-lufs",
+    kind: "help",
+    title: "术语说明：EBU R128 / LUFS 响度标准化",
+    subtitle: "国际广播与播客响度标准：-16 LUFS 适合播客/B站，-14 LUFS 适合音乐流媒体，-23 LUFS 为广播规范",
+    category: "参数说明",
+    zone: "audio-enhance",
+    keywords: ["help", "帮助", "术语", "ebu", "r128", "lufs", "响度", "标准化", "音量"],
+    icon: <HelpCircle size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "help-keyframe-copy",
+    kind: "help",
+    title: "术语说明：关键帧 Copy（无损快剪）",
+    subtitle: "直接拷贝原视频码流而不重新编码，秒级完成且零画质损失，但起止点会吸附到最近关键帧（约 0.5–2 秒误差）",
+    category: "参数说明",
+    zone: "video-trim",
+    keywords: ["help", "帮助", "术语", "关键帧", "copy", "无损", "快剪", "精准", "重编码"],
+    icon: <HelpCircle size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "help-gif-palette",
+    kind: "help",
+    title: "术语说明：双通道调色板（GIF 高清算法）",
+    subtitle: "先扫描整段视频生成专属 256 色调色板，再进行抖动渲染，显著减少色带与噪点",
+    category: "参数说明",
+    zone: "video-gif",
+    keywords: ["help", "帮助", "术语", "双通道", "调色板", "palette", "gif", "动图"],
+    icon: <HelpCircle size={16} strokeWidth={1.8} />,
+  },
+  {
+    id: "help-rapidocr",
+    kind: "help",
+    title: "术语说明：RapidOCR ONNX 离线引擎",
+    subtitle: "纯本地运行的开源中英文文字识别引擎，无需联网上传隐私文档；支持导出纯文本、Word 与双层可搜索 PDF",
+    category: "参数说明",
+    zone: "doc-pdf-enhance",
+    subAction: "pdf-ocr",
+    keywords: ["help", "帮助", "术语", "rapidocr", "onnx", "ocr", "双层pdf", "离线识字"],
+    icon: <HelpCircle size={16} strokeWidth={1.8} />,
+  },
 ];
 
 export const SpotlightSearch: React.FC = () => {
@@ -347,7 +391,13 @@ export const SpotlightSearch: React.FC = () => {
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const [savedWorkflows, setSavedWorkflows] = useState<SavedWorkflow[]>([]);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const itemRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  const navByKeyboardRef = useRef(false);
+  const listboxId = useId();
+
+  useDialogFocusTrap(spotlightOpen, dialogRef, { initialFocusRef: inputRef });
 
   // Global Ctrl+K / Cmd+K shortcut (capture phase for reliable browser/webview handling)
   useEffect(() => {
@@ -375,7 +425,6 @@ export const SpotlightSearch: React.FC = () => {
       } catch {
         setSavedWorkflows([]);
       }
-      requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [spotlightOpen]);
 
@@ -427,6 +476,12 @@ export const SpotlightSearch: React.FC = () => {
     setSelectedIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!spotlightOpen || !navByKeyboardRef.current) return;
+    navByKeyboardRef.current = false;
+    itemRefs.current[selectedIdx]?.scrollIntoView({ block: "nearest" });
+  }, [selectedIdx, spotlightOpen]);
+
   if (!spotlightOpen) return null;
 
   const handleSelect = (item: SearchEntry) => {
@@ -455,9 +510,11 @@ export const SpotlightSearch: React.FC = () => {
   const handleInputKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "ArrowDown") {
       e.preventDefault();
+      navByKeyboardRef.current = true;
       setSelectedIdx((i) => (filtered.length > 0 ? (i + 1) % filtered.length : 0));
     } else if (e.key === "ArrowUp") {
       e.preventDefault();
+      navByKeyboardRef.current = true;
       setSelectedIdx((i) =>
         filtered.length > 0 ? (i - 1 + filtered.length) % filtered.length : 0,
       );
@@ -467,9 +524,12 @@ export const SpotlightSearch: React.FC = () => {
     }
   };
 
+  itemRefs.current = itemRefs.current.slice(0, filtered.length);
+  const activeOptionId = filtered[selectedIdx] ? `${listboxId}-opt-${selectedIdx}` : undefined;
+
   return createPortal(
     <div
-      className="fixed inset-0 z-[110] flex items-start justify-center px-4 pt-[12vh]"
+      className="fixed inset-0 z-[110] flex overscroll-contain items-start justify-center px-4 pt-[12vh]"
       style={{
         background: "rgba(22, 19, 16, 0.32)",
         backdropFilter: "blur(10px)",
@@ -478,40 +538,60 @@ export const SpotlightSearch: React.FC = () => {
       onClick={() => setSpotlightOpen(false)}
     >
       <div
+        ref={dialogRef}
         role="dialog"
+        aria-modal="true"
         aria-label="全局工具搜索"
-        className="glass-floating animate-spring-pop w-full max-w-[580px] overflow-hidden rounded-[24px]"
+        tabIndex={-1}
+        className="glass-floating w-full max-w-[580px] overflow-hidden rounded-[24px] outline-none"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Spotlight Input Row */}
         <div
-          className="flex items-center gap-3 px-5 py-4"
+          className="flex items-center gap-3 rounded-t-[24px] px-5 py-4 focus-within:ring-2 focus-within:ring-inset focus-within:ring-[var(--focus-ring)]"
           style={{ borderBottom: "1px solid var(--hairline)" }}
         >
-          <Search size={18} strokeWidth={1.9} style={{ color: "var(--ink-secondary)" }} />
+          <Search
+            size={18}
+            strokeWidth={1.9}
+            style={{ color: "var(--ink-secondary)" }}
+            aria-hidden="true"
+          />
           <input
             ref={inputRef}
             type="text"
+            name="spotlight-search"
+            autoComplete="off"
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            aria-controls={listboxId}
+            aria-activedescendant={activeOptionId}
+            aria-label="搜索工具、工作流或最近成品"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleInputKeyDown}
-            placeholder="搜索工具、已保存工作流或最近成品，如：合并 PDF、压缩、工作流..."
-            className="w-full bg-transparent text-[15px] placeholder:opacity-55"
+            placeholder="搜索工具、已保存工作流或最近成品，如：合并 PDF、压缩、工作流…"
+            className="w-full bg-transparent text-[15px] placeholder:opacity-55 [&:focus-visible]:shadow-none"
             style={{ color: "var(--ink-primary)" }}
           />
           {query ? (
             <button
               type="button"
-              onClick={() => setQuery("")}
+              onClick={() => {
+                setQuery("");
+                inputRef.current?.focus();
+              }}
               className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
               style={{ color: "var(--ink-muted)" }}
               title="清空搜索"
+              aria-label="清空搜索"
             >
-              <X size={13} />
+              <X size={13} aria-hidden="true" />
             </button>
           ) : (
             <kbd
-              className="hidden shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium sm:inline-block"
+              className="hidden shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium sm:inline-block"
               style={{
                 background: "var(--glass-well)",
                 color: "var(--ink-muted)",
@@ -523,7 +603,12 @@ export const SpotlightSearch: React.FC = () => {
         </div>
 
         {/* Results List */}
-        <div className="max-h-[380px] overflow-y-auto p-2">
+        <div
+          id={listboxId}
+          role="listbox"
+          aria-label="搜索结果"
+          className="max-h-[380px] overscroll-contain overflow-y-auto p-2"
+        >
           {filtered.length === 0 ? (
             <div className="py-12 text-center">
               <div className="text-[13.5px] font-medium" style={{ color: "var(--ink-secondary)" }}>
@@ -534,22 +619,30 @@ export const SpotlightSearch: React.FC = () => {
               </div>
             </div>
           ) : (
-            <ul className="space-y-0.5">
+            <ul role="presentation" className="space-y-0.5">
               {filtered.map((item, idx) => {
                 const active = idx === selectedIdx;
                 return (
-                  <li key={item.id}>
+                  <li key={item.id} role="presentation">
                     <button
+                      ref={(el) => {
+                        itemRefs.current[idx] = el;
+                      }}
+                      id={`${listboxId}-opt-${idx}`}
                       type="button"
+                      role="option"
+                      aria-selected={active}
+                      tabIndex={-1}
                       onMouseEnter={() => setSelectedIdx(idx)}
                       onClick={() => handleSelect(item)}
-                      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[14px] px-3.5 py-2.5 text-left transition-colors duration-150"
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[14px] px-3.5 py-2.5 text-left"
                       style={{
                         background: active ? "var(--glass-well)" : "transparent",
                       }}
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <span
+                          aria-hidden="true"
                           className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px]"
                           style={{
                             background: active
@@ -579,7 +672,7 @@ export const SpotlightSearch: React.FC = () => {
 
                       <div className="flex shrink-0 items-center gap-2">
                         <span
-                          className="hidden rounded-full px-2 py-0.5 text-[10.5px] sm:inline-block"
+                          className="hidden rounded-full px-2 py-0.5 text-[11px] sm:inline-block"
                           style={{
                             background: "var(--glass-well)",
                             color: "var(--ink-secondary)",
@@ -591,6 +684,7 @@ export const SpotlightSearch: React.FC = () => {
                           <CornerDownLeft
                             size={13}
                             style={{ color: "var(--ink-secondary)" }}
+                            aria-hidden="true"
                           />
                         )}
                       </div>
@@ -610,7 +704,9 @@ export const SpotlightSearch: React.FC = () => {
             color: "var(--ink-muted)",
           }}
         >
-          <span>共检索 {filtered.length} 项结果（工具 / 工作流 / 最近成品）</span>
+          <span className="tabular-nums" aria-live="polite">
+            共检索 {filtered.length} 项结果（工具 / 工作流 / 最近成品）
+          </span>
           <span className="hidden items-center gap-3 sm:inline-flex">
             <span>↑↓ 选择</span>
             <span>↵ 直达或下载</span>

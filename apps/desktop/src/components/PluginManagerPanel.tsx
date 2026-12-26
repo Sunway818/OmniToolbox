@@ -17,57 +17,57 @@ import { usePluginStore } from "../plugins/usePluginStore";
 import { GlassStage } from "./ui/GlassStage";
 import { MacToggle } from "./ui/MacToggle";
 
-function tierMeta(tier: PluginTier): { label: string; bg: string; color: string } {
+function tierMeta(tier: PluginTier): { label: string; className: string } {
   if (tier === "standard") {
     return {
       label: "标准插件",
-      bg: "rgba(45, 102, 82, 0.12)",
-      color: "#2d6652",
+      className:
+        "bg-[#2d6652]/[0.12] text-[#2d6652] dark:bg-[#6db39a]/[0.16] dark:text-[#6db39a]",
     };
   }
   if (tier === "dev") {
     return {
       label: "开发版内置",
-      bg: "rgba(179, 118, 42, 0.14)",
-      color: "#b3762a",
+      className:
+        "bg-[#b3762a]/[0.14] text-[#b3762a] dark:bg-[#e0a960]/[0.16] dark:text-[#e0a960]",
     };
   }
   return {
     label: "本地扩展",
-    bg: "rgba(126, 90, 104, 0.14)",
-    color: "#7e5a68",
+    className:
+      "bg-[#7e5a68]/[0.14] text-[#7e5a68] dark:bg-[#c099a8]/[0.16] dark:text-[#c099a8]",
   };
 }
 
 function statusMeta(status: PluginStatus): {
   label: string;
-  color: string;
+  colorClass: string;
   icon: React.ReactNode;
 } {
   switch (status) {
     case "loaded":
       return {
         label: "已加载",
-        color: "#2d6652",
-        icon: <CheckCircle2 size={12.5} />,
+        colorClass: "text-[#2d6652] dark:text-[#6db39a]",
+        icon: <CheckCircle2 size={12.5} aria-hidden="true" />,
       };
     case "disabled":
       return {
         label: "已停用",
-        color: "var(--ink-muted)",
-        icon: <PauseCircle size={12.5} />,
+        colorClass: "text-[var(--ink-muted)]",
+        icon: <PauseCircle size={12.5} aria-hidden="true" />,
       };
     case "incompatible":
       return {
         label: "版本不兼容",
-        color: "#b3762a",
-        icon: <ShieldAlert size={12.5} />,
+        colorClass: "text-[#b3762a] dark:text-[#e0a960]",
+        icon: <ShieldAlert size={12.5} aria-hidden="true" />,
       };
     case "error":
       return {
         label: "异常已隔离",
-        color: "#b4533c",
-        icon: <AlertTriangle size={12.5} />,
+        colorClass: "text-[#b4533c] dark:text-[#df846e]",
+        icon: <AlertTriangle size={12.5} aria-hidden="true" />,
       };
   }
 }
@@ -131,7 +131,7 @@ export const PluginManagerPanel: React.FC = () => {
                 {plugin.name}
               </span>
               <span
-                className="tabular-nums rounded-md px-1.5 py-0.5 text-[10.5px] font-medium"
+                className="tabular-nums rounded-md px-1.5 py-0.5 text-[11px] font-medium"
                 style={{
                   background: "var(--glass-well)",
                   color: "var(--ink-secondary)",
@@ -140,14 +140,12 @@ export const PluginManagerPanel: React.FC = () => {
                 v{plugin.version}
               </span>
               <span
-                className="rounded-full px-2 py-0.5 text-[10.5px] font-medium"
-                style={{ background: tier.bg, color: tier.color }}
+                className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${tier.className}`}
               >
                 {tier.label}
               </span>
               <span
-                className="inline-flex items-center gap-1 text-[11px] font-medium"
-                style={{ color: st.color }}
+                className={`inline-flex items-center gap-1 text-[11px] font-medium ${st.colorClass}`}
               >
                 {st.icon}
                 {st.label}
@@ -176,11 +174,11 @@ export const PluginManagerPanel: React.FC = () => {
                   }}
                 >
                   {cap === "workflow_node" ? (
-                    <Workflow size={10.5} />
+                    <Workflow size={10.5} aria-hidden="true" />
                   ) : cap === "audio_adapter" ? (
-                    <AudioLines size={10.5} />
+                    <AudioLines size={10.5} aria-hidden="true" />
                   ) : (
-                    <Plug size={10.5} />
+                    <Plug size={10.5} aria-hidden="true" />
                   )}
                   {CAPABILITY_LABELS[cap] || cap}
                 </span>
@@ -199,7 +197,7 @@ export const PluginManagerPanel: React.FC = () => {
             </div>
 
             {plugin.error && (
-              <div className="mt-2 rounded-[12px] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
+              <div className="mt-2 break-words rounded-[12px] border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-[12px] text-rose-700 dark:text-rose-300">
                 {plugin.error}
               </div>
             )}
@@ -211,15 +209,16 @@ export const PluginManagerPanel: React.FC = () => {
                 size={14}
                 className="animate-spin"
                 style={{ color: "var(--ink-muted)" }}
+                aria-hidden="true"
               />
             )}
-            <div className={isToggleDisabled ? "pointer-events-none opacity-45" : ""}>
-              <MacToggle
-                checked={plugin.enabled && plugin.status === "loaded"}
-                onChange={(checked) => void togglePlugin(plugin.id, checked)}
-                label={plugin.status === "loaded" ? "已启用" : "已停用"}
-              />
-            </div>
+            <MacToggle
+              checked={plugin.enabled && plugin.status === "loaded"}
+              onChange={(checked) => void togglePlugin(plugin.id, checked)}
+              label={plugin.status === "loaded" ? "已启用" : "已停用"}
+              disabled={isToggleDisabled}
+              ariaLabel={`${plugin.name} 插件开关（${plugin.status === "loaded" ? "已启用" : "已停用"}）`}
+            />
           </div>
         </div>
       </div>
@@ -234,27 +233,24 @@ export const PluginManagerPanel: React.FC = () => {
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2
-                className="text-[15px] font-semibold"
+                className="text-balance text-[15px] font-semibold"
                 style={{ color: "var(--ink-primary)" }}
               >
                 模块化插件管理
               </h2>
               <span
-                className="rounded-full px-2.5 py-0.5 text-[11px] font-medium"
-                style={{
-                  background:
-                    activeEdition === "dev"
-                      ? "rgba(179, 118, 42, 0.14)"
-                      : "rgba(45, 102, 82, 0.13)",
-                  color: activeEdition === "dev" ? "#b3762a" : "#2d6652",
-                }}
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
+                  activeEdition === "dev"
+                    ? "bg-[#b3762a]/[0.14] text-[#b3762a] dark:bg-[#e0a960]/[0.16] dark:text-[#e0a960]"
+                    : "bg-[#2d6652]/[0.13] text-[#2d6652] dark:bg-[#6db39a]/[0.16] dark:text-[#6db39a]"
+                }`}
               >
                 {activeEdition === "dev"
                   ? "私人开发版 · 支持本地扩展"
                   : "公开发行版 · 仅标准插件"}
               </span>
               <span
-                className="tabular-nums rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+                className="tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium"
                 style={{
                   background: "var(--glass-well)",
                   color: "var(--ink-muted)",
@@ -274,9 +270,9 @@ export const PluginManagerPanel: React.FC = () => {
                 type="button"
                 disabled={reloadingLocal}
                 onClick={() => void reloadLocal()}
-                className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium"
+                className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <FolderCode size={13} />
+                <FolderCode size={13} aria-hidden="true" />
                 {reloadingLocal ? "重载中…" : "重载本地插件"}
               </button>
             )}
@@ -284,16 +280,24 @@ export const PluginManagerPanel: React.FC = () => {
               type="button"
               disabled={loading}
               onClick={() => void refreshPlugins()}
-              className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium"
+              className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <RefreshCw size={12.5} className={loading ? "animate-spin" : ""} />
-              刷新状态
+              <RefreshCw
+                size={12.5}
+                className={loading ? "animate-spin" : ""}
+                aria-hidden="true"
+              />
+              {loading ? "刷新中…" : "刷新状态"}
             </button>
           </div>
         </div>
 
         {error && (
-          <div className="mb-4 rounded-2xl border border-rose-500/25 bg-rose-500/10 px-4 py-2.5 text-[12.5px] text-rose-700 dark:text-rose-300">
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mb-4 break-words rounded-2xl border border-rose-500/25 bg-rose-500/10 px-4 py-2.5 text-[12.5px] text-rose-700 dark:text-rose-300"
+          >
             {error}
           </div>
         )}
@@ -306,7 +310,7 @@ export const PluginManagerPanel: React.FC = () => {
               border: "1px dashed var(--drop-border)",
             }}
           >
-            <Blocks size={22} style={{ color: "var(--ink-muted)" }} />
+            <Blocks size={22} style={{ color: "var(--ink-muted)" }} aria-hidden="true" />
             <div className="text-[13px] font-medium" style={{ color: "var(--ink-secondary)" }}>
               {loading ? "正在加载插件列表…" : "当前未检测到已注册插件"}
             </div>
@@ -337,7 +341,7 @@ export const PluginManagerPanel: React.FC = () => {
         <div className="mb-4 flex items-center justify-between gap-3">
           <div>
             <h2
-              className="text-[15px] font-semibold"
+              className="text-balance text-[15px] font-semibold"
               style={{ color: "var(--ink-primary)" }}
             >
               音频格式适配接口
@@ -387,7 +391,7 @@ export const PluginManagerPanel: React.FC = () => {
                     {adapter.display_name}
                   </span>
                   <span
-                    className="tabular-nums shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium"
+                    className="tabular-nums shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-medium"
                     style={{
                       background: "var(--glass-well)",
                       color: "var(--ink-muted)",
@@ -406,7 +410,7 @@ export const PluginManagerPanel: React.FC = () => {
                   {adapter.extensions.map((ext) => (
                     <span
                       key={ext}
-                      className="rounded-full px-2 py-0.5 font-mono text-[10px] font-medium uppercase"
+                      className="rounded-full px-2 py-0.5 font-mono text-[11px] font-medium uppercase"
                       style={{
                         background: "var(--zone-accent-soft)",
                         color: "var(--zone-accent)",
@@ -416,7 +420,7 @@ export const PluginManagerPanel: React.FC = () => {
                     </span>
                   ))}
                   <span
-                    className="ml-auto text-[10.5px]"
+                    className="ml-auto text-[11px]"
                     style={{ color: "var(--ink-muted)" }}
                   >
                     {adapter.is_authorized_decoder ? "授权解码接口" : "标准识别适配"}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, Forward, Scissors } from "lucide-react";
+import { ArrowRight, Forward, Loader2, Scissors } from "lucide-react";
 import {
   compressVideos,
   convertVideos,
@@ -14,6 +14,7 @@ import { GlassStage } from "../components/ui/GlassStage";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { useAppStore } from "../stores/useAppStore";
+import { validateTimeRange } from "../utils/validators";
 import { TrimTimelineModal } from "../workflow/TrimTimelineModal";
 
 const EMPTY_FILES: UploadedFile[] = [];
@@ -234,6 +235,15 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
     }
   };
 
+  const trimValidation = useMemo(
+    () =>
+      zone === "video-trim" || zone === "video-gif"
+        ? validateTimeRange(startTime, endTime)
+        : {},
+    [zone, startTime, endTime],
+  );
+  const trimInvalid = Boolean(trimValidation.message);
+
   const dropCfg = {
     "video-compress": {
       label: "点击或拖入需要压缩的视频文件",
@@ -260,7 +270,11 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
   return (
     <div className="space-y-5">
       {ffmpegMissing && (
-        <div className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200">
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200"
+        >
           未检测到 FFmpeg：请先安装 FFmpeg 或在右上角「偏好与引擎设置」中指定可执行文件路径。
         </div>
       )}
@@ -295,7 +309,7 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                 color: "var(--zone-accent)",
               }}
             >
-              <Forward size={12} />
+              <Forward size={12} aria-hidden="true" />
               一键带入当前工具
             </button>
           </div>
@@ -331,7 +345,7 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
           )}
 
           <div className="flex flex-col gap-4 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
-            <div className="flex flex-wrap items-center gap-3.5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3.5">
               {zone === "video-compress" && (
                 <>
                   <MacSelect
@@ -368,11 +382,12 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                       className="inline-flex items-center gap-2 text-[13px]"
                       title="CRF 数值越小画质越清晰、体积越大；日常推荐 22–26"
                     >
-                      <span style={{ color: "var(--ink-secondary)" }}>
+                      <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                         CRF {crf}
                       </span>
                       <input
                         type="range"
+                        name="video-crf"
                         min={16}
                         max={38}
                         value={crf}
@@ -393,38 +408,64 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                     type="button"
                     disabled={files.length === 0}
                     onClick={() => setTimelineOpen(true)}
-                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium disabled:cursor-not-allowed disabled:opacity-45"
+                    className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
                   >
-                    <Scissors size={13.5} />
+                    <Scissors size={13.5} aria-hidden="true" />
                     <span>打开音画时间轴精裁</span>
                   </button>
 
-                  <label className="inline-flex items-center gap-1.5 text-[13px]">
-                    <span style={{ color: "var(--ink-secondary)" }}>起点</span>
-                    <input
-                      type="text"
-                      value={startTime}
-                      onChange={(e) => setStartTime(e.target.value)}
-                      className="mac-input tabular-nums w-28 rounded-full px-3 py-1.5 text-[12.5px]"
-                    />
-                  </label>
-                  <label className="inline-flex items-center gap-1.5 text-[13px]">
-                    <span style={{ color: "var(--ink-secondary)" }}>终点</span>
-                    <input
-                      type="text"
-                      value={endTime}
-                      onChange={(e) => setEndTime(e.target.value)}
-                      placeholder="留空到结尾"
-                      className="mac-input tabular-nums w-28 rounded-full px-3 py-1.5 text-[12.5px]"
-                    />
-                  </label>
+                  <div className="inline-flex flex-nowrap items-center gap-2.5">
+                    <label className="inline-flex items-center gap-1.5 text-[13px]">
+                      <span className="shrink-0" style={{ color: "var(--ink-secondary)" }}>起点</span>
+                      <input
+                        type="text"
+                        name="video-trim-start"
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={Boolean(trimValidation.startError)}
+                        value={startTime}
+                        onChange={(e) => setStartTime(e.target.value)}
+                        placeholder="00:00:00"
+                        className="mac-input tabular-nums w-32 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        style={
+                          trimValidation.startError
+                            ? { borderColor: "var(--status-err)" }
+                            : undefined
+                        }
+                      />
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[13px]">
+                      <span className="shrink-0" style={{ color: "var(--ink-secondary)" }}>终点</span>
+                      <input
+                        type="text"
+                        name="video-trim-end"
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={Boolean(trimValidation.endError)}
+                        value={endTime}
+                        onChange={(e) => setEndTime(e.target.value)}
+                        placeholder="留空至结尾"
+                        className="mac-input tabular-nums w-32 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                        style={
+                          trimValidation.endError
+                            ? { borderColor: "var(--status-err)" }
+                            : undefined
+                        }
+                      />
+                    </label>
+                  </div>
 
                   {zone === "video-trim" && (
-                    <MacToggle
-                      checked={losslessTrim}
-                      onChange={setLosslessTrim}
-                      label="无损极速剪辑 (关键帧 Copy)"
-                    />
+                    <>
+                      <MacToggle
+                        checked={losslessTrim}
+                        onChange={setLosslessTrim}
+                        label="无损极速剪辑 (关键帧 Copy)"
+                      />
+                      <span className="basis-full text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                        说明：关键帧 Copy 不重新编码、秒级无损输出，起止点会吸附至最近关键帧；关闭后将逐帧精准重编码。
+                      </span>
+                    </>
                   )}
 
                   {zone === "video-gif" && (
@@ -452,7 +493,20 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
                           { value: 800, label: "800 px (超清)" },
                         ]}
                       />
+                      <span className="basis-full text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                        说明：采用双通道调色板算法，先分析整段画面生成专属 256 色表再渲染，显著减少色带与噪点。
+                      </span>
                     </>
+                  )}
+
+                  {trimValidation.message && (
+                    <span
+                      role="alert"
+                      className="basis-full text-[11.5px] font-medium"
+                      style={{ color: "var(--status-err)" }}
+                    >
+                      {trimValidation.message}
+                    </span>
                   )}
                 </>
               )}
@@ -483,24 +537,34 @@ export const VideoZone: React.FC<VideoZoneProps> = ({ zone }) => {
 
             <button
               type="button"
-              disabled={files.length === 0 || busy}
+              disabled={files.length === 0 || trimInvalid || busy}
               onClick={() => void handleStart()}
               className="btn-espresso inline-flex w-full shrink-0 cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:ml-auto sm:w-auto"
             >
               <span>
                 {busy
-                  ? "正在提交..."
+                  ? "正在提交…"
                   : files.length === 0
                     ? "导入视频后开始"
-                    : dropCfg.cta}
+                    : trimInvalid
+                      ? "请修正时间范围"
+                      : dropCfg.cta}
               </span>
-              <ArrowRight size={15} />
+              {busy ? (
+                <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+              ) : (
+                <ArrowRight size={15} aria-hidden="true" />
+              )}
             </button>
           </div>
         </div>
 
         {errMsg && (
-          <div className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300">
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300"
+          >
             {errMsg}
           </div>
         )}

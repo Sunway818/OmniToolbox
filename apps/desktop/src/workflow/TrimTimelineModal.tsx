@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Check,
@@ -19,6 +19,7 @@ import {
   parseTimeToSec,
 } from "../components/preview/InlineAudioPlayer";
 import { useAppStore } from "../stores/useAppStore";
+import { useDialogFocusTrap } from "../utils/modalA11y";
 import { isVideoFile } from "./mediaTypes";
 import {
   DEFAULT_WAVEFORM_LIMITS,
@@ -82,7 +83,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
   const timelineRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const dialogRef = useRef<HTMLDivElement>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
+  const idPrefix = useId();
 
   const [duration, setDuration] = useState(0);
   const [currentTime, setCurrentTime] = useState(0);
@@ -90,6 +91,14 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
   const [endSec, setEndSec] = useState(0);
   const [startInput, setStartInput] = useState(initialStartTime || "00:00:00");
   const [endInput, setEndInput] = useState(initialEndTime || "");
+  const [startError, setStartError] = useState<string | null>(null);
+  const [endError, setEndError] = useState<string | null>(null);
+  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({
+    w: 0,
+    h: 0,
+  });
+
+  useDialogFocusTrap(open && Boolean(file), dialogRef);
 
   const [playing, setPlaying] = useState(false);
   const [auditioning, setAuditioning] = useState(false);
@@ -124,17 +133,17 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
     setEndSec(initE > initS ? initE : probedDur);
     setStartInput(formatSecToHms(initS, true));
     setEndInput(initE > initS ? formatSecToHms(initE, true) : probedDur > 0 ? formatSecToHms(probedDur, true) : "");
+    setStartError(null);
+    setEndError(null);
     setCurrentTime(initS);
     setPlaying(false);
     setAuditioning(false);
     setZoom(1);
   }, [open, file, initialStartTime, initialEndTime]);
 
-  // Focus restoration & deterministic media element cleanup on close / file switch / unmount
+  // Deterministic media element cleanup on close / file switch / unmount
   useEffect(() => {
     if (!open || !file) return;
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    requestAnimationFrame(() => dialogRef.current?.focus());
     return () => {
       const el = mediaRef.current;
       if (el) {
@@ -142,10 +151,34 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
         el.removeAttribute("src");
         el.load();
       }
-      prevFocusRef.current?.focus?.();
-      prevFocusRef.current = null;
     };
   }, [open, file?.file_id]);
+
+  // Measure waveform canvas via ResizeObserver (avoids layout thrash on every playback tick)
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!open || !file || !canvas) return;
+    const measure = () => {
+      const rect = canvas.getBoundingClientRect();
+      const w = Math.max(1, Math.floor(rect.width));
+      const h = Math.max(1, Math.floor(rect.height));
+      setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.max(1, Math.floor(entry.contentRect.width));
+      const h = Math.max(1, Math.floor(entry.contentRect.height));
+      setCanvasSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    });
+    ro.observe(canvas);
+    return () => ro.disconnect();
+  }, [open, file?.file_id, zoom]);
 
   // Decode real audio waveform peaks via Web Audio API (with size + duration + PCM sample budget guard)
   useEffect(() => {
@@ -252,20 +285,22 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
     };
   }, [open, file, src]);
 
-  // Paint Retina Waveform or Calibrated Ruler onto <canvas>
+  // Paint Retina Waveform or Calibrated Ruler onto <canvas> (reusing cached dimensions)
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas || !open) return;
+    const { w, h } = canvasSize;
+    if (!canvas || !open || w <= 0 || h <= 0) return;
     const dpr = window.devicePixelRatio || 1;
-    const rect = canvas.getBoundingClientRect();
-    const w = Math.max(1, Math.floor(rect.width));
-    const h = Math.max(1, Math.floor(rect.height));
-    canvas.width = w * dpr;
-    canvas.height = h * dpr;
+    const targetW = Math.round(w * dpr);
+    const targetH = Math.round(h * dpr);
+    if (canvas.width !== targetW || canvas.height !== targetH) {
+      canvas.width = targetW;
+      canvas.height = targetH;
+    }
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
 
-    ctx.scale(dpr, dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
     const startRatio = duration > 0 ? startSec / duration : 0;
@@ -294,11 +329,11 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
         if (inRange) {
           ctx.fillStyle = played
             ? isDark
-              ? "#6DB39A"
-              : "#2D6652"
+              ? "#64A6F0"
+              : "#2E6BB5"
             : isDark
-              ? "rgba(109, 179, 154, 0.52)"
-              : "rgba(45, 102, 82, 0.48)";
+              ? "rgba(100, 166, 240, 0.50)"
+              : "rgba(46, 107, 181, 0.46)";
         } else {
           ctx.fillStyle = isDark
             ? "rgba(255, 255, 255, 0.16)"
@@ -323,15 +358,15 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
         ctx.fillStyle =
           ratio >= startRatio && ratio <= endRatio
             ? isDark
-              ? "rgba(10, 132, 255, 0.55)"
-              : "rgba(0, 122, 255, 0.5)"
+              ? "rgba(100, 166, 240, 0.56)"
+              : "rgba(46, 107, 181, 0.52)"
             : isDark
               ? "rgba(255, 255, 255, 0.16)"
               : "rgba(0, 0, 0, 0.14)";
         ctx.fillRect(x, (h - th) / 2, 1.5, th);
       }
     }
-  }, [open, peaks, duration, startSec, endSec, currentTime, isDark, zoom]);
+  }, [open, canvasSize, peaks, duration, startSec, endSec, currentTime, isDark]);
 
   const clampStart = useCallback(
     (raw: number) => {
@@ -339,6 +374,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
       const next = Math.max(0, Math.min(maxS, raw));
       setStartSec(next);
       setStartInput(formatSecToHms(next, true));
+      setStartError(null);
       return next;
     },
     [duration, endSec],
@@ -351,6 +387,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
       const next = Math.max(minE, Math.min(maxE, raw));
       setEndSec(next);
       setEndInput(formatSecToHms(next, true));
+      setEndError(null);
       return next;
     },
     [duration, startSec],
@@ -499,7 +536,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
 
   return createPortal(
     <div
-      className="wf-mac fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="wf-mac mac-backdrop fixed inset-0 z-50 flex items-center justify-center overscroll-contain p-4"
       style={{
         background: isDark ? "rgba(0, 0, 0, 0.62)" : "rgba(15, 23, 42, 0.36)",
         backdropFilter: "blur(6px)",
@@ -514,9 +551,9 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label={`精准裁剪时间轴 - ${nodeLabel}`}
+        aria-labelledby={`${idPrefix}-title`}
         tabIndex={-1}
-        className="flex max-h-[92vh] w-[min(860px,94vw)] flex-col overflow-hidden rounded-[12px] focus:outline-none"
+        className="animate-spring-pop flex max-h-[92vh] w-[min(860px,94vw)] flex-col overflow-hidden rounded-[12px] focus-visible:ring-2 focus-visible:ring-[var(--mac-blue)]"
         style={{
           background: "var(--mac-surface)",
           border: "1px solid var(--mac-border)",
@@ -536,16 +573,18 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
             <Scissors
               size={15}
               strokeWidth={1.8}
+              aria-hidden="true"
               style={{ color: "var(--mac-blue)" }}
             />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <span
+                <h2
+                  id={`${idPrefix}-title`}
                   className="truncate text-[13px] font-semibold"
                   style={{ color: "var(--mac-ink-1)" }}
                 >
                   {nodeLabel} · 精准时间轴裁剪
-                </span>
+                </h2>
                 <span
                   className="hidden truncate text-[11px] sm:inline"
                   style={{ color: "var(--mac-ink-3)" }}
@@ -554,7 +593,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                 </span>
               </div>
               <div
-                className="tabular-nums truncate text-[10.5px]"
+                className="tabular-nums truncate text-[11px]"
                 style={{ color: "var(--mac-ink-3)" }}
               >
                 {metaParts.join(" · ")}
@@ -565,7 +604,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
 
           <div className="flex shrink-0 items-center gap-2">
             <span
-              className="hidden text-[10.5px] md:inline"
+              className="hidden text-[11px] md:inline"
               style={{ color: "var(--mac-ink-3)" }}
             >
               Space 播放 · I 起点 · O 终点
@@ -578,14 +617,19 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
               }}
               className="mac-tb-btn flex h-7 w-7 cursor-pointer items-center justify-center"
               title="关闭 (Esc)"
+              aria-label="关闭精准时间轴裁剪窗口"
             >
-              <X size={14} strokeWidth={1.7} />
+              <X size={14} strokeWidth={1.7} aria-hidden="true" />
             </button>
           </div>
         </div>
 
         {/* Body */}
-        <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5">
+        <div
+          className={`min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3.5 ${
+            dragMode !== "none" ? "select-none" : ""
+          }`}
+        >
           {/* Synchronized Video Preview Frame (when upstream is video) */}
           {isVideo ? (
             <div
@@ -691,9 +735,9 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   className="mac-primary-btn inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-3 text-[12px] font-medium"
                 >
                   {playing ? (
-                    <Pause size={12} fill="currentColor" strokeWidth={0} />
+                    <Pause size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                   ) : (
-                    <Play size={12} fill="currentColor" strokeWidth={0} />
+                    <Play size={12} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                   )}
                   <span>{playing ? "暂停" : "播放"}</span>
                 </button>
@@ -713,9 +757,9 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   }
                 >
                   {auditioning ? (
-                    <Pause size={11} fill="currentColor" strokeWidth={0} />
+                    <Pause size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                   ) : (
-                    <Play size={11} fill="currentColor" strokeWidth={0} />
+                    <Play size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
                   )}
                   <span>{auditioning ? "停止试听" : "试听裁剪段"}</span>
                 </button>
@@ -730,6 +774,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   }}
                   className="mac-push-btn tabular-nums h-[26px] cursor-pointer px-2 text-[11px]"
                   title="切换播放倍速"
+                  aria-label={`切换播放倍速，当前 ${RATES[rateIdx]} 倍`}
                 >
                   {RATES[rateIdx]}×
                 </button>
@@ -744,8 +789,13 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   }}
                   className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
                   title={muted ? "取消静音" : "静音"}
+                  aria-label={muted ? "取消静音" : "静音"}
                 >
-                  {muted ? <VolumeX size={13.5} /> : <Volume2 size={13.5} />}
+                  {muted ? (
+                    <VolumeX size={13.5} aria-hidden="true" />
+                  ) : (
+                    <Volume2 size={13.5} aria-hidden="true" />
+                  )}
                 </button>
 
                 <span
@@ -763,40 +813,56 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
               <div className="flex items-center gap-1.5">
                 {waveformState === "loading" && (
                   <span
+                    role="status"
+                    aria-live="polite"
                     className="inline-flex items-center gap-1 text-[11px]"
                     style={{ color: "var(--mac-ink-3)" }}
                   >
-                    <Loader2 size={11} className="animate-spin" />
-                    绘制波形...
+                    <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                    绘制波形…
                   </span>
                 )}
                 <ZoomIn
                   size={12.5}
+                  aria-hidden="true"
                   style={{ color: "var(--mac-ink-3)" }}
                 />
                 <div
+                  role="group"
+                  aria-label="时间轴缩放"
                   className="flex items-center rounded-[6px] p-0.5"
                   style={{
                     background: "var(--mac-control-bg)",
                     border: "1px solid var(--mac-divider)",
                   }}
                 >
-                  {ZOOM_LEVELS.map((z) => (
-                    <button
-                      key={z}
-                      type="button"
-                      onClick={() => setZoom(z)}
-                      className="tabular-nums cursor-pointer rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors"
-                      style={{
-                        background:
-                          zoom === z ? "var(--mac-surface)" : "transparent",
-                        color:
-                          zoom === z ? "var(--mac-ink-1)" : "var(--mac-ink-3)",
-                      }}
-                    >
-                      {z}×
-                    </button>
-                  ))}
+                  {ZOOM_LEVELS.map((z) => {
+                    const isZoomActive = zoom === z;
+                    return (
+                      <button
+                        key={z}
+                        type="button"
+                        aria-pressed={isZoomActive}
+                        aria-label={`时间轴缩放 ${z} 倍`}
+                        onClick={() => setZoom(z)}
+                        className={`tabular-nums cursor-pointer rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium transition-colors ${
+                          isZoomActive
+                            ? ""
+                            : "hover:bg-[var(--mac-hover)] hover:text-[var(--mac-ink-1)]"
+                        }`}
+                        style={{
+                          background: isZoomActive
+                            ? "var(--mac-surface)"
+                            : undefined,
+                          color: isZoomActive
+                            ? "var(--mac-ink-1)"
+                            : "var(--mac-ink-3)",
+                        }}
+                      >
+                        {z}×
+                      </button>
+                    );
+                  })}
                 </div>
               </div>
             </div>
@@ -809,7 +875,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   {rulerTicks.map((tk, idx) => (
                     <span
                       key={idx}
-                      className="tabular-nums absolute top-0 text-[9.5px]"
+                      className="tabular-nums absolute top-0 text-[11px]"
                       style={{
                         left: `${tk.pct}%`,
                         transform:
@@ -847,6 +913,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                 >
                   <canvas
                     ref={canvasRef}
+                    aria-hidden="true"
                     className="pointer-events-none block h-full w-full"
                   />
 
@@ -878,8 +945,8 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                       left: `${startPct}%`,
                       width: `${Math.max(0, endPct - startPct)}%`,
                       background: isDark
-                        ? "rgba(10, 132, 255, 0.10)"
-                        : "rgba(0, 122, 255, 0.07)",
+                        ? "rgba(100, 166, 240, 0.12)"
+                        : "rgba(46, 107, 181, 0.08)",
                       borderTop: "2px solid var(--mac-blue)",
                       borderBottom: "2px solid var(--mac-blue)",
                     }}
@@ -888,22 +955,48 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   {/* Left In Handle */}
                   <div
                     role="slider"
+                    tabIndex={0}
                     aria-label="裁剪起点手柄"
                     aria-valuemin={0}
                     aria-valuemax={duration}
                     aria-valuenow={startSec}
+                    aria-valuetext={fmtDisplayTime(startSec)}
+                    onKeyDown={(e) => {
+                      const step = e.shiftKey ? 1 : 0.1;
+                      if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampStart(startSec - step);
+                        seekTo(next);
+                      } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampStart(startSec + step);
+                        seekTo(next);
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampStart(0);
+                        seekTo(next);
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampStart(endSec - MIN_SLICE_GAP);
+                        seekTo(next);
+                      }
+                    }}
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       timelineRef.current?.setPointerCapture(e.pointerId);
                       setDragMode("start");
                       setAuditioning(false);
                     }}
-                    className="group absolute top-0 bottom-0 z-20 flex w-[12px] -translate-x-1/2 cursor-ew-resize items-center justify-center"
+                    className="group absolute top-0 bottom-0 z-20 flex w-[12px] -translate-x-1/2 cursor-ew-resize items-center justify-center rounded-[3px]"
                     style={{ left: `${startPct}%` }}
-                    title="左右拖拽调整裁剪起点"
+                    title="左右拖拽或按方向键调整裁剪起点（按住 Shift 步进 1 秒）"
                   >
                     <div
-                      className="flex h-full w-[5px] items-center justify-center rounded-l-[3px] transition-all group-hover:w-[7px]"
+                      className="flex h-full w-[5px] items-center justify-center rounded-l-[3px] transition-transform duration-150 group-hover:scale-x-[1.35]"
                       style={{ background: "var(--mac-blue)" }}
                     >
                       <span className="h-5 w-[1.5px] rounded-full bg-white/85" />
@@ -913,22 +1006,48 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                   {/* Right Out Handle */}
                   <div
                     role="slider"
+                    tabIndex={0}
                     aria-label="裁剪终点手柄"
                     aria-valuemin={0}
                     aria-valuemax={duration}
                     aria-valuenow={endSec}
+                    aria-valuetext={fmtDisplayTime(endSec)}
+                    onKeyDown={(e) => {
+                      const step = e.shiftKey ? 1 : 0.1;
+                      if (e.key === "ArrowLeft" || e.key === "ArrowDown") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampEnd(endSec - step);
+                        seekTo(next);
+                      } else if (e.key === "ArrowRight" || e.key === "ArrowUp") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampEnd(endSec + step);
+                        seekTo(next);
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampEnd(startSec + MIN_SLICE_GAP);
+                        seekTo(next);
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const next = clampEnd(duration > 0 ? duration : endSec);
+                        seekTo(next);
+                      }
+                    }}
                     onPointerDown={(e) => {
                       e.stopPropagation();
                       timelineRef.current?.setPointerCapture(e.pointerId);
                       setDragMode("end");
                       setAuditioning(false);
                     }}
-                    className="group absolute top-0 bottom-0 z-20 flex w-[12px] -translate-x-1/2 cursor-ew-resize items-center justify-center"
+                    className="group absolute top-0 bottom-0 z-20 flex w-[12px] -translate-x-1/2 cursor-ew-resize items-center justify-center rounded-[3px]"
                     style={{ left: `${endPct}%` }}
-                    title="左右拖拽调整裁剪终点"
+                    title="左右拖拽或按方向键调整裁剪终点（按住 Shift 步进 1 秒）"
                   >
                     <div
-                      className="flex h-full w-[5px] items-center justify-center rounded-r-[3px] transition-all group-hover:w-[7px]"
+                      className="flex h-full w-[5px] items-center justify-center rounded-r-[3px] transition-transform duration-150 group-hover:scale-x-[1.35]"
                       style={{ background: "var(--mac-blue)" }}
                     >
                       <span className="h-5 w-[1.5px] rounded-full bg-white/85" />
@@ -966,12 +1085,13 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
               }}
             >
               <div className="flex items-center justify-between">
-                <span
+                <label
+                  htmlFor={`${idPrefix}-start-time`}
                   className="text-[11px] font-semibold"
                   style={{ color: "var(--mac-ink-2)" }}
                 >
                   裁剪起点 (In)
-                </span>
+                </label>
                 <button
                   type="button"
                   onClick={() => {
@@ -980,37 +1100,66 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                     );
                     seekTo(next);
                   }}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
                   style={{ color: "var(--mac-blue)" }}
                 >
-                  <Flag size={10} />
+                  <Flag size={10} aria-hidden="true" />
                   设为当前点 (I)
                 </button>
               </div>
               <input
+                id={`${idPrefix}-start-time`}
+                name="trim-start-time"
                 type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={Boolean(startError)}
+                aria-describedby={startError ? `${idPrefix}-start-err` : undefined}
                 value={startInput}
                 onChange={(e) => {
-                  setStartInput(e.target.value);
-                  const parsed = parseTimeToSec(e.target.value);
+                  const val = e.target.value;
+                  setStartInput(val);
+                  const parsed = parseTimeToSec(val);
                   if (parsed !== null && parsed >= 0 && parsed < endSec) {
                     setStartSec(parsed);
+                    setStartError(null);
                     seekTo(parsed);
                   }
                 }}
-                onBlur={() => setStartInput(formatSecToHms(startSec, true))}
+                onBlur={() => {
+                  const parsed = parseTimeToSec(startInput);
+                  if (parsed === null || parsed < 0 || parsed >= endSec) {
+                    setStartError("请输入有效时间（如 00:00:05.0）且早于终点，已恢复原值");
+                  } else {
+                    setStartError(null);
+                  }
+                  setStartInput(formatSecToHms(startSec, true));
+                }}
                 className="mac-field tabular-nums h-[28px] w-full px-2 text-[12.5px] font-medium"
               />
+              {startError && (
+                <p
+                  id={`${idPrefix}-start-err`}
+                  role="alert"
+                  aria-live="polite"
+                  className="text-[11px] leading-snug"
+                  style={{ color: "var(--mac-red)" }}
+                >
+                  {startError}
+                </p>
+              )}
               <div className="grid grid-cols-4 gap-1">
                 {[-1, -0.1, 0.1, 1].map((delta) => (
                   <button
                     key={delta}
                     type="button"
+                    aria-label={`裁剪起点${delta > 0 ? `增加 ${delta}` : `减少 ${Math.abs(delta)}`} 秒`}
                     onClick={() => {
                       const next = clampStart(startSec + delta);
                       seekTo(next);
                     }}
-                    className="mac-push-btn tabular-nums h-[22px] cursor-pointer text-[10.5px]"
+                    className="mac-push-btn tabular-nums h-[22px] cursor-pointer text-[11px]"
                   >
                     {delta > 0 ? `+${delta}s` : `${delta}s`}
                   </button>
@@ -1021,7 +1170,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
             {/* Center Slice Duration Readout */}
             <div className="flex flex-col items-center justify-center px-1 text-center">
               <span
-                className="text-[10.5px]"
+                className="text-[11px]"
                 style={{ color: "var(--mac-ink-3)" }}
               >
                 保留时长
@@ -1043,12 +1192,13 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
               }}
             >
               <div className="flex items-center justify-between">
-                <span
+                <label
+                  htmlFor={`${idPrefix}-end-time`}
                   className="text-[11px] font-semibold"
                   style={{ color: "var(--mac-ink-2)" }}
                 >
                   裁剪终点 (Out)
-                </span>
+                </label>
                 <button
                   type="button"
                   onClick={() => {
@@ -1057,41 +1207,74 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
                     );
                     seekTo(next);
                   }}
-                  className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[10.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1.5 py-0.5 text-[11px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
                   style={{ color: "var(--mac-blue)" }}
                 >
-                  <Scissors size={10} />
+                  <Scissors size={10} aria-hidden="true" />
                   设为当前点 (O)
                 </button>
               </div>
               <input
+                id={`${idPrefix}-end-time`}
+                name="trim-end-time"
                 type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                spellCheck={false}
+                aria-invalid={Boolean(endError)}
+                aria-describedby={endError ? `${idPrefix}-end-err` : undefined}
                 value={endInput}
                 onChange={(e) => {
-                  setEndInput(e.target.value);
-                  const parsed = parseTimeToSec(e.target.value);
+                  const val = e.target.value;
+                  setEndInput(val);
+                  const parsed = parseTimeToSec(val);
                   if (
                     parsed !== null &&
                     parsed > startSec &&
                     (duration <= 0 || parsed <= duration)
                   ) {
                     setEndSec(parsed);
+                    setEndError(null);
                     seekTo(parsed);
                   }
                 }}
-                onBlur={() => setEndInput(formatSecToHms(endSec, true))}
+                onBlur={() => {
+                  const parsed = parseTimeToSec(endInput);
+                  if (
+                    parsed === null ||
+                    parsed <= startSec ||
+                    (duration > 0 && parsed > duration)
+                  ) {
+                    setEndError("请输入有效时间且晚于起点、不超过总时长，已恢复原值");
+                  } else {
+                    setEndError(null);
+                  }
+                  setEndInput(formatSecToHms(endSec, true));
+                }}
                 className="mac-field tabular-nums h-[28px] w-full px-2 text-[12.5px] font-medium"
               />
+              {endError && (
+                <p
+                  id={`${idPrefix}-end-err`}
+                  role="alert"
+                  aria-live="polite"
+                  className="text-[11px] leading-snug"
+                  style={{ color: "var(--mac-red)" }}
+                >
+                  {endError}
+                </p>
+              )}
               <div className="grid grid-cols-4 gap-1">
                 {[-1, -0.1, 0.1, 1].map((delta) => (
                   <button
                     key={delta}
                     type="button"
+                    aria-label={`裁剪终点${delta > 0 ? `增加 ${delta}` : `减少 ${Math.abs(delta)}`} 秒`}
                     onClick={() => {
                       const next = clampEnd(endSec + delta);
                       seekTo(next);
                     }}
-                    className="mac-push-btn tabular-nums h-[22px] cursor-pointer text-[10.5px]"
+                    className="mac-push-btn tabular-nums h-[22px] cursor-pointer text-[11px]"
                   >
                     {delta > 0 ? `+${delta}s` : `${delta}s`}
                   </button>
@@ -1114,6 +1297,8 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
             onClick={() => {
               setStartSec(0);
               setStartInput("00:00:00");
+              setStartError(null);
+              setEndError(null);
               if (duration > 0) {
                 setEndSec(duration);
                 setEndInput(formatSecToHms(duration, true));
@@ -1122,7 +1307,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
             }}
             className="mac-push-btn inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-2.5 text-[12px]"
           >
-            <RotateCcw size={12} strokeWidth={1.7} />
+            <RotateCcw size={12} strokeWidth={1.7} aria-hidden="true" />
             <span>重置全长</span>
           </button>
 
@@ -1150,7 +1335,7 @@ export const TrimTimelineModal: React.FC<TrimTimelineModalProps> = ({
               }}
               className="mac-primary-btn inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-3.5 text-[12px] font-medium"
             >
-              <Check size={13} strokeWidth={2} />
+              <Check size={13} strokeWidth={2} aria-hidden="true" />
               <span>应用裁剪区间</span>
             </button>
           </div>

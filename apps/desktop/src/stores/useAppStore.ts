@@ -29,6 +29,7 @@ export type StudioDomain = "docs" | "image" | "audio" | "workflow";
 
 export type ZoneId =
   | "doc-pdf"
+  | "doc-pdf-enhance"
   | "doc-word"
   | "doc-ppt"
   | "doc-images"
@@ -51,14 +52,27 @@ export type ZoneId =
   | "workflow-studio"
   | "settings";
 
+function syncThemeColorMeta(isDark: boolean): void {
+  if (typeof document === "undefined") return;
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement("meta");
+    meta.name = "theme-color";
+    document.head.appendChild(meta);
+  }
+  meta.content = isDark ? "#1c1c1e" : "#f3efe8";
+}
+
 function getInitialDarkMode(): boolean {
   if (typeof window === "undefined") return false;
   const saved = localStorage.getItem("omni_theme");
   if (saved === "dark") {
     document.documentElement.classList.add("dark");
+    syncThemeColorMeta(true);
     return true;
   }
   document.documentElement.classList.remove("dark");
+  syncThemeColorMeta(false);
   return false;
 }
 
@@ -395,59 +409,73 @@ export const useAppStore = create<AppState>((set, get) => {
             mobileNavOpen: false,
           };
         }
+        const normalizedZone: ZoneId =
+          zone === "doc-pdf" &&
+          subAction &&
+          ["pdf-watermark", "pdf-ocr", "pdf-scan"].includes(subAction)
+            ? "doc-pdf-enhance"
+            : zone;
         const nextDomain: StudioDomain =
-          zone.startsWith("audio-") || zone.startsWith("video-")
+          normalizedZone.startsWith("audio-") || normalizedZone.startsWith("video-")
             ? "audio"
-            : zone.startsWith("img-")
+            : normalizedZone.startsWith("img-")
               ? "image"
-              : zone === "workflow-studio"
+              : normalizedZone === "workflow-studio"
                 ? "workflow"
                 : "docs";
         return {
           domain: nextDomain,
-          activeZone: zone,
+          activeZone: normalizedZone,
           previousZoneBeforeSettings: null,
           pendingAction: subAction ?? null,
           spotlightOpen: false,
           mobileNavOpen: false,
           lastZoneByDomain: {
             ...state.lastZoneByDomain,
-            [nextDomain]: zone,
+            [nextDomain]: normalizedZone,
           },
         };
       }),
 
     handoffFileToTool: (file, targetZone, subAction, singleFileMode = false) =>
       set((state) => {
+        const normalizedZone: ZoneId =
+          targetZone === "doc-pdf" &&
+          subAction &&
+          ["pdf-watermark", "pdf-ocr", "pdf-scan"].includes(subAction)
+            ? "doc-pdf-enhance"
+            : targetZone;
         const nextDomain: StudioDomain =
-          targetZone.startsWith("audio-") || targetZone.startsWith("video-")
+          normalizedZone.startsWith("audio-") || normalizedZone.startsWith("video-")
             ? "audio"
-            : targetZone.startsWith("img-")
+            : normalizedZone.startsWith("img-")
               ? "image"
-              : targetZone === "workflow-studio"
+              : normalizedZone === "workflow-studio"
                 ? "workflow"
                 : "docs";
 
         let bucket = "";
-        if (targetZone.startsWith("doc-")) {
+        if (normalizedZone.startsWith("doc-")) {
           const act =
             subAction ||
-            (targetZone === "doc-word"
+            (normalizedZone === "doc-word"
               ? "pdf-to-word"
-              : targetZone === "doc-ppt"
+              : normalizedZone === "doc-ppt"
                 ? "pdf-to-ppt"
-                : targetZone === "doc-images"
+                : normalizedZone === "doc-images"
                   ? "pdf-to-images"
-                  : "pdf-compress");
+                  : normalizedZone === "doc-pdf-enhance"
+                    ? "pdf-watermark"
+                    : "pdf-compress");
           bucket = `doc:${act}`;
-        } else if (targetZone.startsWith("img-")) {
-          bucket = `img:${targetZone}`;
-        } else if (targetZone === "audio-edit") {
+        } else if (normalizedZone.startsWith("img-")) {
+          bucket = `img:${normalizedZone}`;
+        } else if (normalizedZone === "audio-edit") {
           bucket = `audio:audio-edit:${subAction === "concat" ? "concat" : "trim"}`;
-        } else if (targetZone.startsWith("audio-")) {
-          bucket = `audio:${targetZone}`;
-        } else if (targetZone.startsWith("video-")) {
-          bucket = `video:${targetZone}`;
+        } else if (normalizedZone.startsWith("audio-")) {
+          bucket = `audio:${normalizedZone}`;
+        } else if (normalizedZone.startsWith("video-")) {
+          bucket = `video:${normalizedZone}`;
         }
 
         const prevFiles = bucket ? (state.zoneFiles[bucket] ?? []) : [];
@@ -457,20 +485,20 @@ export const useAppStore = create<AppState>((set, get) => {
 
         return {
           domain: nextDomain,
-          activeZone: targetZone,
+          activeZone: normalizedZone,
           previousZoneBeforeSettings: null,
           pendingAction: subAction ?? null,
           spotlightOpen: false,
           mobileNavOpen: false,
           zoneSubAction: subAction
-            ? { ...state.zoneSubAction, [targetZone]: subAction }
+            ? { ...state.zoneSubAction, [normalizedZone]: subAction }
             : state.zoneSubAction,
           zoneFiles: bucket
             ? { ...state.zoneFiles, [bucket]: nextFiles }
             : state.zoneFiles,
           lastZoneByDomain: {
             ...state.lastZoneByDomain,
-            [nextDomain]: targetZone,
+            [nextDomain]: normalizedZone,
           },
         };
       }),
@@ -490,6 +518,7 @@ export const useAppStore = create<AppState>((set, get) => {
         const root = document.documentElement;
         root.classList.add("theme-switching");
         root.classList.toggle("dark", next);
+        syncThemeColorMeta(next);
         // Force synchronous style flush so CSS variables update in one atomic frame (no white-on-white flash)
         void root.offsetHeight;
         window.requestAnimationFrame(() => {

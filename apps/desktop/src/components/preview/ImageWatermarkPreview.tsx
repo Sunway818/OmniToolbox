@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { Loader2 } from "lucide-react";
 import { getRawFileUrl, UploadedFile } from "../../api/client";
 
 interface ImageWatermarkPreviewProps {
@@ -30,14 +31,30 @@ export const ImageWatermarkPreview: React.FC<ImageWatermarkPreviewProps> = ({
 }) => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [baseImg, setBaseImg] = useState<HTMLImageElement | null>(null);
+  const [baseLoading, setBaseLoading] = useState(true);
+  const [baseError, setBaseError] = useState<string | null>(null);
   const [logoImg, setLogoImg] = useState<HTMLImageElement | null>(null);
+  const [logoError, setLogoError] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
+    setBaseImg(null);
+    setBaseLoading(true);
+    setBaseError(null);
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      if (active) setBaseImg(img);
+      if (active) {
+        setBaseImg(img);
+        setBaseLoading(false);
+      }
+    };
+    img.onerror = () => {
+      if (active) {
+        setBaseImg(null);
+        setBaseLoading(false);
+        setBaseError("预览原图加载失败，请确认文件完整且引擎连接正常");
+      }
     };
     img.src = getRawFileUrl(file.file_id);
     return () => {
@@ -46,6 +63,7 @@ export const ImageWatermarkPreview: React.FC<ImageWatermarkPreviewProps> = ({
   }, [file.file_id]);
 
   useEffect(() => {
+    setLogoError(null);
     if (mode !== "image" || !logoFile) {
       setLogoImg(null);
       return;
@@ -54,7 +72,16 @@ export const ImageWatermarkPreview: React.FC<ImageWatermarkPreviewProps> = ({
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
-      if (active) setLogoImg(img);
+      if (active) {
+        setLogoImg(img);
+        setLogoError(null);
+      }
+    };
+    img.onerror = () => {
+      if (active) {
+        setLogoImg(null);
+        setLogoError("水印 Logo 图片加载失败，当前仅显示文字占位预览");
+      }
     };
     img.src = getRawFileUrl(logoFile.file_id);
     return () => {
@@ -161,12 +188,16 @@ export const ImageWatermarkPreview: React.FC<ImageWatermarkPreviewProps> = ({
     >
       <div className="flex items-center justify-between gap-2">
         <span
-          className="text-[11px] font-semibold tracking-[0.06em]"
+          className="shrink-0 text-[11px] font-semibold tracking-[0.06em]"
           style={{ color: "var(--ink-muted)" }}
         >
           实时水印效果预览（首张样图）
         </span>
-        <span className="tabular-nums text-[11px]" style={{ color: "var(--ink-muted)" }}>
+        <span
+          className="tabular-nums min-w-0 truncate text-[11px]"
+          style={{ color: "var(--ink-muted)" }}
+          title={file.name}
+        >
           {file.name}
           {file.meta.width && file.meta.height ? ` · ${file.meta.width} × ${file.meta.height}` : ""}
         </span>
@@ -178,11 +209,45 @@ export const ImageWatermarkPreview: React.FC<ImageWatermarkPreviewProps> = ({
           border: "1px solid var(--hairline)",
         }}
       >
+        {baseError ? (
+          <div
+            role="alert"
+            aria-live="polite"
+            className="px-4 py-6 text-center text-[12px] text-rose-700 dark:text-rose-300"
+          >
+            {baseError}
+          </div>
+        ) : baseLoading ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className="inline-flex items-center gap-2 px-4 py-6 text-[12px]"
+            style={{ color: "var(--ink-muted)" }}
+          >
+            <Loader2 size={14} aria-hidden="true" className="animate-spin" />
+            正在加载样图预览…
+          </div>
+        ) : null}
         <canvas
           ref={canvasRef}
-          className="block max-w-full rounded-[8px] shadow-sm"
+          role="img"
+          aria-label={`图片水印实时预览：${file.name}`}
+          className={
+            baseLoading || Boolean(baseError)
+              ? "hidden"
+              : "block max-w-full rounded-[8px] shadow-sm"
+          }
         />
       </div>
+      {logoError && mode === "image" && (
+        <div
+          role="alert"
+          aria-live="polite"
+          className="rounded-lg border border-amber-500/25 bg-amber-500/8 px-3 py-1.5 text-[11.5px] text-amber-800 dark:text-amber-300"
+        >
+          {logoError}
+        </div>
+      )}
     </div>
   );
 };

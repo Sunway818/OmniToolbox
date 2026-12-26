@@ -34,11 +34,12 @@ import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { SegmentedControl, SegmentOption } from "../components/ui/SegmentedControl";
 import { useAppStore } from "../stores/useAppStore";
+import { validatePageRanges } from "../utils/validators";
 
 const EMPTY_FILES: UploadedFile[] = [];
 const EMPTY_TASK_IDS: string[] = [];
 
-export type DocZoneId = "doc-pdf" | "doc-word" | "doc-ppt" | "doc-images";
+export type DocZoneId = "doc-pdf" | "doc-pdf-enhance" | "doc-word" | "doc-ppt" | "doc-images";
 
 type ActionId =
   | "pdf-merge"
@@ -58,11 +59,13 @@ type ActionId =
 const ZONE_ACTIONS: Record<DocZoneId, SegmentOption<ActionId>[]> = {
   "doc-pdf": [
     { id: "pdf-merge", label: "合并 PDF" },
-    { id: "pdf-split", label: "拆分 · 删除 · 旋转" },
+    { id: "pdf-split", label: "拆分 · 旋转" },
     { id: "pdf-compress", label: "体积压缩" },
+    { id: "pdf-security", label: "加密解密" },
+  ],
+  "doc-pdf-enhance": [
     { id: "pdf-watermark", label: "添加水印" },
-    { id: "pdf-security", label: "加密与解密" },
-    { id: "pdf-ocr", label: "OCR 识别" },
+    { id: "pdf-ocr", label: "离线 OCR" },
     { id: "pdf-scan", label: "扫描件处理" },
   ],
   "doc-word": [
@@ -74,7 +77,7 @@ const ZONE_ACTIONS: Record<DocZoneId, SegmentOption<ActionId>[]> = {
     { id: "pdf-to-ppt", label: "PDF → PPT" },
   ],
   "doc-images": [
-    { id: "images-to-pdf", label: "图片 → PDF" },
+    { id: "images-to-pdf", label: "图片合成 PDF" },
     { id: "pdf-to-images", label: "PDF → 高清图片 / 长图" },
   ],
 };
@@ -140,8 +143,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
 
   // Same-zone PDF carry-over: if user already imported PDF(s) in another PDF tab, allow 1-click import here
   const carryOverSource = useMemo(() => {
-    if (zone !== "doc-pdf" || files.length > 0) return null;
-    for (const seg of ZONE_ACTIONS["doc-pdf"]) {
+    if ((zone !== "doc-pdf" && zone !== "doc-pdf-enhance") || files.length > 0) return null;
+    const allPdfSegs = [...ZONE_ACTIONS["doc-pdf"], ...ZONE_ACTIONS["doc-pdf-enhance"]];
+    for (const seg of allPdfSegs) {
       if (seg.id === action) continue;
       const otherFiles = allZoneFiles[`doc:${seg.id}`];
       if (otherFiles && otherFiles.length > 0) {
@@ -165,6 +169,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
 
   const [busy, setBusy] = useState(false);
   const [errMsg, setErrMsg] = useState<string | null>(null);
+  const [fieldError, setFieldError] = useState<"ranges" | "password" | null>(null);
+  const rangesInputRef = useRef<HTMLInputElement>(null);
+  const userPasswordInputRef = useRef<HTMLInputElement>(null);
 
   const defaultOutputForAction = (act: ActionId) =>
     act === "images-to-pdf" ? "images_combined.pdf" : "merged_document.pdf";
@@ -470,11 +477,13 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       setZoneSubAction(zone, target);
     }
     setErrMsg(null);
+    setFieldError(null);
   }, [zone, pendingAction, consumePendingAction, setZoneSubAction]);
 
   const switchAction = (next: ActionId) => {
     setZoneSubAction(zone, next);
     setErrMsg(null);
+    setFieldError(null);
   };
 
   const currentScanParams: ScanParams = {
@@ -548,15 +557,20 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       const picked = countSelectedPdfPages(ranges, total);
       if (!ranges.trim() || (total > 0 && picked === 0)) {
         setErrMsg("请先输入或通过「可视化选页」勾选要删除的页码");
+        setFieldError("ranges");
+        rangesInputRef.current?.focus();
         return;
       }
       if (total > 0 && picked >= total) {
         setErrMsg("不能删除全部页面，至少需要保留 1 页");
+        setFieldError("ranges");
+        rangesInputRef.current?.focus();
         return;
       }
     }
     setBusy(true);
     setErrMsg(null);
+    setFieldError(null);
     try {
       const fileIds = files.map((f) => f.file_id);
       let tasks;
@@ -598,7 +612,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
         if (secMode === "encrypt") {
           if (!userPassword.trim() && !ownerPassword.trim()) {
             setErrMsg("请至少输入打开密码或权限管理密码");
+            setFieldError("password");
             setBusy(false);
+            userPasswordInputRef.current?.focus();
             return;
           }
           tasks = await encryptPdf({
@@ -663,6 +679,19 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       setBusy(false);
     }
   };
+
+  const ocrRangeValidation = useMemo(
+    () =>
+      action === "pdf-ocr"
+        ? validatePageRanges(
+            ocrPageRange,
+            files.length === 1 ? files[0]?.meta.pages : undefined,
+          )
+        : { valid: true },
+    [action, ocrPageRange, files],
+  );
+  const ocrRangeInvalid = !ocrRangeValidation.valid;
+  const pdfWmLogoMissing = action === "pdf-watermark" && wmMode === "image" && !wmLogoFile;
 
   const dropCfg = {
     "pdf-merge": {
@@ -837,6 +866,41 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
     health &&
     !health.dependencies.libreoffice.available;
 
+  const deletePageTotal = files[0]?.meta.pages || 0;
+  const deletePicked =
+    action === "pdf-split" && orgMode === "delete"
+      ? countSelectedPdfPages(ranges, deletePageTotal)
+      : 0;
+  const deleteAllSelected =
+    action === "pdf-split" &&
+    orgMode === "delete" &&
+    files.length > 0 &&
+    deletePageTotal > 0 &&
+    deletePicked >= deletePageTotal;
+  const deleteInvalid =
+    action === "pdf-split" &&
+    orgMode === "delete" &&
+    files.length > 0 &&
+    (!ranges.trim() ||
+      (deletePageTotal > 0 &&
+        (deletePicked === 0 || deletePicked >= deletePageTotal)));
+  const rangesAriaInvalid =
+    deleteAllSelected ||
+    fieldError === "ranges" ||
+    (action === "pdf-split" &&
+      orgMode === "delete" &&
+      files.length > 0 &&
+      Boolean(ranges.trim()) &&
+      deletePageTotal > 0 &&
+      deletePicked === 0);
+  const rangesDescribedBy =
+    [
+      deleteAllSelected ? "doc-delete-all-warning" : null,
+      fieldError === "ranges" && errMsg ? "doc-error-banner" : null,
+    ]
+      .filter(Boolean)
+      .join(" ") || undefined;
+
   return (
     <div className="space-y-5">
       <div className="flex min-w-0 items-center justify-between gap-4">
@@ -844,7 +908,11 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
       </div>
 
       {needsLibreOffice && (
-        <div className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200">
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200"
+        >
           未检测到 LibreOffice：若本机未安装 Office / WPS，请前往右上角「偏好与引擎设置」配置 LibreOffice 路径。
         </div>
       )}
@@ -877,7 +945,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                 color: "var(--zone-accent)",
               }}
             >
-              <Forward size={12} />
+              <Forward size={12} aria-hidden="true" />
               一键带入当前工具
             </button>
           </div>
@@ -940,12 +1008,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       水印内容与样式
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <MacSelect
                         label="类型"
@@ -962,6 +1030,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                             <span style={{ color: "var(--ink-secondary)" }}>字号</span>
                             <input
                               type="number"
+                              name="pdf-watermark-font-size"
+                              inputMode="numeric"
+                              autoComplete="off"
                               min={12}
                               max={120}
                               value={wmFontSize}
@@ -975,6 +1046,8 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                             </span>
                             <input
                               type="text"
+                              name="pdf-watermark-text"
+                              autoComplete="off"
                               value={wmText}
                               onChange={(e) => setWmText(e.target.value)}
                               className="mac-input min-w-0 flex-1 rounded-full px-3.5 py-1.5 text-[12.5px]"
@@ -987,19 +1060,21 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                           />
                         </>
                       ) : (
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex min-w-0 max-w-full items-center gap-2">
                           <button
                             type="button"
                             disabled={wmLogoUploading}
                             onClick={() => wmLogoInputRef.current?.click()}
-                            className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
+                            className="btn-ghost-glass inline-flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
                           >
                             {wmLogoUploading ? (
-                              <Loader2 size={13} className="animate-spin" />
+                              <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
                             ) : (
-                              <ImagePlus size={13} />
+                              <ImagePlus size={13} className="shrink-0" aria-hidden="true" />
                             )}
-                            <span>{wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}</span>
+                            <span className="truncate" title={wmLogoFile ? wmLogoFile.name : undefined}>
+                              {wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}
+                            </span>
                           </button>
                           <input
                             ref={wmLogoInputRef}
@@ -1023,12 +1098,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       排布与透明度
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <MacSelect
                         label="排布"
@@ -1063,11 +1138,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                         ]}
                       />
                       <label className="inline-flex items-center gap-1.5 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>
+                        <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                           透明度 {Math.round(wmOpacity * 100)}%
                         </span>
                         <input
                           type="range"
+                          name="pdf-watermark-opacity"
                           min={10}
                           max={100}
                           value={Math.round(wmOpacity * 100)}
@@ -1079,6 +1155,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                         <span style={{ color: "var(--ink-secondary)" }}>角度</span>
                         <input
                           type="number"
+                          name="pdf-watermark-angle"
+                          inputMode="numeric"
+                          autoComplete="off"
                           min={-180}
                           max={180}
                           value={wmAngle}
@@ -1098,12 +1177,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       扫描模式与风格
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <MacSelect
                         label="扫描模式"
@@ -1152,19 +1231,20 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       纸面与细节调优
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <label className="inline-flex items-center gap-2 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>
+                        <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                           强度 {Math.round(scanStrength * 100)}%
                         </span>
                         <input
                           type="range"
+                          name="pdf-scan-strength"
                           min={0}
                           max={100}
                           value={Math.round(scanStrength * 100)}
@@ -1190,11 +1270,12 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       ) : (
                         <>
                           <label className="inline-flex items-center gap-2 text-[13px]">
-                            <span style={{ color: "var(--ink-secondary)" }}>
+                            <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                               倾斜幅度 {scanTiltDeg.toFixed(1)}°
                             </span>
                             <input
                               type="range"
+                              name="pdf-scan-tilt"
                               min={0}
                               max={25}
                               step={1}
@@ -1249,6 +1330,9 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
                       <input
                         type="text"
+                        name="doc-output-name"
+                        autoComplete="off"
+                        spellCheck={false}
                         value={outputName}
                         onChange={(e) => setOutputName(e.target.value)}
                         className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
@@ -1264,6 +1348,10 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                         onChange={(v) => {
                           const nextMode = v as "every_page" | "ranges" | "delete" | "rotate";
                           setOrgMode(nextMode);
+                          if (fieldError === "ranges") {
+                            setFieldError(null);
+                            setErrMsg(null);
+                          }
                           if (nextMode === "delete" && ranges.trim() === "1-3") {
                             setRanges("");
                           }
@@ -1280,10 +1368,23 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                           <label className="inline-flex items-center gap-2 text-[13px]">
                             <span style={{ color: "var(--ink-secondary)" }}>页码</span>
                             <input
+                              ref={rangesInputRef}
+                              id="doc-pdf-split-ranges"
+                              name="pdf-split-ranges"
                               type="text"
+                              autoComplete="off"
+                              spellCheck={false}
                               value={ranges}
-                              onChange={(e) => setRanges(e.target.value)}
-                              placeholder={orgMode === "delete" ? "如 2, 4（勿全选）" : "如 1-3, 5"}
+                              onChange={(e) => {
+                                setRanges(e.target.value);
+                                if (fieldError === "ranges") {
+                                  setFieldError(null);
+                                  setErrMsg(null);
+                                }
+                              }}
+                              aria-invalid={rangesAriaInvalid || undefined}
+                              aria-describedby={rangesDescribedBy}
+                              placeholder={orgMode === "delete" ? "如 2, 4（勿全选）…" : "如 1-3, 5…"}
                               className="mac-input tabular-nums w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
                             />
                           </label>
@@ -1298,7 +1399,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                                 : "打开页面缩略图直观勾选页码"
                             }
                           >
-                            <Grid2x2 size={13} />
+                            <Grid2x2 size={13} aria-hidden="true" />
                             可视化选页
                           </button>
                         </>
@@ -1336,7 +1437,13 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                       <MacSelect
                         label="模式"
                         value={secMode}
-                        onChange={(v) => setSecMode(v as "encrypt" | "decrypt")}
+                        onChange={(v) => {
+                          setSecMode(v as "encrypt" | "decrypt");
+                          if (fieldError === "password") {
+                            setFieldError(null);
+                            setErrMsg(null);
+                          }
+                        }}
                         options={[
                           { value: "encrypt", label: "AES-256 加密保护" },
                           { value: "decrypt", label: "输入已知密码解密" },
@@ -1347,20 +1454,53 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                           <label className="inline-flex items-center gap-2 text-[13px]">
                             <span style={{ color: "var(--ink-secondary)" }}>打开密码</span>
                             <input
+                              ref={userPasswordInputRef}
+                              id="doc-pdf-user-password"
+                              name="pdf-user-password"
                               type="password"
+                              autoComplete="new-password"
+                              spellCheck={false}
                               value={userPassword}
-                              onChange={(e) => setUserPassword(e.target.value)}
-                              placeholder="阅读时需输入"
+                              onChange={(e) => {
+                                setUserPassword(e.target.value);
+                                if (fieldError === "password") {
+                                  setFieldError(null);
+                                  setErrMsg(null);
+                                }
+                              }}
+                              aria-invalid={fieldError === "password" || undefined}
+                              aria-describedby={
+                                fieldError === "password" && errMsg
+                                  ? "doc-error-banner"
+                                  : undefined
+                              }
+                              placeholder="阅读时需输入…"
                               className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
                             />
                           </label>
                           <label className="inline-flex items-center gap-2 text-[13px]">
                             <span style={{ color: "var(--ink-secondary)" }}>权限密码</span>
                             <input
+                              id="doc-pdf-owner-password"
+                              name="pdf-owner-password"
                               type="password"
+                              autoComplete="new-password"
+                              spellCheck={false}
                               value={ownerPassword}
-                              onChange={(e) => setOwnerPassword(e.target.value)}
-                              placeholder="可选，默认同上"
+                              onChange={(e) => {
+                                setOwnerPassword(e.target.value);
+                                if (fieldError === "password") {
+                                  setFieldError(null);
+                                  setErrMsg(null);
+                                }
+                              }}
+                              aria-invalid={fieldError === "password" || undefined}
+                              aria-describedby={
+                                fieldError === "password" && errMsg
+                                  ? "doc-error-banner"
+                                  : undefined
+                              }
+                              placeholder="可选，默认同上…"
                               className="mac-input w-36 rounded-full px-3.5 py-1.5 text-[12.5px]"
                             />
                           </label>
@@ -1379,10 +1519,14 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                         <label className="inline-flex items-center gap-2 text-[13px]">
                           <span style={{ color: "var(--ink-secondary)" }}>当前密码</span>
                           <input
+                            id="doc-pdf-decrypt-password"
+                            name="pdf-decrypt-password"
                             type="password"
+                            autoComplete="off"
+                            spellCheck={false}
                             value={decryptPassword}
                             onChange={(e) => setDecryptPassword(e.target.value)}
-                            placeholder="输入打开或权限密码"
+                            placeholder="输入打开或权限密码…"
                             className="mac-input w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
                           />
                         </label>
@@ -1418,12 +1562,34 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                         <span style={{ color: "var(--ink-secondary)" }}>页码范围</span>
                         <input
                           type="text"
+                          name="pdf-ocr-page-range"
+                          autoComplete="off"
+                          spellCheck={false}
+                          aria-invalid={ocrRangeInvalid}
                           value={ocrPageRange}
                           onChange={(e) => setOcrPageRange(e.target.value)}
-                          placeholder="留空为全部，如 2 或 1-3"
+                          placeholder="留空为全部，如 2 或 1-3…"
                           className="mac-input tabular-nums w-44 rounded-full px-3.5 py-1.5 text-[12.5px]"
+                          style={
+                            ocrRangeInvalid
+                              ? { borderColor: "var(--status-err)" }
+                              : undefined
+                          }
                         />
                       </label>
+                      {ocrRangeValidation.error ? (
+                        <span
+                          role="alert"
+                          className="basis-full text-[11.5px] font-medium"
+                          style={{ color: "var(--status-err)" }}
+                        >
+                          {ocrRangeValidation.error}
+                        </span>
+                      ) : (
+                        <span className="basis-full text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                          说明：由 RapidOCR ONNX 本地离线识别，隐私文档不上传云端；「双层可搜索 PDF」保留原版面并叠加透明文字层。
+                        </span>
+                      )}
                     </>
                   )}
 
@@ -1495,7 +1661,7 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                   onClick={() => setWmPreviewOpen(true)}
                   className="btn-ghost-glass inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
                 >
-                  <Eye size={14} />
+                  <Eye size={14} aria-hidden="true" />
                   <span>水印样张预览</span>
                 </button>
               )}
@@ -1507,73 +1673,78 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
                   onClick={() => setScanPreviewOpen(true)}
                   className="btn-ghost-glass inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
                 >
-                  <Columns2 size={14} />
+                  <Columns2 size={14} aria-hidden="true" />
                   <span>样张前后对比</span>
                 </button>
               )}
 
-              {(() => {
-                const deletePageTotal = files[0]?.meta.pages || 0;
-                const deletePicked =
-                  action === "pdf-split" && orgMode === "delete"
-                    ? countSelectedPdfPages(ranges, deletePageTotal)
-                    : 0;
-                const deleteInvalid =
-                  action === "pdf-split" &&
-                  orgMode === "delete" &&
-                  files.length > 0 &&
-                  (!ranges.trim() ||
-                    (deletePageTotal > 0 &&
-                      (deletePicked === 0 || deletePicked >= deletePageTotal)));
-                return (
-                  <button
-                    type="button"
-                    disabled={
-                      files.length === 0 ||
-                      (action === "pdf-merge" && files.length < 2) ||
-                      deleteInvalid ||
-                      busy
-                    }
-                    onClick={() => void handleStart()}
-                    className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
-                  >
-                    <span>
-                      {busy
-                        ? "正在提交..."
-                        : files.length === 0
-                          ? "导入文件后开始"
+              <button
+                type="button"
+                disabled={
+                  files.length === 0 ||
+                  (action === "pdf-merge" && files.length < 2) ||
+                  deleteInvalid ||
+                  ocrRangeInvalid ||
+                  pdfWmLogoMissing ||
+                  busy
+                }
+                onClick={() => void handleStart()}
+                className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
+              >
+                <span>
+                  {busy
+                    ? "正在提交…"
+                    : files.length === 0
+                      ? "导入文件后开始"
+                      : pdfWmLogoMissing
+                        ? "请先上传 Logo 图片"
+                        : ocrRangeInvalid
+                          ? "页码格式无效"
                           : deleteInvalid
                             ? deletePageTotal > 0 && deletePicked >= deletePageTotal
                               ? "至少保留 1 页"
                               : "请选择要删除的页码"
                             : dropCfg.cta}
-                    </span>
-                    <ArrowRight size={15} />
-                  </button>
-                );
-              })()}
+                </span>
+                {busy ? (
+                  <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowRight size={15} aria-hidden="true" />
+                )}
+              </button>
             </div>
           </div>
         </div>
 
-        {action === "pdf-split" &&
-          orgMode === "delete" &&
-          files.length > 0 &&
-          (files[0]?.meta.pages || 0) > 0 &&
-          countSelectedPdfPages(ranges, files[0].meta.pages!) >= files[0].meta.pages! && (
-            <div className="mt-3 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-900 dark:border-amber-400/25 dark:text-amber-200">
-              当前已选中全部 {files[0].meta.pages} 页，不能删除整份文档，请至少保留 1 页。
-            </div>
-          )}
+        {deleteAllSelected && (
+          <div
+            id="doc-delete-all-warning"
+            role="alert"
+            aria-live="polite"
+            className="mt-3 rounded-2xl border border-amber-700/20 bg-amber-500/10 px-3.5 py-2 text-[12px] text-amber-900 dark:border-amber-400/25 dark:text-amber-200"
+          >
+            当前已选中全部 {files[0].meta.pages} 页，不能删除整份文档，请至少保留 1 页。
+          </div>
+        )}
 
         {action === "pdf-merge" && files.length === 1 && (
-          <div className="mt-3 text-[12px]" style={{ color: "var(--ink-muted)" }}>
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-3 text-[12px]"
+            style={{ color: "var(--ink-muted)" }}
+          >
             再添加至少 1 个 PDF 文件即可开始合并。
           </div>
         )}
 
         {errMsg && (
-          <div className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300">
+          <div
+            id="doc-error-banner"
+            role="alert"
+            aria-live="polite"
+            className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300"
+          >
             {errMsg}
           </div>
         )}
@@ -1631,7 +1802,13 @@ export const DocZone: React.FC<DocZoneProps> = ({ zone }) => {
           rotateAngle={rotateAngle}
           initialRanges={ranges}
           onClose={() => setPagePickerOpen(false)}
-          onApply={(nextRanges) => setRanges(nextRanges)}
+          onApply={(nextRanges) => {
+            setRanges(nextRanges);
+            if (fieldError === "ranges") {
+              setFieldError(null);
+              setErrMsg(null);
+            }
+          }}
         />
       )}
     </div>

@@ -14,6 +14,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 
 from app.core.config import config, validate_filename
+from app.core.context import get_current_owner_id
 from app.core.pdf_input import bounded_preview_matrix, open_pdf, render_pdf_page
 from app.core.task_queue import task_queue
 from app.routers.files import register_managed_file
@@ -52,8 +53,11 @@ def get_task(task_id: str):
 
 @router.get("/{task_id}/events")
 async def stream_task_events(task_id: str):
+    owner_id = get_current_owner_id()
+    if config.is_cloud_mode and task_queue.get_task(task_id, owner_id=owner_id) is None:
+        raise HTTPException(status_code=404, detail="任务不存在")
     return StreamingResponse(
-        task_queue.stream_task(task_id),
+        task_queue.stream_task(task_id, owner_id=owner_id),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -218,5 +222,5 @@ def preview_output_page(
     return Response(
         content=png_bytes,
         media_type="image/png",
-        headers={"Cache-Control": "public, max-age=3600"},
+        headers={"Cache-Control": "private, max-age=3600" if config.is_cloud_mode else "public, max-age=3600"},
     )

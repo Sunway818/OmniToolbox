@@ -123,8 +123,8 @@ export const MiniWaveformBar: React.FC<MiniWaveformBarProps> = ({
     const gap = w / peaks.length;
     const bw = Math.max(1.5, Math.min(2.6, gap * 0.6));
     c.fillStyle = isDark
-      ? "rgba(10, 132, 255, 0.72)"
-      : "rgba(0, 122, 255, 0.65)";
+      ? "rgba(100, 166, 240, 0.76)"
+      : "rgba(46, 107, 181, 0.72)";
 
     for (let i = 0; i < peaks.length; i++) {
       const bh = Math.max(3, peaks[i] * (h - 4));
@@ -147,7 +147,12 @@ export const MiniWaveformBar: React.FC<MiniWaveformBarProps> = ({
       }}
       title="真实音频波形预览"
     >
-      <canvas ref={canvasRef} className="block h-full w-full" />
+      <canvas
+        ref={canvasRef}
+        role="img"
+        aria-label="音频波形预览"
+        className="block h-full w-full"
+      />
     </div>
   );
 };

@@ -27,6 +27,7 @@ import {
 } from "../../api/client";
 import { MacSelect } from "../ui/MacSelect";
 import { MacToggle } from "../ui/MacToggle";
+import { useDialogFocusTrap } from "../../utils/modalA11y";
 
 export interface ScanPreviewModalProps {
   open: boolean;
@@ -74,7 +75,6 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
   const dialogRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
   const curtainStageRef = useRef<HTMLDivElement>(null);
-  const prevFocusRef = useRef<HTMLElement | null>(null);
   const objectUrlRef = useRef<string>("");
 
   const safeFileIdx = files.length > 0 ? Math.min(fileIdx, files.length - 1) : 0;
@@ -94,7 +94,9 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
     }
   };
 
-  // Sync initialParams & focus when modal opens
+  useDialogFocusTrap(open && Boolean(activeFile), dialogRef);
+
+  // Sync initialParams when modal opens
   useEffect(() => {
     if (!open) return;
     setParams(initialParams);
@@ -104,14 +106,6 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
     setImgZoom(100);
     setPreviewError(null);
     setOrigError(false);
-
-    prevFocusRef.current = document.activeElement as HTMLElement | null;
-    requestAnimationFrame(() => dialogRef.current?.focus());
-
-    return () => {
-      prevFocusRef.current?.focus?.();
-      prevFocusRef.current = null;
-    };
     // Only reset when modal transitions open -> closed -> open
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -147,7 +141,9 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
         target &&
         (target.tagName === "INPUT" ||
           target.tagName === "SELECT" ||
-          target.tagName === "TEXTAREA")
+          target.tagName === "TEXTAREA" ||
+          target.getAttribute("role") === "separator" ||
+          target.getAttribute("role") === "slider")
       ) {
         return;
       }
@@ -250,7 +246,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0) return;
     const pct = ((clientX - rect.left) / rect.width) * 100;
-    setCurtainPct(Math.max(4, Math.min(96, Math.round(pct * 10) / 10)));
+    setCurtainPct(Math.max(0, Math.min(100, Math.round(pct * 10) / 10)));
   };
 
   const colorOptions: { value: ScanColorMode; label: string }[] =
@@ -269,10 +265,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
   const imgZoomStyle = imgFit
     ? undefined
     : { width: `${Math.round(imgZoom * 6.4)}px` };
+  const imgIntrinsicW = activeFile.meta.width || 800;
+  const imgIntrinsicH = activeFile.meta.height || 1131;
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[105] flex items-center justify-center p-2.5 sm:p-5"
+      className="mac-backdrop fixed inset-0 z-[105] flex items-center justify-center overscroll-contain p-2.5 sm:p-5"
       style={{
         background: "rgba(24, 20, 16, 0.44)",
         backdropFilter: "blur(14px)",
@@ -296,29 +294,27 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-semibold tracking-wider"
+              className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-semibold tracking-wider"
               style={{
                 background: "var(--zone-accent-soft)",
                 color: "var(--zone-accent)",
               }}
             >
-              <ScanLine size={12} />
+              <ScanLine size={12} aria-hidden="true" />
               样张对比
             </span>
 
             {files.length > 1 ? (
-              <select
-                aria-label="选择对比样张文件"
+              <MacSelect
+                ariaLabel="选择对比样张文件"
                 value={safeFileIdx}
-                onChange={(e) => setFileIdx(Number(e.target.value))}
-                className="mac-input max-w-[260px] cursor-pointer truncate rounded-full px-3 py-1 text-[12.5px] font-medium"
-              >
-                {files.map((f, idx) => (
-                  <option key={f.file_id} value={idx}>
-                    {idx + 1}. {f.name}
-                  </option>
-                ))}
-              </select>
+                onChange={(v) => setFileIdx(Number(v))}
+                className="max-w-[260px]"
+                options={files.map((f, idx) => ({
+                  value: idx,
+                  label: `${idx + 1}. ${f.name}`,
+                }))}
+              />
             ) : (
               <h3
                 className="truncate text-[14px] font-semibold sm:text-[15px]"
@@ -344,11 +340,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setPageNum((p) => Math.max(1, p - 1))}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-primary)" }}
                   title="上一页 (←)"
+                  aria-label="上一页"
                 >
-                  <ChevronLeft size={14} />
+                  <ChevronLeft size={14} aria-hidden="true" />
                 </button>
                 <span
                   className="tabular-nums min-w-[66px] text-center text-[11.5px] font-medium"
@@ -360,11 +357,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                   type="button"
                   disabled={safePage >= totalPages}
                   onClick={() => setPageNum((p) => Math.min(totalPages, p + 1))}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] disabled:cursor-not-allowed disabled:opacity-35 dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-primary)" }}
                   title="下一页 (→)"
+                  aria-label="下一页"
                 >
-                  <ChevronRight size={14} />
+                  <ChevronRight size={14} aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -379,8 +377,11 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             >
               <button
                 type="button"
+                aria-pressed={viewMode === "split"}
                 onClick={() => setViewMode("split")}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
+                  viewMode === "split" ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                }`}
                 style={{
                   background:
                     viewMode === "split" ? "var(--glass-elevated)" : "transparent",
@@ -390,13 +391,16 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                       : "var(--ink-secondary)",
                 }}
               >
-                <Columns2 size={12} />
+                <Columns2 size={12} aria-hidden="true" />
                 并排对照
               </button>
               <button
                 type="button"
+                aria-pressed={viewMode === "curtain"}
                 onClick={() => setViewMode("curtain")}
-                className="inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition"
+                className={`inline-flex cursor-pointer items-center gap-1 rounded-full px-2.5 py-1 font-medium transition-colors ${
+                  viewMode === "curtain" ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                }`}
                 style={{
                   background:
                     viewMode === "curtain"
@@ -408,7 +412,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                       : "var(--ink-secondary)",
                 }}
               >
-                <SplitSquareHorizontal size={12} />
+                <SplitSquareHorizontal size={12} aria-hidden="true" />
                 拉帘对比
               </button>
             </div>
@@ -424,11 +428,14 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
               >
                 <button
                   type="button"
+                  aria-pressed={imgFit}
                   onClick={() => {
                     setImgFit(true);
                     setImgZoom(100);
                   }}
-                  className="cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition"
+                  className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                    imgFit ? "" : "hover:bg-black/[0.04] dark:hover:bg-white/[0.06]"
+                  }`}
                   style={{
                     background: imgFit ? "var(--glass-elevated)" : "transparent",
                     color: "var(--ink-primary)",
@@ -443,11 +450,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                     setImgFit(false);
                     setImgZoom((z) => Math.max(40, (imgFit ? 100 : z) - 20));
                   }}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
                   title="缩小"
+                  aria-label="缩小"
                 >
-                  <ZoomOut size={13} />
+                  <ZoomOut size={13} aria-hidden="true" />
                 </button>
                 <span
                   className="tabular-nums w-10 text-center text-[11px] font-medium"
@@ -461,11 +469,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                     setImgFit(false);
                     setImgZoom((z) => Math.min(240, (imgFit ? 100 : z) + 20));
                   }}
-                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
+                  className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full transition-colors hover:bg-black/[0.06] dark:hover:bg-white/[0.08]"
                   style={{ color: "var(--ink-secondary)" }}
                   title="放大"
+                  aria-label="放大"
                 >
-                  <ZoomIn size={13} />
+                  <ZoomIn size={13} aria-hidden="true" />
                 </button>
               </div>
             )}
@@ -477,7 +486,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
               title="关闭对照窗口 (Esc)"
               aria-label="关闭对照窗口"
             >
-              <X size={15} />
+              <X size={15} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -494,7 +503,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             className="hidden items-center gap-1.5 text-[11.5px] font-medium xl:inline-flex"
             style={{ color: "var(--ink-muted)" }}
           >
-            <SlidersHorizontal size={12.5} />
+            <SlidersHorizontal size={12.5} aria-hidden="true" />
             实时调参
           </span>
 
@@ -526,6 +535,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             </span>
             <input
               type="range"
+              name="scan-strength"
               min={0}
               max={100}
               value={Math.round(params.strength * 100)}
@@ -567,6 +577,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                 </span>
                 <input
                   type="range"
+                  name="scan-tilt-deg"
                   min={0}
                   max={25}
                   step={1}
@@ -605,7 +616,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                 className="btn-ghost-glass inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[11.5px] font-medium"
                 title="随机切换进纸倾斜方向与纸纹种子"
               >
-                <Dices size={12.5} />
+                <Dices size={12.5} aria-hidden="true" />
                 换纹理
               </button>
             </>
@@ -626,7 +637,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                 border: "1px solid var(--hairline)",
               }}
             >
-              <Lock size={22} />
+              <Lock size={22} aria-hidden="true" />
             </span>
             <div
               className="text-[14px] font-medium"
@@ -641,7 +652,9 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
         ) : viewMode === "split" ? (
           <div
             ref={bodyRef}
-            className="flex min-h-0 flex-1 flex-col lg:flex-row"
+            className={`flex min-h-0 flex-1 flex-col lg:flex-row ${
+              draggingSplit ? "select-none" : ""
+            }`}
             style={{ background: "var(--glass-subsurface)" }}
           >
             {/* Left Pane: Original */}
@@ -661,7 +674,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                 }}
               >
                 <span
-                  className="rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
+                  className="rounded-md px-2 py-0.5 text-[11px] font-semibold"
                   style={{
                     background: "var(--glass-elevated)",
                     color: "var(--ink-secondary)",
@@ -683,9 +696,10 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
               </div>
 
               <div className="relative min-h-0 flex-1 overflow-hidden">
-                <div className="h-full w-full overflow-auto">
+                <div className="h-full w-full overflow-auto overscroll-contain">
                   {origError ? (
                     <div
+                      role="alert"
                       className="flex h-full w-full items-center justify-center p-4 text-[13px] sm:p-5"
                       style={{ color: "var(--ink-muted)" }}
                     >
@@ -703,8 +717,10 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                         key={origUrl}
                         src={origUrl}
                         alt={`原文件：${activeFile.name}`}
+                        width={imgIntrinsicW}
+                        height={imgIntrinsicH}
                         onError={() => setOrigError(true)}
-                        className={`block shrink-0 rounded-[12px] bg-white object-contain transition-all duration-150 ${
+                        className={`block shrink-0 rounded-[12px] bg-white object-contain transition-opacity duration-150 ${
                           imgFit
                             ? "max-h-full max-w-full h-auto w-auto"
                             : "max-w-none h-auto"
@@ -724,8 +740,13 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             {/* Draggable Vertical Divider (Desktop lg+) */}
             <div
               role="separator"
+              tabIndex={0}
               aria-orientation="vertical"
               aria-label="左右拖拽调节对照宽度"
+              aria-valuemin={28}
+              aria-valuemax={72}
+              aria-valuenow={Math.round(splitPct)}
+              aria-valuetext={`左侧宽度 ${Math.round(splitPct)}%`}
               onPointerDown={(e) => {
                 e.preventDefault();
                 e.currentTarget.setPointerCapture(e.pointerId);
@@ -740,16 +761,46 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                   setDraggingSplit(false);
                 }
               }}
-              onPointerCancel={() => setDraggingSplit(false)}
+              onPointerCancel={(e) => {
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.currentTarget.releasePointerCapture(e.pointerId);
+                }
+                setDraggingSplit(false);
+              }}
               onDoubleClick={() => setSplitPct(50)}
-              className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center transition-colors hover:bg-black/[0.04] lg:flex dark:hover:bg-white/[0.05]"
+              onKeyDown={(e) => {
+                const step = e.shiftKey ? 5 : 2;
+                if (e.key === "ArrowLeft") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitPct((v) => Math.max(28, Math.round((v - step) * 10) / 10));
+                } else if (e.key === "ArrowRight") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitPct((v) => Math.min(72, Math.round((v + step) * 10) / 10));
+                } else if (e.key === "Home") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitPct(28);
+                } else if (e.key === "End") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitPct(72);
+                } else if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSplitPct(50);
+                }
+              }}
+              className="hidden w-2 shrink-0 cursor-col-resize items-center justify-center touch-none transition-colors hover:bg-black/[0.04] lg:flex dark:hover:bg-white/[0.05]"
               style={{
                 borderLeft: "1px solid var(--hairline)",
                 borderRight: "1px solid var(--hairline)",
               }}
-              title="拖拽调整左右比例（双击恢复 50:50）"
+              title="拖拽调整左右比例（双击或按回车恢复 50:50）"
             >
               <span
+                aria-hidden="true"
                 className="h-10 w-[3px] rounded-full opacity-55"
                 style={{
                   background: draggingSplit
@@ -771,9 +822,9 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                   borderBottom: "1px solid var(--hairline)",
                 }}
               >
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2">
                   <span
-                    className="rounded-md px-2 py-0.5 text-[10.5px] font-semibold"
+                    className="shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold"
                     style={{
                       background: "var(--zone-accent-soft)",
                       color: "var(--zone-accent)",
@@ -784,17 +835,20 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                   </span>
                   {previewLoading && (
                     <span
-                      className="inline-flex items-center gap-1 text-[11px]"
+                      role="status"
+                      aria-live="polite"
+                      className="inline-flex shrink-0 items-center gap-1 text-[11px]"
                       style={{ color: "var(--ink-muted)" }}
                     >
-                      <Loader2 size={11.5} className="animate-spin" />
+                      <Loader2 size={11.5} aria-hidden="true" className="animate-spin" />
                       正在实时渲染…
                     </span>
                   )}
                 </div>
                 <span
-                  className="text-[11px]"
+                  className="min-w-0 truncate text-[11px]"
                   style={{ color: "var(--ink-muted)" }}
+                  title="预览已限幅 ≤ 1200px · 实际输出保持高清"
                 >
                   预览已限幅 ≤ 1200px · 实际输出保持高清
                 </span>
@@ -803,6 +857,8 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
               <div className="relative min-h-0 flex-1 overflow-hidden">
                 {previewLoading && previewUrl && !previewError && (
                   <div
+                    role="status"
+                    aria-live="polite"
                     className="pointer-events-none absolute top-4 right-4 z-20 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium shadow-md"
                     style={{
                       background: "var(--glass-elevated)",
@@ -810,15 +866,19 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <Loader2 size={12} className="animate-spin" />
+                    <Loader2 size={12} aria-hidden="true" className="animate-spin" />
                     更新中…
                   </div>
                 )}
 
-                <div className="h-full w-full overflow-auto">
+                <div className="h-full w-full overflow-auto overscroll-contain">
                   {previewError ? (
                     <div className="flex h-full w-full items-center justify-center p-4 sm:p-5">
-                      <div className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-3 text-center text-[12.5px] text-red-700 dark:text-red-300">
+                      <div
+                        role="alert"
+                        aria-live="assertive"
+                        className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-3 text-center text-[12.5px] text-red-700 dark:text-red-300"
+                      >
                         {previewError}
                       </div>
                     </div>
@@ -833,6 +893,8 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                       <img
                         src={previewUrl}
                         alt="扫描件实时效果预览"
+                        width={imgIntrinsicW}
+                        height={imgIntrinsicH}
                         className={`block shrink-0 rounded-[12px] bg-white object-contain transition-opacity duration-150 ${
                           imgFit
                             ? "max-h-full max-w-full h-auto w-auto"
@@ -847,10 +909,12 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                     </div>
                   ) : (
                     <div
+                      role="status"
+                      aria-live="polite"
                       className="flex h-full w-full items-center justify-center gap-2 p-4 text-[13px] sm:p-5"
                       style={{ color: "var(--ink-muted)" }}
                     >
-                      <Loader2 size={16} className="animate-spin" />
+                      <Loader2 size={16} aria-hidden="true" className="animate-spin" />
                       正在渲染扫描件样张…
                     </div>
                   )}
@@ -865,15 +929,21 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
             style={{ background: "var(--glass-subsurface)" }}
           >
             {previewError ? (
-              <div className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-3 text-center text-[12.5px] text-red-700 dark:text-red-300">
+              <div
+                role="alert"
+                aria-live="assertive"
+                className="max-w-md rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-3 text-center text-[12.5px] text-red-700 dark:text-red-300"
+              >
                 {previewError}
               </div>
             ) : !previewUrl ? (
               <div
+                role="status"
+                aria-live="polite"
                 className="flex items-center gap-2 text-[13px]"
                 style={{ color: "var(--ink-muted)" }}
               >
-                <Loader2 size={16} className="animate-spin" />
+                <Loader2 size={16} aria-hidden="true" className="animate-spin" />
                 正在渲染扫描件样张…
               </div>
             ) : (
@@ -897,8 +967,13 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                     setDraggingCurtain(false);
                   }
                 }}
-                onPointerCancel={() => setDraggingCurtain(false)}
-                className="relative inline-flex max-h-full max-w-full cursor-ew-resize select-none overflow-hidden rounded-[14px] bg-white"
+                onPointerCancel={(e) => {
+                  if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                    e.currentTarget.releasePointerCapture(e.pointerId);
+                  }
+                  setDraggingCurtain(false);
+                }}
+                className="relative inline-flex max-h-full max-w-full cursor-ew-resize touch-none select-none overflow-hidden rounded-[14px] bg-white"
                 style={{
                   boxShadow:
                     "0 20px 54px -18px rgba(38, 29, 20, 0.28), 0 2px 8px rgba(0, 0, 0, 0.06)",
@@ -908,14 +983,18 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                 <img
                   src={previewUrl}
                   alt="扫描件效果"
+                  width={imgIntrinsicW}
+                  height={imgIntrinsicH}
                   draggable={false}
-                  className="block max-h-[calc(92vh-235px)] max-w-[calc(96vw-64px)] object-contain"
+                  className="block max-h-[calc(92vh-235px)] max-w-[calc(96vw-64px)] h-auto w-auto object-contain"
                 />
 
                 {/* Top Clipped Layer: Original Source (Left side visible) */}
                 <img
                   src={origUrl}
                   alt="原文件"
+                  width={imgIntrinsicW}
+                  height={imgIntrinsicH}
                   draggable={false}
                   className="pointer-events-none absolute inset-0 h-full w-full object-contain"
                   style={{
@@ -933,14 +1012,41 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                   }}
                 >
                   <div
-                    className="absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full shadow-lg"
+                    role="slider"
+                    tabIndex={0}
+                    aria-label="拉帘对比位置"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.round(curtainPct)}
+                    aria-valuetext={`原文件占比 ${Math.round(curtainPct)}%`}
+                    onKeyDown={(e) => {
+                      const step = e.shiftKey ? 10 : 2;
+                      if (e.key === "ArrowLeft") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCurtainPct((v) => Math.max(0, Math.round((v - step) * 10) / 10));
+                      } else if (e.key === "ArrowRight") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCurtainPct((v) => Math.min(100, Math.round((v + step) * 10) / 10));
+                      } else if (e.key === "Home") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCurtainPct(0);
+                      } else if (e.key === "End") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setCurtainPct(100);
+                      }
+                    }}
+                    className="focus-ring-outline pointer-events-auto absolute top-1/2 left-1/2 flex h-9 w-9 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full shadow-lg"
                     style={{
                       background: "var(--glass-elevated)",
                       color: "var(--ink-primary)",
                       border: "1px solid var(--hairline-strong)",
                     }}
                   >
-                    <SplitSquareHorizontal size={15} />
+                    <SplitSquareHorizontal size={15} aria-hidden="true" />
                   </div>
                 </div>
 
@@ -954,6 +1060,8 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
 
                 {previewLoading && (
                   <div
+                    role="status"
+                    aria-live="polite"
                     className="pointer-events-none absolute right-3 bottom-3 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11.5px] font-medium shadow-md"
                     style={{
                       background: "var(--glass-elevated)",
@@ -961,7 +1069,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <Loader2 size={12} className="animate-spin" />
+                    <Loader2 size={12} aria-hidden="true" className="animate-spin" />
                     更新中…
                   </div>
                 )}
@@ -994,7 +1102,7 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
               }}
               className="btn-ghost-glass inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-[12.5px] font-medium"
             >
-              <Check size={14} />
+              <Check size={14} aria-hidden="true" />
               应用参数
             </button>
             <button
@@ -1006,8 +1114,8 @@ export const ScanPreviewModal: React.FC<ScanPreviewModalProps> = ({
               }}
               className="btn-espresso inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-5 text-[12.5px] font-medium disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <span>应用并开始处理 ({files.length})</span>
-              <ArrowRight size={14} />
+              <span className="tabular-nums">应用并开始处理 ({files.length})</span>
+              <ArrowRight size={14} aria-hidden="true" />
             </button>
           </div>
         </div>

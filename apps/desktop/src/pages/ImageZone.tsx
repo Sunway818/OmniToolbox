@@ -32,6 +32,7 @@ import { ColorSwatchPicker } from "../components/ui/ColorSwatchPicker";
 import { MacSelect } from "../components/ui/MacSelect";
 import { MacToggle } from "../components/ui/MacToggle";
 import { useAppStore } from "../stores/useAppStore";
+import { validateExactResize } from "../utils/validators";
 
 const EMPTY_FILES: UploadedFile[] = [];
 const EMPTY_TASK_IDS: string[] = [];
@@ -52,9 +53,9 @@ const IMAGE_BUCKET_LABELS: { bucket: string; label: string }[] = [
   { bucket: "img:img-resize", label: "缩放与旋转" },
   { bucket: "img:img-crop", label: "图片裁剪" },
   { bucket: "img:img-watermark", label: "图片水印" },
+  { bucket: "img:img-scan", label: "扫描件处理" },
+  { bucket: "img:img-ocr", label: "离线 OCR" },
   { bucket: "img:img-pdf", label: "图片合成 PDF" },
-  { bucket: "img:img-ocr", label: "图片识字 (OCR)" },
-  { bucket: "img:img-scan", label: "扫描件制作" },
   { bucket: "doc:images-to-pdf", label: "图片与 PDF" },
 ];
 
@@ -526,6 +527,16 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
     }
   };
 
+  const resizeValidation = useMemo(
+    () =>
+      zone === "img-resize" && resizeMode === "exact"
+        ? validateExactResize(targetWidth, targetHeight)
+        : {},
+    [zone, resizeMode, targetWidth, targetHeight],
+  );
+  const resizeInvalid = Boolean(resizeValidation.message);
+  const imgWmLogoMissing = zone === "img-watermark" && wmMode === "image" && !wmLogoFile;
+
   const dropCfg = {
     "img-compress": {
       label: "点击或拖入需要压缩瘦身的图片",
@@ -585,7 +596,11 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
   return (
     <div className="space-y-5">
       {ocrMissing && (
-        <div className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200">
+        <div
+          role="status"
+          aria-live="polite"
+          className="animate-float-in rounded-2xl border border-amber-700/20 bg-amber-500/10 px-4 py-3 text-[12.5px] text-amber-900 dark:text-amber-200"
+        >
           未检测到离线 OCR 引擎（RapidOCR ONNX），请确认后端环境依赖已完整安装。
         </div>
       )}
@@ -619,7 +634,7 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                 color: "var(--zone-accent)",
               }}
             >
-              <Forward size={12} />
+              <Forward size={12} aria-hidden="true" />
               一键带入当前工具
             </button>
           </div>
@@ -712,12 +727,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       水印内容与样式
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <MacSelect
                         label="水印类型"
@@ -734,6 +749,9 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                             <span style={{ color: "var(--ink-secondary)" }}>字号</span>
                             <input
                               type="number"
+                              name="img-watermark-font-size"
+                              inputMode="numeric"
+                              autoComplete="off"
                               min={12}
                               max={160}
                               value={wmFontSize}
@@ -747,6 +765,8 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                             </span>
                             <input
                               type="text"
+                              name="img-watermark-text"
+                              autoComplete="off"
                               value={wmText}
                               onChange={(e) => setWmText(e.target.value)}
                               className="mac-input min-w-0 flex-1 rounded-full px-3.5 py-1.5 text-[12.5px]"
@@ -759,19 +779,21 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                           />
                         </>
                       ) : (
-                        <div className="inline-flex items-center gap-2">
+                        <div className="inline-flex min-w-0 max-w-full items-center gap-2">
                           <button
                             type="button"
                             disabled={logoUploading}
                             onClick={() => logoInputRef.current?.click()}
-                            className="btn-ghost-glass inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
+                            className="btn-ghost-glass inline-flex h-8 min-w-0 max-w-full cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-[12.5px] font-medium"
                           >
                             {logoUploading ? (
-                              <Loader2 size={13} className="animate-spin" />
+                              <Loader2 size={13} className="shrink-0 animate-spin" aria-hidden="true" />
                             ) : (
-                              <ImagePlus size={13} />
+                              <ImagePlus size={13} className="shrink-0" aria-hidden="true" />
                             )}
-                            <span>{wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}</span>
+                            <span className="truncate" title={wmLogoFile ? wmLogoFile.name : undefined}>
+                              {wmLogoFile ? wmLogoFile.name : "上传 Logo 图片"}
+                            </span>
                           </button>
                           <input
                             ref={logoInputRef}
@@ -795,12 +817,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       位置与透明度
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <MacSelect
                         label="位置"
@@ -826,11 +848,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                         ]}
                       />
                       <label className="inline-flex items-center gap-2 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>
+                        <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                           透明度 {Math.round(wmOpacity * 100)}%
                         </span>
                         <input
                           type="range"
+                          name="img-watermark-opacity"
                           min={10}
                           max={100}
                           value={Math.round(wmOpacity * 100)}
@@ -842,6 +865,9 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                         <span style={{ color: "var(--ink-secondary)" }}>角度</span>
                         <input
                           type="number"
+                          name="img-watermark-angle"
+                          inputMode="numeric"
+                          autoComplete="off"
                           min={-180}
                           max={180}
                           value={wmAngle}
@@ -861,12 +887,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       扫描模式与输出格式
-                    </div>
+                    </h2>
                     <div className="flex flex-wrap items-center gap-3">
                       <MacSelect
                         label="扫描模式"
@@ -931,6 +957,9 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                                   </span>
                                   <input
                                     type="text"
+                                    name="img-scan-output-name"
+                                    autoComplete="off"
+                                    spellCheck={false}
                                     value={scanOutputName}
                                     onChange={(e) =>
                                       setScanOutputName(e.target.value)
@@ -953,49 +982,38 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       border: "1px solid var(--hairline)",
                     }}
                   >
-                    <div
+                    <h2
                       className="text-[11px] font-semibold tracking-[0.06em]"
                       style={{ color: "var(--ink-muted)" }}
                     >
                       纸面与细节调优
-                    </div>
-                    <div className="flex flex-wrap items-center gap-3">
-                      <label className="inline-flex items-center gap-2 text-[13px]">
-                        <span style={{ color: "var(--ink-secondary)" }}>
-                          强度 {Math.round(scanStrength * 100)}%
-                        </span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={100}
-                          value={Math.round(scanStrength * 100)}
-                          onChange={(e) =>
-                            setScanStrength(Number(e.target.value) / 100)
-                          }
-                          className="w-24 accent-[var(--zone-accent)]"
-                        />
-                      </label>
-                      {scanMode === "enhance" ? (
-                        <>
-                          <MacToggle
-                            checked={scanAutoDeskew}
-                            onChange={setScanAutoDeskew}
-                            label="自动小角度纠偏"
+                    </h2>
+                    <div className="space-y-2.5">
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        <label className="inline-flex items-center gap-2 text-[13px]">
+                          <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
+                            强度 {Math.round(scanStrength * 100)}%
+                          </span>
+                          <input
+                            type="range"
+                            name="img-scan-strength"
+                            min={0}
+                            max={100}
+                            value={Math.round(scanStrength * 100)}
+                            onChange={(e) =>
+                              setScanStrength(Number(e.target.value) / 100)
+                            }
+                            className="w-24 accent-[var(--zone-accent)]"
                           />
-                          <MacToggle
-                            checked={scanSharpen}
-                            onChange={setScanSharpen}
-                            label="字迹锐化"
-                          />
-                        </>
-                      ) : (
-                        <>
+                        </label>
+                        {scanMode !== "enhance" && (
                           <label className="inline-flex items-center gap-2 text-[13px]">
-                            <span style={{ color: "var(--ink-secondary)" }}>
+                            <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                               倾斜幅度 {scanTiltDeg.toFixed(1)}°
                             </span>
                             <input
                               type="range"
+                              name="img-scan-tilt"
                               min={0}
                               max={25}
                               step={1}
@@ -1003,21 +1021,40 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                               onChange={(e) =>
                                 setScanTiltDeg(Number(e.target.value) / 10)
                               }
-                              className="w-20 accent-[var(--zone-accent)]"
+                              className="w-24 accent-[var(--zone-accent)]"
                             />
                           </label>
-                          <MacToggle
-                            checked={scanPaperTexture}
-                            onChange={setScanPaperTexture}
-                            label="纸张底纹与边影"
-                          />
-                          <MacToggle
-                            checked={scanInkGrain}
-                            onChange={setScanInkGrain}
-                            label="墨迹噪点"
-                          />
-                        </>
-                      )}
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                        {scanMode === "enhance" ? (
+                          <>
+                            <MacToggle
+                              checked={scanAutoDeskew}
+                              onChange={setScanAutoDeskew}
+                              label="自动小角度纠偏"
+                            />
+                            <MacToggle
+                              checked={scanSharpen}
+                              onChange={setScanSharpen}
+                              label="字迹锐化"
+                            />
+                          </>
+                        ) : (
+                          <>
+                            <MacToggle
+                              checked={scanPaperTexture}
+                              onChange={setScanPaperTexture}
+                              label="纸张底纹与边影"
+                            />
+                            <MacToggle
+                              checked={scanInkGrain}
+                              onChange={setScanInkGrain}
+                              label="墨迹噪点"
+                            />
+                          </>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1043,11 +1080,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       {compressPreset === "custom" && (
                         <>
                           <label className="inline-flex items-center gap-2 text-[13px]">
-                            <span style={{ color: "var(--ink-secondary)" }}>
+                            <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                               质量 {quality}%
                             </span>
                             <input
                               type="range"
+                              name="img-compress-quality"
                               min={15}
                               max={98}
                               value={quality}
@@ -1086,11 +1124,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       />
                       {(targetFormat === "jpg" || targetFormat === "webp") && (
                         <label className="inline-flex items-center gap-2 text-[13px]">
-                          <span style={{ color: "var(--ink-secondary)" }}>
+                          <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                             质量 {quality}%
                           </span>
                           <input
                             type="range"
+                            name="img-convert-quality"
                             min={20}
                             max={100}
                             value={quality}
@@ -1122,11 +1161,12 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                       />
                       {resizeMode === "percent" ? (
                         <label className="inline-flex items-center gap-2 text-[13px]">
-                          <span style={{ color: "var(--ink-secondary)" }}>
+                          <span className="tabular-nums" style={{ color: "var(--ink-secondary)" }}>
                             比例 {percent}%
                           </span>
                           <input
                             type="range"
+                            name="img-resize-percent"
                             min={10}
                             max={200}
                             step={5}
@@ -1141,20 +1181,42 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                             <span style={{ color: "var(--ink-secondary)" }}>宽</span>
                             <input
                               type="number"
+                              name="img-resize-width"
+                              min={1}
+                              max={20000}
+                              inputMode="numeric"
+                              autoComplete="off"
+                              aria-invalid={Boolean(resizeValidation.widthError)}
                               value={targetWidth}
                               onChange={(e) => setTargetWidth(e.target.value)}
                               placeholder="自动"
                               className="mac-input tabular-nums w-24 rounded-full px-3 py-1.5 text-[12.5px]"
+                              style={
+                                resizeValidation.widthError
+                                  ? { borderColor: "var(--status-err)" }
+                                  : undefined
+                              }
                             />
                           </label>
                           <label className="inline-flex items-center gap-1.5 text-[13px]">
                             <span style={{ color: "var(--ink-secondary)" }}>高</span>
                             <input
                               type="number"
+                              name="img-resize-height"
+                              min={1}
+                              max={20000}
+                              inputMode="numeric"
+                              autoComplete="off"
+                              aria-invalid={Boolean(resizeValidation.heightError)}
                               value={targetHeight}
                               onChange={(e) => setTargetHeight(e.target.value)}
                               placeholder="自动"
                               className="mac-input tabular-nums w-24 rounded-full px-3 py-1.5 text-[12.5px]"
+                              style={
+                                resizeValidation.heightError
+                                  ? { borderColor: "var(--status-err)" }
+                                  : undefined
+                              }
                             />
                           </label>
                           <MacToggle
@@ -1162,6 +1224,15 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                             onChange={setKeepAspect}
                             label="保持宽高比"
                           />
+                          {resizeValidation.message && (
+                            <span
+                              role="alert"
+                              className="basis-full text-[11.5px] font-medium"
+                              style={{ color: "var(--status-err)" }}
+                            >
+                              {resizeValidation.message}
+                            </span>
+                          )}
                         </>
                       )}
                       <MacSelect
@@ -1218,6 +1289,9 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                         <span style={{ color: "var(--ink-secondary)" }}>输出名称</span>
                         <input
                           type="text"
+                          name="img-pdf-output-name"
+                          autoComplete="off"
+                          spellCheck={false}
                           value={outputName}
                           onChange={(e) => setOutputName(e.target.value)}
                           className="mac-input w-48 rounded-full px-3.5 py-1.5 text-[12.5px] sm:w-56"
@@ -1253,12 +1327,18 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                           <span style={{ color: "var(--ink-secondary)" }}>文件名</span>
                           <input
                             type="text"
+                            name="img-ocr-output-name"
+                            autoComplete="off"
+                            spellCheck={false}
                             value={ocrOutputName}
                             onChange={(e) => setOcrOutputName(e.target.value)}
                             className="mac-input w-40 rounded-full px-3.5 py-1.5 text-[12.5px]"
                           />
                         </label>
                       )}
+                      <span className="basis-full text-[11.5px]" style={{ color: "var(--ink-muted)" }}>
+                        说明：由 RapidOCR ONNX 本地离线识别，支持微信截图 Ctrl+V 粘贴，识别后可直接一键复制或导出文档。
+                      </span>
                     </>
                   )}
                 </div>
@@ -1279,32 +1359,44 @@ export const ImageZone: React.FC<ImageZoneProps> = ({ zone }) => {
                   onClick={() => setScanPreviewOpen(true)}
                   className="btn-ghost-glass inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 py-2.5 text-[13px] font-medium disabled:cursor-not-allowed disabled:opacity-45 sm:w-auto"
                 >
-                  <Columns2 size={14} />
+                  <Columns2 size={14} aria-hidden="true" />
                   <span>样张前后对比</span>
                 </button>
               )}
 
               <button
                 type="button"
-                disabled={files.length === 0 || busy}
+                disabled={files.length === 0 || resizeInvalid || imgWmLogoMissing || busy}
                 onClick={() => void handleStart()}
                 className="btn-espresso inline-flex w-full cursor-pointer items-center justify-center gap-2 rounded-full px-6 py-2.5 text-[13.5px] font-medium sm:w-auto"
               >
                 <span>
                   {busy
-                    ? "正在提交..."
+                    ? "正在提交…"
                     : files.length === 0
                       ? "导入文件后开始"
-                      : dropCfg.cta}
+                      : imgWmLogoMissing
+                        ? "请先上传 Logo 图片"
+                        : resizeInvalid
+                          ? "请修正目标尺寸"
+                          : dropCfg.cta}
                 </span>
-                <ArrowRight size={15} />
+                {busy ? (
+                  <Loader2 size={15} className="animate-spin" aria-hidden="true" />
+                ) : (
+                  <ArrowRight size={15} aria-hidden="true" />
+                )}
               </button>
             </div>
           </div>
         </div>
 
         {errMsg && (
-          <div className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300">
+          <div
+            role="alert"
+            aria-live="polite"
+            className="mt-4 rounded-2xl border border-red-500/20 bg-red-500/8 px-4 py-2.5 text-[12.5px] text-red-700 dark:text-red-300"
+          >
             {errMsg}
           </div>
         )}

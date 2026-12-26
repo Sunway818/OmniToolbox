@@ -210,7 +210,7 @@ export function validateWorkflow(
           severity: "error",
           nodeId: n.id,
           code: "MISSING_SOURCE_FILE",
-          message: `「${n.data.label}」尚未上传真实本地文件（请在右侧检查器点击「选择并上传」）`,
+          message: `「${n.data.label}」尚未导入本地文件：请点击画布节点或下方「本地源文件」选择上传`,
         });
       }
     }
@@ -539,7 +539,7 @@ export function computeNodeStatusMap(
     if (directErr) {
       result[n.id] = {
         state: "unconfigured",
-        label: "未配置",
+        label: directErr.code === "MISSING_SOURCE_FILE" ? "待导入" : "未配置",
         detail: directErr.message,
       };
       continue;

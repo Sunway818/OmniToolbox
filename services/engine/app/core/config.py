@@ -109,6 +109,18 @@ def _initial_session_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def _initial_deploy_mode() -> str:
+    raw = os.environ.get("OMNI_DEPLOY_MODE", "desktop").strip().lower()
+    return "cloud" if raw == "cloud" else "desktop"
+
+
+def _initial_proxy_headers() -> bool:
+    raw = os.environ.get("OMNI_PROXY_HEADERS")
+    if raw is not None and raw.strip():
+        return raw.strip().lower() in {"1", "true", "yes", "on"}
+    return _initial_deploy_mode() == "cloud"
+
+
 def _clamp_int(value: Any, default: int, lo: int, hi: int) -> int:
     try:
         num = int(value)
@@ -120,10 +132,30 @@ def _clamp_int(value: Any, default: int, lo: int, hi: int) -> int:
 @dataclass
 class EngineConfig:
     workspace_dir: Path = field(default_factory=_default_workspace)
+    deploy_mode: str = field(default_factory=_initial_deploy_mode)
     max_workers: int = int(os.environ.get("OMNI_MAX_WORKERS", "3"))
     host: str = os.environ.get("OMNI_HOST", "127.0.0.1")
     port: int = int(os.environ.get("OMNI_PORT", "18765"))
     session_token: str = field(default_factory=_initial_session_token, repr=False)
+    cloud_secret: str = field(default_factory=lambda: os.environ.get("OMNI_CLOUD_SECRET", "").strip(), repr=False)
+    allowed_origins_raw: str = field(default_factory=lambda: os.environ.get("OMNI_ALLOWED_ORIGINS", "").strip())
+    cookie_secure: str = field(default_factory=lambda: os.environ.get("OMNI_COOKIE_SECURE", "auto").strip().lower())
+    cloud_max_file_mb: int = field(
+        default_factory=lambda: _clamp_int(os.environ.get("OMNI_MAX_FILE_MB"), 100, 1, 2048)
+    )
+    cloud_max_batch_mb: int = field(
+        default_factory=lambda: _clamp_int(os.environ.get("OMNI_MAX_BATCH_MB"), 200, 1, 4096)
+    )
+    cloud_max_active_tasks_per_owner: int = field(
+        default_factory=lambda: _clamp_int(os.environ.get("OMNI_MAX_ACTIVE_TASKS_PER_OWNER"), 4, 1, 32)
+    )
+    cloud_retention_minutes: int = field(
+        default_factory=lambda: _clamp_int(os.environ.get("OMNI_CLOUD_RETENTION_MINUTES"), 60, 5, 1440)
+    )
+    cloud_rate_limit_rpm: int = field(
+        default_factory=lambda: _clamp_int(os.environ.get("OMNI_RATE_LIMIT_RPM"), 60, 5, 6000)
+    )
+    proxy_headers: bool = field(default_factory=_initial_proxy_headers)
     custom_libreoffice_path: str = os.environ.get("OMNI_LIBREOFFICE_PATH", "")
     custom_ffmpeg_path: str = os.environ.get("OMNI_FFMPEG_PATH", "")
     custom_output_dir: str = os.environ.get("OMNI_OUTPUT_DIR", "")
@@ -133,6 +165,68 @@ class EngineConfig:
     output_retention_days: int = DEFAULT_OUTPUT_RETENTION_DAYS
     task_history_limit: int = DEFAULT_TASK_HISTORY_LIMIT
     _settings_lock: threading.RLock = field(default_factory=threading.RLock, init=False, repr=False)
+
+    @property
+    def is_cloud_mode(self) -> bool:
+        return (self.deploy_mode or "desktop").strip().lower() == "cloud"
+
+    @property
+    def allowed_origins(self) -> tuple[str, ...]:
+        if not self.allowed_origins_raw:
+            return ()
+        return tuple(
+            item.strip().rstrip("/")
+            for item in self.allowed_origins_raw.split(",")
+            if item.strip()
+        )
+
+    @property
+    def max_file_bytes(self) -> int:
+        if self.is_cloud_mode:
+            return max(1, int(self.cloud_max_file_mb)) * 1024 * 1024
+        return 1024 * 1024 * 1024
+
+    @property
+    def max_batch_bytes(self) -> int:
+        if self.is_cloud_mode:
+            batch_bytes = max(1, int(self.cloud_max_batch_mb)) * 1024 * 1024
+            return max(self.max_file_bytes, batch_bytes)
+        return 2 * 1024 * 1024 * 1024
+
+    def cloud_limits_snapshot(self) -> dict[str, int]:
+        max_file_mb = max(1, int(self.cloud_max_file_mb))
+        max_batch_mb = max(max_file_mb, int(self.cloud_max_batch_mb))
+        return {
+            "max_file_mb": max_file_mb,
+            "max_batch_mb": max_batch_mb,
+            "retention_minutes": max(5, int(self.cloud_retention_minutes)),
+            "max_active_tasks_per_owner": max(1, int(self.cloud_max_active_tasks_per_owner)),
+        }
+
+    def effective_cloud_secret(self) -> str:
+        """Return HMAC key for signed guest/user cookies, persisting an auto-generated fallback per workspace."""
+        with self._settings_lock:
+            if self.cloud_secret:
+                return self.cloud_secret
+            secret_file = self.workspace_dir / ".cloud_secret"
+            if secret_file.is_file():
+                try:
+                    existing = secret_file.read_text(encoding="utf-8").strip()
+                    if len(existing) >= 32:
+                        self.cloud_secret = existing
+                        return self.cloud_secret
+                except OSError:
+                    pass
+            generated = secrets.token_urlsafe(48)
+            try:
+                self.workspace_dir.mkdir(parents=True, exist_ok=True)
+                secret_file.write_text(generated + "\n", encoding="utf-8")
+                if os.name != "nt":
+                    os.chmod(secret_file, 0o600)
+            except OSError:
+                pass
+            self.cloud_secret = generated
+            return self.cloud_secret
 
     @property
     def settings_file(self) -> Path:
@@ -148,9 +242,19 @@ class EngineConfig:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
+    def uploads_dir_for(self, owner_id: str | None = None) -> Path:
+        if not self.is_cloud_mode:
+            return self.uploads_dir
+        from app.core.context import get_current_owner_id, owner_slug
+
+        owner = owner_id or get_current_owner_id()
+        p = self.uploads_dir / owner_slug(owner)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
     @property
     def outputs_dir(self) -> Path:
-        if self.custom_output_dir:
+        if self.custom_output_dir and not self.is_cloud_mode:
             p = Path(self.custom_output_dir).expanduser().resolve()
             p.mkdir(parents=True, exist_ok=True)
             return p
@@ -158,8 +262,18 @@ class EngineConfig:
         p.mkdir(parents=True, exist_ok=True)
         return p
 
-    def output_file(self, name: str) -> Path:
-        return self.outputs_dir.resolve() / f"{uuid.uuid4().hex[:12]}_{validate_filename(name)}"
+    def outputs_dir_for(self, owner_id: str | None = None) -> Path:
+        if not self.is_cloud_mode:
+            return self.outputs_dir
+        from app.core.context import get_current_owner_id, owner_slug
+
+        owner = owner_id or get_current_owner_id()
+        p = self.outputs_dir / owner_slug(owner)
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+
+    def output_file(self, name: str, owner_id: str | None = None) -> Path:
+        return self.outputs_dir_for(owner_id).resolve() / f"{uuid.uuid4().hex[:12]}_{validate_filename(name)}"
 
     @property
     def temp_dir(self) -> Path:

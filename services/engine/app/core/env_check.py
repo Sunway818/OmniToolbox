@@ -206,9 +206,39 @@ def get_environment_status(force_refresh: bool = False) -> dict:
             _CACHE_TIMESTAMP = now
         deps = _CACHED_DEPS
 
+    if config.is_cloud_mode:
+        safe_deps = {
+            "ffmpeg": {
+                "available": bool(deps["ffmpeg"]["available"]),
+                "path": None,
+                "version": deps["ffmpeg"].get("version"),
+            },
+            "ffprobe": {
+                "available": bool(deps["ffprobe"]["available"]),
+                "path": None,
+            },
+            "libreoffice": {
+                "available": bool(deps["libreoffice"]["available"]),
+                "path": None,
+                "version": deps["libreoffice"].get("version"),
+            },
+            "ocr": deps["ocr"],
+        }
+        return {
+            "status": "ok",
+            "version": "0.1.0",
+            "deploy_mode": "cloud",
+            "platform": platform.system(),
+            "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+            "output_dir": "",
+            "cloud_limits": config.cloud_limits_snapshot(),
+            "dependencies": safe_deps,
+        }
+
     return {
         "status": "ok",
         "version": "0.1.0",
+        "deploy_mode": "desktop",
         "platform": platform.system(),
         "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
         "output_dir": str(config.outputs_dir),

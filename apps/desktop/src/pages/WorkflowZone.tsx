@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   addEdge,
   Background,
@@ -32,12 +33,14 @@ import {
   FileText,
   FileUp,
   FolderKanban,
+  HelpCircle,
   Image as ImageIcon,
   LayoutGrid,
   Map as MapIcon,
   Maximize2,
   Minus,
   Moon,
+  MoreHorizontal,
   PanelLeft,
   PanelRight,
   Play,
@@ -56,14 +59,24 @@ import {
   Workflow,
   X,
 } from "lucide-react";
-import { type UploadedFile, uploadFiles } from "../api/client";
+import {
+  isTauriRuntime,
+  registerLocalPaths,
+  type UploadedFile,
+  uploadFiles,
+} from "../api/client";
 import { QuickLookModal } from "../components/preview/QuickLookModal";
-import { SegmentedControl, type SegmentOption } from "../components/ui/SegmentedControl";
+import { TaskDrawer } from "../components/TaskDrawer";
 import { type StudioDomain, useAppStore } from "../stores/useAppStore";
+import { getEngineStatusSummary } from "../utils/engineStatus";
 import {
   extractFilesFromDataTransfer,
   normalizeDroppedFile,
 } from "../utils/fileDropHelpers";
+import {
+  prefersReducedMotion,
+  useDialogFocusTrap,
+} from "../utils/modalA11y";
 import { AtelierNode } from "../workflow/AtelierNode";
 import {
   type ConsoleTab,
@@ -156,6 +169,14 @@ const NODE_TYPES = {
   atelier: AtelierNode,
 };
 
+const DEFAULT_EDGE_OPTIONS = {
+  type: "default",
+};
+
+const PRO_OPTIONS = {
+  hideAttribution: true,
+};
+
 interface HistorySnapshot {
   nodes: WorkflowNode[];
   edges: WorkflowEdge[];
@@ -217,7 +238,7 @@ function makeNeutralEdge(edge: WorkflowEdge, active = false): WorkflowEdge {
   return {
     ...edge,
     type: "default",
-    animated: active,
+    animated: active && !prefersReducedMotion(),
     markerEnd: {
       type: MarkerType.ArrowClosed,
       width: 13,
@@ -241,31 +262,31 @@ const NAV_TABS: {
     id: "docs",
     label: "文档工作室",
     shortLabel: "文档",
-    icon: <FileText size={13} strokeWidth={1.65} />,
+    icon: <FileText size={13} strokeWidth={1.65} aria-hidden="true" />,
   },
   {
     id: "image",
     label: "图片工作室",
     shortLabel: "图片",
-    icon: <ImageIcon size={13} strokeWidth={1.65} />,
+    icon: <ImageIcon size={13} strokeWidth={1.65} aria-hidden="true" />,
   },
   {
     id: "audio",
     label: "音视频工作室",
     shortLabel: "音视频",
-    icon: <AudioLines size={13} strokeWidth={1.65} />,
+    icon: <AudioLines size={13} strokeWidth={1.65} aria-hidden="true" />,
   },
   {
     id: "workflow",
     label: "工作流工作室",
     shortLabel: "工作流",
-    icon: <Workflow size={13} strokeWidth={1.65} />,
+    icon: <Workflow size={13} strokeWidth={1.65} aria-hidden="true" />,
   },
 ];
 
 const WorkflowCanvasInner: React.FC = () => {
   const rf = useReactFlow<WorkflowNode, WorkflowEdge>();
-  const canvasWrapRef = useRef<HTMLDivElement>(null);
+  const canvasWrapRef = useRef<HTMLElement>(null);
 
   const {
     domain,
@@ -339,6 +360,18 @@ const WorkflowCanvasInner: React.FC = () => {
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [consoleTab, setConsoleTab] = useState<ConsoleTab>("logs");
   const [wfDropdownOpen, setWfDropdownOpen] = useState(false);
+  const [confirmDeleteWfId, setConfirmDeleteWfId] = useState<string | null>(null);
+  const [docPopoverPos, setDocPopoverPos] = useState<{ left: number; top: number }>({
+    left: 16,
+    top: 56,
+  });
+  const docTitleBtnRef = useRef<HTMLButtonElement>(null);
+  const docMenuRef = useRef<HTMLDivElement>(null);
+  const docNameInputRef = useRef<HTMLInputElement>(null);
+  const navTabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const handleSaveWorkflowRef = useRef<() => void>(() => {});
+  const executePipelineRef = useRef<() => void>(() => {});
+  const docMenuIdPrefix = useId();
   const [quickAppendTarget, setQuickAppendTarget] = useState<{
     sourceNodeId: string;
     x: number;
@@ -346,6 +379,18 @@ const WorkflowCanvasInner: React.FC = () => {
   } | null>(null);
   const [canvasFileDragActive, setCanvasFileDragActive] = useState(false);
   const jsonImportInputRef = useRef<HTMLInputElement>(null);
+  const canvasFilePickerRef = useRef<HTMLInputElement>(null);
+  const canvasPickNodeIdRef = useRef<string | null>(null);
+  const [canvasPickAccept, setCanvasPickAccept] = useState<string | undefined>(undefined);
+  const [pendingSwitchAction, setPendingSwitchAction] = useState<{
+    label: string;
+    isRunning: boolean;
+    run: () => void;
+  } | null>(null);
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const mobileMoreBtnRef = useRef<HTMLButtonElement>(null);
+  const shortcutsBtnRef = useRef<HTMLButtonElement>(null);
 
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(
     initialDraft ? initialDraft.selectedNodeId : initialDefaultSelectId,
@@ -450,6 +495,17 @@ const WorkflowCanvasInner: React.FC = () => {
     };
   }, []);
 
+  // Warn before unloading window if workflow has unsaved changes
+  useEffect(() => {
+    if (!dirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [dirty]);
+
   // Auto-dismiss quiet info/success banners so they never linger over the canvas
   useEffect(() => {
     if (!banner) return;
@@ -458,18 +514,33 @@ const WorkflowCanvasInner: React.FC = () => {
     return () => window.clearTimeout(timer);
   }, [banner]);
 
+  // Structural semantic node projection: stays reference-stable across position/drag/selection ticks
+  // so 60fps dragging never re-runs DAG validation, status recomputation, or inspector/console renders.
+  const semanticNodesRef = useRef<WorkflowNode[]>(nodes);
+  const semanticNodes = useMemo(() => {
+    const prev = semanticNodesRef.current;
+    if (
+      prev.length === nodes.length &&
+      prev.every((n, i) => n.id === nodes[i].id && n.data === nodes[i].data)
+    ) {
+      return prev;
+    }
+    semanticNodesRef.current = nodes;
+    return nodes;
+  }, [nodes]);
+
   // Live pre-execution validation (non-destructive, includes real upstream duration check) & unified 8-state status model
   const validationIssues = useMemo(
-    () => validateWorkflow(nodes, edges, { runtimeMap }),
-    [nodes, edges, runtimeMap],
+    () => validateWorkflow(semanticNodes, edges, { runtimeMap }),
+    [semanticNodes, edges, runtimeMap],
   );
   const validationByNode = useMemo(
     () => (showValidationOnNodes ? groupIssuesByNode(validationIssues) : {}),
     [showValidationOnNodes, validationIssues],
   );
   const statusMap = useMemo(
-    () => computeNodeStatusMap(nodes, edges, runtimeMap, validationIssues),
-    [edges, nodes, runtimeMap, validationIssues],
+    () => computeNodeStatusMap(semanticNodes, edges, runtimeMap, validationIssues),
+    [edges, semanticNodes, runtimeMap, validationIssues],
   );
 
   const selectedCount = useMemo(
@@ -491,12 +562,13 @@ const WorkflowCanvasInner: React.FC = () => {
       if (rect.width < 60 || rect.height < 60) return;
       const vp = computeFitViewport(targetNodes, rect.width, rect.height, {
         minZoom: opts?.minZoom,
+        extraTopPadding: 34,
         bottomLeftObstacle: { width: 196, height: 52 },
         bottomRightObstacle: minimapOpenRef.current
           ? { width: 178, height: 142 }
           : { width: 100, height: 48 },
       });
-      rf.setViewport(vp, { duration });
+      rf.setViewport(vp, { duration: prefersReducedMotion() ? 0 : duration });
       setZoomPct(Math.round(vp.zoom * 100));
     },
     [rf],
@@ -568,7 +640,7 @@ const WorkflowCanvasInner: React.FC = () => {
       return;
     }
     const t = window.setTimeout(
-      () => fitGraphToCanvas(220, undefined, { minZoom: consoleOpen ? 0.65 : 0.45 }),
+      () => fitGraphToCanvas(220, undefined, { minZoom: 0.45 }),
       230,
     );
     return () => window.clearTimeout(t);
@@ -955,7 +1027,35 @@ const WorkflowCanvasInner: React.FC = () => {
     };
 
     const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        handleSaveWorkflowRef.current();
+        return;
+      }
+      if (mod && e.key === "Enter") {
+        e.preventDefault();
+        executePipelineRef.current();
+        return;
+      }
+      if (mod && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        setConsoleOpen((v) => !v);
+        return;
+      }
+
       if (isTypingTarget(e.target)) return;
+
+      if (e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && (e.key === "!" || e.code === "Digit1")) {
+        e.preventDefault();
+        fitGraphToCanvas(200);
+        return;
+      }
+      if (e.key === "?" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
 
       if (e.key === "[" && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
@@ -968,7 +1068,6 @@ const WorkflowCanvasInner: React.FC = () => {
         return;
       }
 
-      const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
         e.preventDefault();
         handleUndo();
@@ -1158,7 +1257,7 @@ const WorkflowCanvasInner: React.FC = () => {
       const target = nodesRef.current.find((n) => n.id === nodeId);
       if (!target || target.data.kind !== "file_input") return;
       const normalized = rawFiles.map((f, idx) => normalizeDroppedFile(f, idx));
-      showBanner("info", `正在向「${target.data.label}」导入 ${normalized.length} 个文件...`);
+      showBanner("info", `正在向「${target.data.label}」导入 ${normalized.length} 个文件…`);
       try {
         const uploaded = await uploadFiles(normalized);
         pushHistory();
@@ -1277,7 +1376,7 @@ const WorkflowCanvasInner: React.FC = () => {
           y: e.clientY - 48,
         });
         const normalized = dropped.map((f, idx) => normalizeDroppedFile(f, idx));
-        showBanner("info", `正在创建输入节点并导入 ${normalized.length} 个文件...`);
+        showBanner("info", `正在创建输入节点并导入 ${normalized.length} 个文件…`);
         void uploadFiles(normalized)
           .then((uploaded) => {
             pushHistory();
@@ -1350,7 +1449,7 @@ const WorkflowCanvasInner: React.FC = () => {
       window.setTimeout(() => {
         rf.setCenter(newNode.position.x + 106, newNode.position.y + 54, {
           zoom: Math.max(0.75, Math.min(1.05, rf.getZoom())),
-          duration: 220,
+          duration: prefersReducedMotion() ? 0 : 220,
         });
       }, 40);
       showBanner("info", `已接入「${newNode.data.label}」`);
@@ -1500,6 +1599,7 @@ const WorkflowCanvasInner: React.FC = () => {
     setDirty(false);
     showBanner("success", `已保存「${cleanName}」（密码仅保留在本次会话内存）`);
   }, [activeWorkflowId, showBanner, workflowDesc, workflowName]);
+  handleSaveWorkflowRef.current = handleSaveWorkflow;
 
   const stopActiveRun = useCallback(() => {
     const running = activeRunRef.current;
@@ -1507,7 +1607,7 @@ const WorkflowCanvasInner: React.FC = () => {
     running.ctx.abort();
   }, []);
 
-  const handleSwitchWorkflow = useCallback(
+  const performSwitchWorkflow = useCallback(
     (wf: SavedWorkflow) => {
       const prevRun = activeRunRef.current;
       activeRunRef.current = null;
@@ -1536,6 +1636,7 @@ const WorkflowCanvasInner: React.FC = () => {
       setSelectedNodeId(firstInputId);
       setWfDropdownOpen(false);
       setQuickAppendTarget(null);
+      setPendingSwitchAction(null);
       setBanner(null);
       setShowValidationOnNodes(false);
       setRuntimeMap({});
@@ -1546,6 +1647,36 @@ const WorkflowCanvasInner: React.FC = () => {
       window.setTimeout(() => fitGraphToCanvas(200, wf.nodes), 60);
     },
     [fitGraphToCanvas, setEdges, setNodes],
+  );
+
+  const requestGuardedSwitch = useCallback(
+    (label: string, action: () => void) => {
+      const runningNow = Boolean(activeRunRef.current);
+      if (!dirtyRef.current && !runningNow) {
+        action();
+        return;
+      }
+      setWfDropdownOpen(false);
+      setPendingSwitchAction({
+        label,
+        isRunning: runningNow,
+        run: action,
+      });
+    },
+    [],
+  );
+
+  const handleSwitchWorkflow = useCallback(
+    (wf: SavedWorkflow) => {
+      if (wf.id === activeWorkflowIdRef.current) {
+        setWfDropdownOpen(false);
+        return;
+      }
+      requestGuardedSwitch(`切换到「${wf.name}」`, () =>
+        performSwitchWorkflow(wf),
+      );
+    },
+    [performSwitchWorkflow, requestGuardedSwitch],
   );
 
   const handleDuplicateWorkflow = useCallback(() => {
@@ -1571,9 +1702,9 @@ const WorkflowCanvasInner: React.FC = () => {
       ...savedListRef.current,
     ]);
     setSavedList(sanitized);
-    handleSwitchWorkflow(copy);
+    performSwitchWorkflow(copy);
     showBanner("success", `已另存为独立副本「${copy.name}」`);
-  }, [handleSwitchWorkflow, showBanner, workflowDesc]);
+  }, [performSwitchWorkflow, showBanner, workflowDesc]);
 
   const handleUseBuiltinTemplate = useCallback(
     (tpl: SavedWorkflow) => {
@@ -1582,28 +1713,32 @@ const WorkflowCanvasInner: React.FC = () => {
         handleSwitchWorkflow(existing);
         return;
       }
-      const fresh: SavedWorkflow = {
-        ...tpl,
-        id: `wf_tpl_${Date.now().toString(36)}`,
-        builtIn: false,
-        updatedAt: Date.now(),
-        nodes: tpl.nodes.map((n) => ({
-          ...n,
-          position: { ...n.position },
-          data: { ...n.data, params: { ...(n.data.params || {}) } },
-        })),
-        edges: tpl.edges.map((e) => ({ ...e })),
-        ...(tpl.groups ? { groups: tpl.groups.map((g) => ({ ...g, nodeIds: [...g.nodeIds] })) } : {}),
-      };
-      const sanitized = saveWorkflowsToStorage(localStorage, [
-        fresh,
-        ...savedListRef.current,
-      ]);
-      setSavedList(sanitized);
-      handleSwitchWorkflow(fresh);
-      showBanner("info", `已从模板创建「${fresh.name}」`);
+      requestGuardedSwitch(`创建模板「${tpl.name}」`, () => {
+        const fresh: SavedWorkflow = {
+          ...tpl,
+          id: `wf_tpl_${Date.now().toString(36)}`,
+          builtIn: false,
+          updatedAt: Date.now(),
+          nodes: tpl.nodes.map((n) => ({
+            ...n,
+            position: { ...n.position },
+            data: { ...n.data, params: { ...(n.data.params || {}) } },
+          })),
+          edges: tpl.edges.map((e) => ({ ...e })),
+          ...(tpl.groups
+            ? { groups: tpl.groups.map((g) => ({ ...g, nodeIds: [...g.nodeIds] })) }
+            : {}),
+        };
+        const sanitized = saveWorkflowsToStorage(localStorage, [
+          fresh,
+          ...savedListRef.current,
+        ]);
+        setSavedList(sanitized);
+        performSwitchWorkflow(fresh);
+        showBanner("info", `已从模板创建「${fresh.name}」`);
+      });
     },
-    [handleSwitchWorkflow, showBanner],
+    [handleSwitchWorkflow, performSwitchWorkflow, requestGuardedSwitch, showBanner],
   );
 
   const handleExportWorkflow = useCallback(() => {
@@ -1688,29 +1823,31 @@ const WorkflowCanvasInner: React.FC = () => {
   }, [pendingAction, consumePendingAction, handleSwitchWorkflow]);
 
   const handleCreateBlank = useCallback(() => {
-    const newId = `wf_${Date.now().toString(36)}`;
-    const starterNodes = computeAutoLayout(
-      [
-        createWorkflowNode("file_input", { x: 0, y: 0 }),
-        createWorkflowNode("file_output", { x: 0, y: 0 }),
-      ],
-      [],
-      "TB",
-    );
-    const blank: SavedWorkflow = {
-      id: newId,
-      name: `未命名工作流 ${savedListRef.current.length + 1}`,
-      description: "",
-      layoutDirection: "TB",
-      updatedAt: Date.now(),
-      nodes: starterNodes,
-      edges: [],
-    };
-    const sanitized = saveWorkflowsToStorage(localStorage, [blank, ...savedListRef.current]);
-    setSavedList(sanitized);
-    handleSwitchWorkflow(blank);
-    showBanner("info", "已新建空白竖向工作流");
-  }, [handleSwitchWorkflow, showBanner]);
+    requestGuardedSwitch("新建空白工作流", () => {
+      const newId = `wf_${Date.now().toString(36)}`;
+      const starterNodes = computeAutoLayout(
+        [
+          createWorkflowNode("file_input", { x: 0, y: 0 }),
+          createWorkflowNode("file_output", { x: 0, y: 0 }),
+        ],
+        [],
+        "TB",
+      );
+      const blank: SavedWorkflow = {
+        id: newId,
+        name: `未命名工作流 ${savedListRef.current.length + 1}`,
+        description: "",
+        layoutDirection: "TB",
+        updatedAt: Date.now(),
+        nodes: starterNodes,
+        edges: [],
+      };
+      const sanitized = saveWorkflowsToStorage(localStorage, [blank, ...savedListRef.current]);
+      setSavedList(sanitized);
+      performSwitchWorkflow(blank);
+      showBanner("info", "已新建空白竖向工作流");
+    });
+  }, [performSwitchWorkflow, requestGuardedSwitch, showBanner]);
 
   const handleDeleteWorkflow = useCallback(
     (id: string) => {
@@ -1720,10 +1857,10 @@ const WorkflowCanvasInner: React.FC = () => {
       const sanitized = saveWorkflowsToStorage(localStorage, next);
       setSavedList(sanitized);
       if (id === activeWorkflowIdRef.current && sanitized[0]) {
-        handleSwitchWorkflow(sanitized[0]);
+        performSwitchWorkflow(sanitized[0]);
       }
     },
-    [handleSwitchWorkflow],
+    [performSwitchWorkflow],
   );
 
   const focusNode = useCallback(
@@ -1737,7 +1874,7 @@ const WorkflowCanvasInner: React.FC = () => {
       if (target) {
         rf.setCenter(target.position.x + 106, target.position.y + 52, {
           zoom: Math.max(0.85, rf.getZoom()),
-          duration: 240,
+          duration: prefersReducedMotion() ? 0 : 240,
         });
       }
     },
@@ -2120,7 +2257,7 @@ const WorkflowCanvasInner: React.FC = () => {
             ...(prev[nodeId] || { state: "idle" }),
             state: "running",
             progress: 5,
-            message: "正在单步测试...",
+            message: "正在单步测试…",
             error: undefined,
             inputs: freshUpstreamFiles,
           },
@@ -2418,9 +2555,248 @@ const WorkflowCanvasInner: React.FC = () => {
     ],
   );
 
+  // Defer history setState until node drag finishes to prevent frame-0 grab stutter
+  const dragStartRef = useRef<{
+    snap: HistorySnapshot;
+    positions: Map<string, { x: number; y: number }>;
+  } | null>(null);
+
+  const handleNodeDragStart = useCallback(() => {
+    const curNodes = nodesRef.current;
+    const positions = new Map<string, { x: number; y: number }>();
+    for (const n of curNodes) {
+      positions.set(n.id, { x: n.position.x, y: n.position.y });
+    }
+    dragStartRef.current = {
+      snap: cloneSnapshot(
+        curNodes,
+        edgesRef.current,
+        dirRef.current,
+        groupsRef.current,
+      ),
+      positions,
+    };
+  }, []);
+
+  const handleNodeDragStop = useCallback(() => {
+    const pending = dragStartRef.current;
+    dragStartRef.current = null;
+    if (!pending) return;
+    let moved = false;
+    for (const n of nodesRef.current) {
+      const prevPos = pending.positions.get(n.id);
+      if (
+        prevPos &&
+        (Math.abs(n.position.x - prevPos.x) > 0.5 ||
+          Math.abs(n.position.y - prevPos.y) > 0.5)
+      ) {
+        moved = true;
+        break;
+      }
+    }
+    if (!moved) return;
+    const nextPast = [...pastRef.current.slice(-39), pending.snap];
+    pastRef.current = nextPast;
+    futureRef.current = [];
+    setPast(nextPast);
+    setFuture([]);
+    setDirty(true);
+  }, []);
+
+  const handleNodesChange = useCallback(
+    (changes: Parameters<typeof onNodesChange>[0]) => {
+      const removed = changes.getByType("remove").map((c) => c.id);
+      if (removed.length > 0) {
+        invalidateNodesAndDescendants(removed, edgesRef.current);
+      }
+      onNodesChange(changes);
+    },
+    [invalidateNodesAndDescendants, onNodesChange],
+  );
+
+  const handleEdgesChange = useCallback(
+    (changes: Parameters<typeof onEdgesChange>[0]) => {
+      const removedTargets: string[] = [];
+      for (const c of changes.getByType("remove")) {
+        const edge = edgesRef.current.find((e) => e.id === c.id);
+        if (edge) removedTargets.push(edge.target);
+      }
+      if (removedTargets.length > 0) {
+        invalidateNodesAndDescendants(removedTargets, edgesRef.current);
+      }
+      onEdgesChange(changes);
+    },
+    [invalidateNodesAndDescendants, onEdgesChange],
+  );
+
+  const handleNodeClick = useCallback((_: React.MouseEvent, node: WorkflowNode) => {
+    setSelectedNodeId(node.id);
+    setRightOpen(true);
+    setQuickAppendTarget(null);
+  }, []);
+
+  const handlePaneClick = useCallback(() => {
+    setSelectedNodeId(null);
+    setWfDropdownOpen(false);
+    setQuickAppendTarget(null);
+  }, []);
+
+  const handleMove = useCallback((_: unknown, viewport: Viewport) => {
+    const nextPct = Math.round(viewport.zoom * 100);
+    setZoomPct((prev) => (prev === nextPct ? prev : nextPct));
+  }, []);
+
+  const minimapNodeColor = useCallback(
+    (n: WorkflowNode) => {
+      const def = NODE_DEF_MAP[String(n.data?.kind || "")];
+      if (!def) return "#C7C7CC";
+      const style = CATEGORY_STYLES[def.category];
+      return darkMode ? style.darkMinimapColor : style.minimapColor;
+    },
+    [darkMode],
+  );
+
+  const handleDragToolChange = useCallback((def: typeof draggingTool) => {
+    setDraggingTool(def);
+    if (!def) setDragCursorPos(null);
+  }, []);
+
+  const handleImportClick = useCallback(() => {
+    jsonImportInputRef.current?.click();
+  }, []);
+
+  const handleCloseConsole = useCallback(() => setConsoleOpen(false), []);
+  const handleClearLogs = useCallback(() => setLogs([]), []);
+  const handleRetryNode = useCallback(
+    (id: string) => {
+      void executePipeline(id);
+    },
+    [executePipeline],
+  );
+  const handlePreviewFile = useCallback((file: UploadedFile) => {
+    setQuickLookFile(file);
+  }, []);
+  const handleConsoleHeightSettled = useCallback(() => {
+    fitGraphToCanvas(180, undefined, { minZoom: 0.45 });
+  }, [fitGraphToCanvas]);
+  executePipelineRef.current = () => {
+    void executePipeline();
+  };
+
+  const handlePickFilesForNode = useCallback(
+    async (nodeId: string) => {
+      const targetNode = nodesRef.current.find((n) => n.id === nodeId);
+      if (!targetNode || targetNode.data.kind !== "file_input") return;
+      setSelectedNodeId(nodeId);
+      const mediaType = String(targetNode.data.params?.mediaType || "any");
+
+      if (isTauriRuntime()) {
+        try {
+          const { open } = await import("@tauri-apps/plugin-dialog");
+          const filterMap: Record<string, { name: string; extensions: string[] }[]> = {
+            video: [{ name: "视频文件", extensions: ["mp4", "mkv", "mov", "avi", "webm", "flv"] }],
+            audio: [{ name: "音频文件", extensions: ["mp3", "wav", "flac", "aac", "m4a", "ogg"] }],
+            pdf: [{ name: "PDF 文档", extensions: ["pdf"] }],
+            office: [{ name: "Office 文档", extensions: ["doc", "docx", "ppt", "pptx", "xls", "xlsx"] }],
+            image: [{ name: "图片文件", extensions: ["png", "jpg", "jpeg", "jfif", "webp", "bmp", "gif", "ico"] }],
+          };
+          const picked = await open({
+            multiple: true,
+            title: "选择本地输入文件",
+            filters: filterMap[mediaType],
+          });
+          if (!picked) return;
+          const paths = Array.isArray(picked) ? picked : [picked];
+          if (paths.length === 0) return;
+          const uploaded = await registerLocalPaths(paths);
+          const existing = getUploadedFilesFromNode(targetNode);
+          const merged = [
+            ...existing,
+            ...uploaded.filter((u) => !existing.some((e) => e.file_id === u.file_id)),
+          ];
+          handleUpdateParamsBatch(nodeId, {
+            uploadedFiles: merged,
+            sampleFiles: merged.map((f) => f.name).join(", "),
+          });
+          showBanner("success", `已向「${targetNode.data.label}」导入 ${uploaded.length} 个本地文件`);
+        } catch (err) {
+          showBanner("error", err instanceof Error ? err.message : "选择文件失败");
+        }
+        return;
+      }
+
+      const acceptMap: Record<string, string> = {
+        video: ".mp4,.mkv,.mov,.avi,.webm,.flv",
+        audio: ".mp3,.wav,.flac,.aac,.m4a,.ogg",
+        pdf: ".pdf",
+        office: ".doc,.docx,.ppt,.pptx,.xls,.xlsx",
+        image: ".png,.jpg,.jpeg,.jfif,.webp,.bmp,.gif,.ico",
+      };
+      canvasPickNodeIdRef.current = nodeId;
+      setCanvasPickAccept(acceptMap[mediaType]);
+      window.requestAnimationFrame(() => {
+        canvasFilePickerRef.current?.click();
+      });
+    },
+    [handleUpdateParamsBatch, showBanner],
+  );
+
+  const handleConnectNodesById = useCallback(
+    (sourceId: string, targetId: string) => {
+      onConnect({
+        source: sourceId,
+        target: targetId,
+        sourceHandle: null,
+        targetHandle: null,
+      });
+    },
+    [onConnect],
+  );
+
+  const handleDisconnectEdgeById = useCallback(
+    (edgeId: string) => {
+      const edge = edgesRef.current.find((e) => e.id === edgeId);
+      if (!edge) return;
+      pushHistory();
+      invalidateNodesAndDescendants([edge.target], edgesRef.current);
+      setEdges((curr) => curr.filter((e) => e.id !== edgeId));
+    },
+    [invalidateNodesAndDescendants, pushHistory, setEdges],
+  );
+  const handleChangeWorkflowName = useCallback((val: string) => {
+    setWorkflowName(val);
+    setDirty(true);
+  }, []);
+  const handleChangeWorkflowDesc = useCallback((val: string) => {
+    setWorkflowDesc(val);
+    setDirty(true);
+  }, []);
+  const handleOpenTrimModal = useCallback(
+    (nodeId: string, file: UploadedFile, sourceHint?: string) => {
+      setTrimModalTarget({ nodeId, file, sourceHint });
+    },
+    [],
+  );
+  const handleDuplicateById = useCallback(
+    (id: string) => handleDuplicate(id),
+    [handleDuplicate],
+  );
+  const handleTestSingleNodeById = useCallback(
+    (id: string) => {
+      void handleTestSingleNode(id);
+    },
+    [handleTestSingleNode],
+  );
+  const handleRunUpstreamById = useCallback(
+    (id: string) => {
+      void handleRunUpstream(id);
+    },
+    [handleRunUpstream],
+  );
+
   const selectedNode = useMemo(
-    () => nodes.find((n) => n.id === selectedNodeId) || null,
-    [nodes, selectedNodeId],
+    () => semanticNodes.find((n) => n.id === selectedNodeId) || null,
+    [semanticNodes, selectedNodeId],
   );
 
   // Highlight incoming & outgoing edges of the currently selected node
@@ -2448,12 +2824,21 @@ const WorkflowCanvasInner: React.FC = () => {
     });
   }, [edges, selectedNodeId]);
 
+  const outgoingCountMap = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const e of edges) {
+      map[e.source] = (map[e.source] ?? 0) + 1;
+    }
+    return map;
+  }, [edges]);
+
   const nodeActions = useMemo(
     () => ({
       layoutDirection,
       runtimeMap,
       statusMap,
       validationMap: validationByNode,
+      outgoingCountMap,
       connectingFrom,
       onDuplicate: (id: string) => handleDuplicate(id),
       onToggleDisable: handleToggleDisable,
@@ -2468,14 +2853,19 @@ const WorkflowCanvasInner: React.FC = () => {
       onDropFilesToNode: (nodeId: string, droppedFiles: File[]) => {
         void handleDropFilesToNode(nodeId, droppedFiles);
       },
+      onPickFilesForNode: (nodeId: string) => {
+        void handlePickFilesForNode(nodeId);
+      },
     }),
     [
       connectingFrom,
       handleDeleteNode,
       handleDropFilesToNode,
       handleDuplicate,
+      handlePickFilesForNode,
       handleToggleDisable,
       layoutDirection,
+      outgoingCountMap,
       runtimeMap,
       statusMap,
       validationByNode,
@@ -2497,1161 +2887,1057 @@ const WorkflowCanvasInner: React.FC = () => {
     validationIssues.filter((i) => i.severity === "error").length +
     Object.values(runtimeMap).filter((r) => r.state === "failed").length;
 
-  const wfDomainOptions: SegmentOption<StudioDomain>[] = useMemo(
-    () =>
-      NAV_TABS.map((tab) => ({
-        id: tab.id,
-        icon: tab.icon,
-        label: (
-          <>
-            <span className="hidden min-[1420px]:inline">{tab.label}</span>
-            <span className="min-[1420px]:hidden">{tab.shortLabel}</span>
-          </>
-        ),
-      })),
-    [],
-  );
+  const toggleDocPopover = useCallback(() => {
+    setWfDropdownOpen((prev) => {
+      if (!prev && docTitleBtnRef.current) {
+        const rect = docTitleBtnRef.current.getBoundingClientRect();
+        const popoverW = 304;
+        const left = Math.max(12, Math.min(rect.left, window.innerWidth - popoverW - 12));
+        setDocPopoverPos({ left, top: rect.bottom + 8 });
+      }
+      return !prev;
+    });
+  }, []);
+
+  useDialogFocusTrap(wfDropdownOpen, docMenuRef, {
+    initialFocusRef: docNameInputRef,
+    restoreFocus: true,
+    trapTab: false,
+  });
+
+  useEffect(() => {
+    if (!wfDropdownOpen) {
+      setConfirmDeleteWfId(null);
+      return;
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setWfDropdownOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [wfDropdownOpen]);
+
+  useEffect(() => {
+    if (!mobileMoreOpen && !shortcutsOpen && !pendingSwitchAction) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMobileMoreOpen(false);
+        setShortcutsOpen(false);
+        setPendingSwitchAction(null);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [mobileMoreOpen, shortcutsOpen, pendingSwitchAction]);
+
+  useEffect(() => {
+    if (!confirmDeleteWfId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteWfId(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteWfId]);
 
   return (
     <div
       data-zone-theme="workflow"
-      className="wf-mac flex h-screen w-screen flex-col overflow-hidden"
+      className="wf-mac flex h-screen w-screen overflow-hidden"
     >
       {/* =================================================================
-          Region 1: Unified Atelier Glass Topbar (Seamless with Other Studios)
+          macOS Full-Height Translucent Sidebar (Top-to-Bottom, Finder Style)
           ================================================================= */}
-      <header className="glass-topbar z-30 flex h-[54px] shrink-0 items-center justify-between gap-1.5 px-2 select-none sm:gap-2 sm:px-3 lg:gap-3 lg:px-4">
-        {/* Left: Sidebar Toggle + OmniToolbox Identity + Workflow Breadcrumb */}
-        <div className="flex min-w-0 shrink items-center gap-1.5 xl:flex-1">
-          <button
-            type="button"
-            onClick={() => setLeftOpen((v) => !v)}
-            className={`mac-icon-btn flex h-[32px] w-[32px] shrink-0 cursor-pointer items-center justify-center ${
-              leftOpen ? "is-active" : ""
-            }`}
-            title={leftOpen ? "隐藏左侧工具库 ([)" : "显示左侧工具库 ([)"}
-            aria-label={leftOpen ? "隐藏左侧工具库" : "显示左侧工具库"}
-          >
-            <PanelLeft size={15.5} strokeWidth={1.75} />
-          </button>
-
-          <span
-            className="mx-0.5 hidden h-4 w-px shrink-0 md:block lg:mx-1"
-            style={{ background: "var(--mac-divider)" }}
-          />
-
-          <div
-            className="hidden shrink-0 items-center gap-2 px-0.5 lg:flex"
-            title="OmniToolbox"
-          >
-            <span
-              className="flex h-[24px] w-[24px] items-center justify-center rounded-[7px]"
-              style={{
-                background:
-                  "linear-gradient(180deg, var(--cta-bg-top), var(--cta-bg-bottom))",
-                color: "var(--cta-text)",
-              }}
-            >
-              <span
-                className="h-2.5 w-2.5 rounded-full border-[1.8px]"
-                style={{ borderColor: "currentColor" }}
-              />
-            </span>
-            <span
-              className="hidden text-[13.5px] font-semibold tracking-[-0.015em] min-[1280px]:inline"
-              style={{ color: "var(--mac-ink-1)" }}
-            >
-              OmniToolbox
-            </span>
-          </div>
-
-          <span
-            className="hidden text-[12px] min-[1280px]:inline"
-            style={{ color: "var(--mac-ink-3)" }}
-          >
-            /
-          </span>
-
-          {/* Workflow Name & Switcher (never apply overflow-hidden here so dropdown popover stays unclipped) */}
-          <div className="relative flex min-w-0 max-w-[268px] shrink items-center gap-1">
-            <input
-              type="text"
-              value={workflowName}
-              title={workflowName}
-              onChange={(e) => {
-                setWorkflowName(e.target.value);
-                setDirty(true);
-              }}
-              aria-label="当前工作流名称"
-              className="hidden h-[30px] w-[124px] min-w-[84px] max-w-full flex-1 truncate rounded-[8px] border border-transparent bg-transparent px-1.5 text-[13px] font-semibold transition-colors hover:border-[var(--mac-divider)] hover:bg-[var(--mac-surface)] focus:border-[var(--mac-blue)] focus:bg-[var(--mac-surface)] focus:outline-none md:block lg:w-[168px] lg:px-2 xl:w-[216px] min-[1440px]:w-[244px]"
-              style={{ color: "var(--mac-ink-1)" }}
-            />
-
-            <button
-              type="button"
-              onClick={() => setWfDropdownOpen((v) => !v)}
-              className="mac-icon-btn flex h-[28px] w-[28px] shrink-0 cursor-pointer items-center justify-center"
-              title={`切换、导入导出或新建工作流（当前：${workflowName}）`}
-              aria-label="切换或新建工作流"
-            >
-              <ChevronDown size={13.5} strokeWidth={1.8} />
-            </button>
-
-            {dirty && (
-              <span
-                className="ml-0.5 h-2 w-2 shrink-0 rounded-full"
-                style={{ background: "var(--mac-orange)" }}
-                title="有未保存的更改"
-              />
-            )}
-
-            {wfDropdownOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={() => setWfDropdownOpen(false)}
-                />
-                <div
-                  className="absolute top-[36px] left-0 z-40 w-[292px] overflow-hidden rounded-[10px] p-1.5"
-                  style={{
-                    background: "var(--mac-surface)",
-                    border: "1px solid var(--mac-border)",
-                    boxShadow: "var(--mac-popover-shadow)",
-                  }}
-                >
-                  <div className="grid grid-cols-2 gap-1">
-                    <button
-                      type="button"
-                      onClick={handleCreateBlank}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-blue-soft)]"
-                      style={{ color: "var(--mac-blue)" }}
-                    >
-                      <Plus size={13} strokeWidth={2} />
-                      新建空白流
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDuplicateWorkflow}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
-                      style={{ color: "var(--mac-ink-1)" }}
-                    >
-                      <CopyPlus size={12.5} strokeWidth={1.85} />
-                      另存为副本
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setWfDropdownOpen(false);
-                        jsonImportInputRef.current?.click();
-                      }}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
-                      style={{ color: "var(--mac-ink-1)" }}
-                    >
-                      <FileUp size={12.5} strokeWidth={1.85} />
-                      导入 JSON
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleExportWorkflow}
-                      className="flex cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)]"
-                      style={{ color: "var(--mac-ink-1)" }}
-                    >
-                      <FileDown size={12.5} strokeWidth={1.85} />
-                      导出分享
-                    </button>
-                  </div>
-
-                  <div
-                    className="my-1.5 h-px"
-                    style={{ background: "var(--mac-divider)" }}
-                  />
-                  <div
-                    className="px-2 pb-1 text-[10.5px] font-semibold"
-                    style={{ color: "var(--mac-ink-3)" }}
-                  >
-                    已保存工作流 ({savedList.length})
-                  </div>
-                  <div className="max-h-[180px] space-y-0.5 overflow-y-auto">
-                    {savedList.map((wf) => {
-                      const isCur = wf.id === activeWorkflowId;
-                      return (
-                        <div
-                          key={wf.id}
-                          className="group flex items-center justify-between gap-1 rounded-[6px] px-2 py-1.5 transition-colors hover:bg-[var(--mac-hover)]"
-                          style={{
-                            background: isCur
-                              ? "var(--mac-blue-soft)"
-                              : undefined,
-                          }}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => handleSwitchWorkflow(wf)}
-                            className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 text-left"
-                          >
-                            <span className="w-3.5 shrink-0">
-                              {isCur && (
-                                <Check
-                                  size={12.5}
-                                  strokeWidth={2.2}
-                                  style={{ color: "var(--mac-blue)" }}
-                                />
-                              )}
-                            </span>
-                            <span
-                              className="truncate text-[12px]"
-                              style={{
-                                color: isCur
-                                  ? "var(--mac-blue)"
-                                  : "var(--mac-ink-1)",
-                                fontWeight: isCur ? 600 : 400,
-                              }}
-                            >
-                              {wf.name}
-                            </span>
-                            <span
-                              className="tabular-nums ml-auto shrink-0 text-[10px]"
-                              style={{ color: "var(--mac-ink-3)" }}
-                            >
-                              {wf.nodes.length} 步
-                            </span>
-                          </button>
-                          {savedList.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => handleDeleteWorkflow(wf.id)}
-                              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] opacity-0 hover:bg-[var(--mac-red-soft)] hover:text-[#E5484D] group-hover:opacity-100"
-                              style={{ color: "var(--mac-ink-2)" }}
-                              title="删除工作流"
-                            >
-                              <Trash2 size={11.5} strokeWidth={1.7} />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <div
-                    className="my-1.5 h-px"
-                    style={{ background: "var(--mac-divider)" }}
-                  />
-                  <div
-                    className="px-2 pb-1 text-[10.5px] font-semibold"
-                    style={{ color: "var(--mac-ink-3)" }}
-                  >
-                    从内置模板快速开始
-                  </div>
-                  <div className="max-h-[152px] space-y-0.5 overflow-y-auto">
-                    {BUILTIN_WORKFLOWS.map((tpl) => (
-                      <button
-                        key={tpl.id}
-                        type="button"
-                        onClick={() => handleUseBuiltinTemplate(tpl)}
-                        className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[6px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--mac-hover)]"
-                        title={tpl.description}
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5">
-                          {tpl.starter && (
-                            <span
-                              className="shrink-0 rounded-full px-1.5 py-[0.5px] text-[9.5px] font-semibold"
-                              style={{
-                                background: "var(--mac-green-soft)",
-                                color: "var(--mac-green)",
-                              }}
-                            >
-                              入门
-                            </span>
-                          )}
-                          <span
-                            className="truncate text-[11.5px] font-medium"
-                            style={{ color: "var(--mac-ink-1)" }}
-                          >
-                            {tpl.name}
-                          </span>
-                        </span>
-                        <span
-                          className="tabular-nums shrink-0 text-[10px]"
-                          style={{ color: "var(--mac-ink-3)" }}
-                        >
-                          {tpl.nodes.length} 节点
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-
-        {/* Center: Unified Atelier Pill Workspace Switcher */}
-        <div className="flex min-w-0 shrink justify-center overflow-hidden">
-          <SegmentedControl
-            size="md"
-            options={wfDomainOptions}
-            value={domain}
-            onChange={(nextDomain) => setDomain(nextDomain)}
-          />
-        </div>
-
-        {/* Right: Clearly Grouped Toolbar Controls (Edit | Save & Run | View) */}
-        <div className="flex shrink-0 items-center justify-end gap-1 lg:gap-1.5 xl:flex-1">
-          {/* Edit & Search Group */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => setSpotlightOpen(true)}
-              className="mac-icon-btn hidden h-[32px] w-[32px] cursor-pointer items-center justify-center gap-1.5 text-[12px] font-medium sm:inline-flex min-[1460px]:w-auto min-[1460px]:px-2.5"
-              title="全局搜索 (Ctrl + K)"
-              aria-label="全局搜索"
-            >
-              <Search size={14} strokeWidth={1.75} />
-              <span className="hidden min-[1460px]:inline">搜索</span>
-            </button>
-
-            <button
-              type="button"
-              disabled={past.length === 0 || isRunning}
-              onClick={handleUndo}
-              className="mac-icon-btn hidden h-[32px] w-[32px] cursor-pointer items-center justify-center md:flex"
-              title="撤销 (Ctrl + Z)"
-              aria-label="撤销"
-            >
-              <Undo2 size={14.5} strokeWidth={1.75} />
-            </button>
-            <button
-              type="button"
-              disabled={future.length === 0 || isRunning}
-              onClick={handleRedo}
-              className="mac-icon-btn hidden h-[32px] w-[32px] cursor-pointer items-center justify-center md:flex"
-              title="重做 (Ctrl + Shift + Z)"
-              aria-label="重做"
-            >
-              <Redo2 size={14.5} strokeWidth={1.75} />
-            </button>
-          </div>
-
-          <span
-            className="mx-0.5 hidden h-4 w-px lg:block"
-            style={{ background: "var(--mac-divider)" }}
-          />
-
-          {/* Primary & Secondary Action Group */}
-          <div className="flex items-center gap-1 lg:gap-1.5">
-            <button
-              type="button"
-              onClick={handleSaveWorkflow}
-              className="mac-push-btn inline-flex h-[32px] cursor-pointer items-center gap-1 px-2 text-[12px] font-medium whitespace-nowrap xl:gap-1.5 xl:px-3"
-              title="保存当前工作流"
-            >
-              <Save size={13.5} strokeWidth={1.75} />
-              <span className="hidden xl:inline">保存</span>
-              {dirty && (
-                <span
-                  className="h-1.5 w-1.5 rounded-full"
-                  style={{ background: "var(--mac-orange)" }}
-                />
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => void executePipeline()}
-              className="mac-primary-btn inline-flex h-[32px] cursor-pointer items-center gap-1 px-2.5 text-[12px] font-semibold whitespace-nowrap sm:px-3 sm:text-[12.5px] lg:gap-1.5 lg:px-3.5"
-              style={
-                isRunning
-                  ? {
-                      background: "var(--mac-red)",
-                      borderColor: "var(--mac-red)",
-                      color: "#ffffff",
-                      boxShadow: "0 2px 6px rgba(180, 83, 60, 0.32)",
-                    }
-                  : undefined
-              }
-              title={isRunning ? "停止当前执行" : "校验并运行工作流"}
-            >
-              {isRunning ? (
-                <>
-                  <Square size={10.5} fill="currentColor" strokeWidth={0} />
-                  <span>停止</span>
-                </>
-              ) : (
-                <>
-                  <Play size={11.5} fill="currentColor" strokeWidth={0} />
-                  <span>运行</span>
-                </>
-              )}
-            </button>
-          </div>
-
-          <span
-            className="mx-0.5 h-4 w-px"
-            style={{ background: "var(--mac-divider)" }}
-          />
-
-          {/* Appearance, Settings & Inspector Panel Group */}
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={toggleDarkMode}
-              className="mac-icon-btn flex h-[32px] w-[32px] cursor-pointer items-center justify-center"
-              title={darkMode ? "切换为浅色模式" : "切换为暗色模式"}
-              aria-label={darkMode ? "切换为浅色模式" : "切换为暗色模式"}
-            >
-              {darkMode ? (
-                <Sun size={15} strokeWidth={1.75} />
-              ) : (
-                <Moon size={15} strokeWidth={1.75} />
-              )}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveZone("settings")}
-              className="mac-icon-btn flex h-[32px] w-[32px] cursor-pointer items-center justify-center"
-              title="偏好与引擎设置"
-              aria-label="偏好与引擎设置"
-            >
-              <SlidersHorizontal size={15} strokeWidth={1.75} />
-            </button>
-            <button
-              type="button"
-              onClick={() => setRightOpen((v) => !v)}
-              className={`mac-icon-btn flex h-[32px] w-[32px] cursor-pointer items-center justify-center ${
-                rightOpen ? "is-active" : ""
-              }`}
-              title={rightOpen ? "隐藏右侧检查器 (])" : "显示右侧检查器 (])"}
-              aria-label={rightOpen ? "隐藏右侧检查器" : "显示右侧检查器"}
-            >
-              <PanelRight size={15.5} strokeWidth={1.75} />
-            </button>
-          </div>
-        </div>
-      </header>
+      <WorkflowPalette
+        open={leftOpen}
+        onQuickAdd={handleQuickAdd}
+        onDragToolChange={handleDragToolChange}
+        savedList={savedList}
+        activeWorkflowId={activeWorkflowId}
+        onSwitchWorkflow={handleSwitchWorkflow}
+        onCreateBlank={handleCreateBlank}
+        onImportWorkflow={handleImportClick}
+        onDeleteWorkflow={handleDeleteWorkflow}
+      />
 
       {/* =================================================================
-          Unified Continuous 3-Column Application Body
+          Right Primary Window Column: Unified 56px Toolbar + Canvas/Inspector + Statusbar
           ================================================================= */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-        {/* Left: Finder-Style Tool Library */}
-        <WorkflowPalette
-          open={leftOpen}
-          onQuickAdd={handleQuickAdd}
-          onDragToolChange={(def) => {
-            setDraggingTool(def);
-            if (!def) setDragCursorPos(null);
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        {/* Single-Row Unified macOS Sequoia Toolbar (56px — aligned with Atelier topbar) */}
+        <header
+          className="mac-vibrant-bar z-30 flex h-[56px] shrink-0 items-center justify-between gap-1.5 px-2.5 select-none md:gap-2 md:px-3 lg:px-4"
+          style={{
+            background: "var(--mac-toolbar-bg)",
+            borderBottom: "1px solid var(--mac-divider)",
           }}
-          savedList={savedList}
-          activeWorkflowId={activeWorkflowId}
-          onSwitchWorkflow={handleSwitchWorkflow}
-          onCreateBlank={handleCreateBlank}
-          onImportWorkflow={() => jsonImportInputRef.current?.click()}
-          onDeleteWorkflow={handleDeleteWorkflow}
-        />
+        >
+          {/* Left: Sidebar Toggle + macOS Document Title Popover Trigger */}
+          <div className="flex min-w-0 flex-1 items-center gap-1 md:flex-initial md:shrink xl:flex-1">
+            <button
+              type="button"
+              onClick={() => setLeftOpen((v) => !v)}
+              className={`mac-icon-btn flex h-[30px] w-[30px] shrink-0 cursor-pointer items-center justify-center ${
+                leftOpen ? "is-active" : ""
+              }`}
+              title={leftOpen ? "隐藏左侧工具库 ([)" : "显示左侧工具库 ([)"}
+              aria-label={leftOpen ? "隐藏左侧工具库" : "显示左侧工具库"}
+            >
+              <PanelLeft size={15.5} strokeWidth={1.75} aria-hidden="true" />
+            </button>
 
-        {/* Center Column: Docked Canvas Toolbar + Calm Canvas + Resizable Bottom Execution Console */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          {/* Canvas Control Toolbar (Segmented Layout Direction + Secondary Buttons) */}
-          <div
-            className="no-scrollbar flex h-[40px] shrink-0 items-center justify-between gap-2 overflow-x-auto px-3 select-none"
-            style={{
-              background: "var(--mac-subbar-bg)",
-              borderBottom: "1px solid var(--mac-divider)",
-            }}
-          >
-            <div className="flex shrink-0 items-center gap-2">
-              {/* Segmented Control for Layout Direction */}
-              <div
-                role="group"
-                aria-label="流程方向切换"
-                className="mac-segmented flex shrink-0 items-center"
-              >
-                <button
-                  type="button"
-                  onClick={() => handleAutoLayout("TB")}
-                  className={`mac-segmented-item inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[11.5px] whitespace-nowrap ${
-                    layoutDirection === "TB"
-                      ? "is-active font-semibold"
-                      : "font-medium"
-                  }`}
-                  title="切换为竖向流程布局（自上而下）"
-                >
-                  <ArrowDown
-                    size={11.5}
-                    strokeWidth={2}
-                    style={{
-                      color:
-                        layoutDirection === "TB"
-                          ? "var(--mac-blue)"
-                          : "var(--mac-ink-2)",
-                    }}
-                  />
-                  <span>竖向</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleAutoLayout("LR")}
-                  className={`mac-segmented-item inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 px-2.5 text-[11.5px] whitespace-nowrap ${
-                    layoutDirection === "LR"
-                      ? "is-active font-semibold"
-                      : "font-medium"
-                  }`}
-                  title="切换为横向流程布局（自左而右）"
-                >
-                  <ArrowRight
-                    size={11.5}
-                    strokeWidth={2}
-                    style={{
-                      color:
-                        layoutDirection === "LR"
-                          ? "var(--mac-blue)"
-                          : "var(--mac-ink-2)",
-                    }}
-                  />
-                  <span>横向</span>
-                </button>
-              </div>
+            <span
+              aria-hidden="true"
+              className="mx-0.5 hidden h-4 w-px shrink-0 lg:block"
+              style={{ background: "var(--mac-divider)" }}
+            />
 
+            {/* Authentic macOS Document Title Bar Trigger (Click opens frosted Document Popover) */}
+            <button
+              ref={docTitleBtnRef}
+              type="button"
+              onClick={toggleDocPopover}
+              className={`mac-tb-btn flex h-[30px] min-w-0 flex-1 cursor-pointer items-center gap-1 px-2 text-left transition-colors md:flex-initial md:max-w-[220px] ${
+                wfDropdownOpen ? "is-active" : ""
+              }`}
+              title={`重命名、切换、导入导出或新建工作流（当前：${workflowName}）`}
+              aria-expanded={wfDropdownOpen}
+              aria-haspopup="dialog"
+            >
               <span
-                className="h-4 w-px shrink-0"
-                style={{ background: "var(--mac-divider)" }}
-              />
-
-              {/* Distinct Secondary Buttons for Auto Layout & Fit to View */}
-              <button
-                type="button"
-                onClick={() => handleAutoLayout()}
-                className="mac-push-btn inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap"
-                title="按图谱关系自动整理节点位置"
+                className="truncate text-[13px] font-semibold tracking-[-0.01em]"
+                style={{ color: "var(--mac-ink-1)" }}
               >
-                <LayoutGrid size={12.5} strokeWidth={1.8} />
-                <span>自动排版</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => fitGraphToCanvas(200)}
-                className="mac-push-btn inline-flex h-[28px] shrink-0 cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap"
-                title="适配画布视野"
-              >
-                <Maximize2 size={12} strokeWidth={1.8} />
-                <span className="hidden sm:inline">适配视野</span>
-              </button>
-
-              {/* Contextual Multi-Selection Alignment Tools */}
-              {selectedCount >= 2 && (
-                <>
-                  <span
-                    className="h-4 w-px"
-                    style={{ background: "var(--mac-divider)" }}
-                  />
-                  <div className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleAlignNodes("align-left")}
-                      className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
-                      title="左对齐选中节点"
-                      aria-label="左对齐选中节点"
-                    >
-                      <AlignStartVertical size={13} strokeWidth={1.75} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAlignNodes("align-center-x")}
-                      className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
-                      title="水平居中对齐"
-                      aria-label="水平居中对齐"
-                    >
-                      <AlignCenterVertical size={13} strokeWidth={1.75} />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleAlignNodes("align-top")}
-                      className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
-                      title="顶端对齐"
-                      aria-label="顶端对齐"
-                    >
-                      <AlignStartHorizontal size={13} strokeWidth={1.75} />
-                    </button>
-                    {selectedCount >= 3 && (
-                      <button
-                        type="button"
-                        onClick={() => handleAlignNodes("distribute-v")}
-                        className="mac-icon-btn flex h-[28px] w-[28px] cursor-pointer items-center justify-center"
-                        title="垂直等距分布"
-                        aria-label="垂直等距分布"
-                      >
-                        <AlignVerticalSpaceAround size={13} strokeWidth={1.75} />
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleCreateGroupFromSelection}
-                      className="mac-push-btn ml-1 inline-flex h-[28px] cursor-pointer items-center gap-1.5 px-2.5 text-[11.5px] font-medium whitespace-nowrap"
-                      style={{ color: "var(--mac-blue)" }}
-                      title="将当前选中的节点编入一个阶段视觉分组"
-                    >
-                      <FolderKanban size={12.5} strokeWidth={1.85} />
-                      <span>编为分组</span>
-                    </button>
-                  </div>
-                </>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 text-[11.5px]">
-              {selectedCount >= 2 && (
+                {workflowName}
+              </span>
+              {dirty && (
                 <span
-                  className="tabular-nums rounded-full px-2 py-0.5 text-[11px] font-medium"
-                  style={{
-                    background: "var(--mac-control-bg)",
-                    color: "var(--mac-ink-2)",
-                  }}
-                >
-                  已选 {selectedCount} 节点
-                </span>
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ background: "var(--mac-orange)" }}
+                  title="有未保存的更改"
+                />
               )}
-              {showValidationOnNodes && errorCount > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConsoleTab("errors");
-                    setConsoleOpen(true);
-                  }}
-                  className="inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-85"
-                  style={{
-                    background: "var(--mac-red-soft)",
-                    color: "var(--mac-red)",
-                    border: "1px solid rgba(229, 72, 77, 0.25)",
-                  }}
-                  title="在底部控制台中查看并定位问题"
-                >
-                  <AlertCircle size={12.5} strokeWidth={1.9} />
-                  <span>{errorCount} 项待修复</span>
-                </button>
-              )}
-              {runSummary.status === "success" && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setConsoleTab("outputs");
-                    setConsoleOpen(true);
-                  }}
-                  className="tabular-nums inline-flex h-[26px] cursor-pointer items-center gap-1.5 rounded-[6px] px-2.5 text-[11.5px] font-semibold transition-opacity hover:opacity-85"
-                  style={{
-                    background: "var(--mac-green-soft)",
-                    color: "var(--mac-green)",
-                    border: "1px solid rgba(48, 164, 108, 0.26)",
-                  }}
-                  title="查看本次执行输出文件"
-                >
-                  <CheckCircle2 size={12.5} strokeWidth={1.9} />
-                  <span>
-                    已完成 ({runSummary.completed} 节点
-                    {runSummary.totalElapsedSec !== undefined
-                      ? ` · ${runSummary.totalElapsedSec}s`
-                      : ""}
-                    )
-                  </span>
-                </button>
-              )}
+              <ChevronDown
+                size={12.5}
+                strokeWidth={2}
+                aria-hidden="true"
+                className={`shrink-0 opacity-65 transition-transform duration-150 ${
+                  wfDropdownOpen ? "rotate-180" : ""
+                }`}
+              />
+            </button>
+          </div>
+
+          {/* Center: Compact Native macOS Toolbar Studio Switcher (Hidden <md and moved into Doc/Nav Popover to prevent 390px collision) */}
+          <div className="hidden shrink-0 items-center justify-center md:flex">
+            <div
+              role="tablist"
+              aria-label="工作室切换"
+              className="mac-segmented inline-flex h-[30px] items-center rounded-[8px] p-[2px]"
+            >
+              {NAV_TABS.map((tab, tabIdx) => {
+                const active = domain === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    ref={(el) => {
+                      navTabRefs.current[tabIdx] = el;
+                    }}
+                    type="button"
+                    role="tab"
+                    tabIndex={active ? 0 : -1}
+                    aria-selected={active}
+                    onClick={() => setDomain(tab.id)}
+                    onKeyDown={(e) => {
+                      let nextIdx = -1;
+                      if (e.key === "ArrowRight") {
+                        nextIdx = (tabIdx + 1) % NAV_TABS.length;
+                      } else if (e.key === "ArrowLeft") {
+                        nextIdx = (tabIdx - 1 + NAV_TABS.length) % NAV_TABS.length;
+                      } else if (e.key === "Home") {
+                        nextIdx = 0;
+                      } else if (e.key === "End") {
+                        nextIdx = NAV_TABS.length - 1;
+                      }
+                      if (nextIdx >= 0) {
+                        e.preventDefault();
+                        setDomain(NAV_TABS[nextIdx].id);
+                        navTabRefs.current[nextIdx]?.focus();
+                      }
+                    }}
+                    className={`mac-segmented-item inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 rounded-[6px] px-2 text-[12px] whitespace-nowrap lg:px-2.5 ${
+                      active ? "is-active font-semibold" : "font-medium"
+                    }`}
+                  >
+                    <span
+                      aria-hidden="true"
+                      className="hidden shrink-0 items-center lg:inline-flex"
+                    >
+                      {tab.icon}
+                    </span>
+                    <span className="hidden xl:inline">{tab.label}</span>
+                    <span className="xl:hidden">{tab.shortLabel}</span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          <section
-            ref={canvasWrapRef}
-            className="wf-canvas-shell relative min-h-0 flex-1 overflow-hidden"
-            onDragOver={onDragOver}
-            onDragLeave={onDragLeave}
-            onDrop={onDrop}
-          >
-            {/* Active Drag-Over Drop Zone Highlight + Live Placement Node Silhouette */}
-            {(draggingTool || dragCursorPos) && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-2 z-20 rounded-[10px] transition-opacity duration-150"
-                style={{
-                  border: "1.5px dashed var(--mac-blue)",
-                  background: "rgba(0, 122, 255, 0.03)",
-                }}
+          {/* Right: 3 Disciplined macOS Toolbar Groups (Edit | Action | View) + Compact <md Overflow */}
+          <div className="flex shrink-0 items-center justify-end gap-1 lg:gap-1.5 xl:flex-1">
+            {/* Group 1: TaskDrawer + Search + Undo/Redo */}
+            <div className="hidden items-center gap-0.5 md:flex">
+              <TaskDrawer variant="workflow" />
+              <button
+                type="button"
+                onClick={() => setSpotlightOpen(true)}
+                className="mac-icon-btn flex h-[30px] w-[30px] cursor-pointer items-center justify-center"
+                title="全局搜索 (Ctrl + K)"
+                aria-label="全局搜索"
               >
-                {dragCursorPos && (
-                  <div
-                    className="absolute flex h-[86px] w-[212px] -translate-x-1/2 -translate-y-1/2 flex-col justify-between rounded-[9px] p-3"
-                    style={{
-                      left: dragCursorPos.x - 8,
-                      top: dragCursorPos.y - 8,
-                      background: "var(--mac-surface)",
-                      border: "1.5px dashed var(--mac-blue)",
-                      opacity: 0.78,
-                      boxShadow: "0 8px 20px rgba(0, 122, 255, 0.14)",
-                    }}
-                  >
-                    <div
-                      className="truncate text-[12.5px] font-semibold"
-                      style={{ color: "var(--mac-blue)" }}
-                    >
-                      {draggingTool ? `放置「${draggingTool.title}」` : "松开鼠标放置节点"}
-                    </div>
-                    <div
-                      className="truncate text-[10.5px]"
-                      style={{ color: "var(--mac-ink-3)" }}
-                    >
-                      {draggingTool?.shortDesc || "将在此位置创建节点"}
-                    </div>
-                  </div>
+                <Search size={14.5} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={past.length === 0 || isRunning}
+                onClick={handleUndo}
+                className="mac-icon-btn hidden h-[30px] w-[28px] cursor-pointer items-center justify-center min-[940px]:flex lg:w-[30px]"
+                title="撤销 (Ctrl + Z)"
+                aria-label="撤销"
+              >
+                <Undo2 size={14.5} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                disabled={future.length === 0 || isRunning}
+                onClick={handleRedo}
+                className="mac-icon-btn hidden h-[30px] w-[28px] cursor-pointer items-center justify-center min-[940px]:flex lg:w-[30px]"
+                title="重做 (Ctrl + Shift + Z)"
+                aria-label="重做"
+              >
+                <Redo2 size={14.5} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+
+            <span
+              aria-hidden="true"
+              className="hidden h-4 w-px lg:block"
+              style={{ background: "var(--mac-divider)" }}
+            />
+
+            {/* Group 2: Save + Primary Run/Stop */}
+            <div className="flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={handleSaveWorkflow}
+                className="mac-push-btn hidden h-[30px] cursor-pointer items-center gap-1.5 px-2.5 text-[12px] font-medium whitespace-nowrap md:inline-flex"
+                title="保存当前工作流 (Ctrl + S)"
+                aria-label="保存当前工作流"
+              >
+                <Save size={13} strokeWidth={1.75} aria-hidden="true" />
+                <span className="hidden xl:inline">保存</span>
+                {dirty && (
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 rounded-full"
+                    style={{ background: "var(--mac-orange)" }}
+                  />
                 )}
-              </div>
-            )}
+              </button>
 
-            {/* Active OS Local File Drop Overlay on Canvas */}
-            {canvasFileDragActive && !draggingTool && (
-              <div
-                aria-hidden="true"
-                className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-[12px] transition-opacity duration-150"
-                style={{
-                  border: "2px dashed var(--mac-blue)",
-                  background: "var(--mac-blue-soft)",
-                }}
+              <button
+                type="button"
+                onClick={() => void executePipeline()}
+                className="mac-primary-btn focus-ring-outline inline-flex h-[30px] cursor-pointer items-center gap-1.5 px-2.5 text-[12px] font-semibold whitespace-nowrap md:px-3 lg:px-3.5"
+                style={
+                  isRunning
+                    ? {
+                        background: "var(--mac-red)",
+                        borderColor: "var(--mac-red)",
+                        color: "#ffffff",
+                        boxShadow: "0 2px 8px -2px var(--mac-red-border)",
+                      }
+                    : undefined
+                }
+                title={isRunning ? "停止当前执行 (Ctrl + Enter)" : "校验并运行工作流 (Ctrl + Enter)"}
               >
-                <div
-                  className="inline-flex items-center gap-2 rounded-full px-4 py-2 text-[12.5px] font-semibold shadow-sm"
-                  style={{
-                    background: "var(--mac-surface)",
-                    border: "1px solid var(--mac-blue)",
-                    color: "var(--mac-blue)",
-                  }}
-                >
-                  <Upload size={14} strokeWidth={2} />
-                  <span>松手将文件直接导入工作流（自动匹配空输入节点或新建输入节点）</span>
-                </div>
-              </div>
-            )}
-
-            {/* Empty-Canvas First-Time Onboarding Prompt (only when 0 nodes) */}
-            {nodes.length === 0 && (
-              <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
-                <div
-                  className="flex max-w-[360px] flex-col items-center gap-2 rounded-[10px] px-6 py-5 text-center"
-                  style={{
-                    background: "var(--mac-surface)",
-                    border: "1px dashed var(--mac-border-strong)",
-                    boxShadow: "var(--mac-node-shadow)",
-                  }}
-                >
-                  <Workflow
-                    size={22}
-                    strokeWidth={1.65}
-                    style={{ color: "var(--mac-blue)" }}
-                  />
-                  <div
-                    className="text-[13px] font-semibold"
-                    style={{ color: "var(--mac-ink-1)" }}
-                  >
-                    从左侧工具库拖入工具，开始构建工作流。
-                  </div>
-                  <div
-                    className="text-[11.5px]"
-                    style={{ color: "var(--mac-ink-3)" }}
-                  >
-                    拖拽节点到画布任意位置，或单击工具快速添加。
-                  </div>
-                </div>
-              </div>
-            )}
-            {/* Quiet Non-Occluding Action / Validation Banner (docked cleanly at bottom-center) */}
-            {banner && (
-              <div
-                className="animate-float-in absolute bottom-14 left-1/2 z-30 flex max-w-[min(520px,calc(100%-32px))] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]"
-                style={{
-                  background: "var(--mac-surface)",
-                  border: "1px solid var(--mac-border)",
-                  boxShadow: "var(--mac-popover-shadow)",
-                  color: "var(--mac-ink-1)",
-                }}
-              >
-                {banner.tone === "error" || banner.tone === "warning" ? (
-                  <AlertCircle
-                    size={13.5}
-                    strokeWidth={1.8}
-                    className="shrink-0"
-                    style={{
-                      color:
-                        banner.tone === "error"
-                          ? "var(--mac-red)"
-                          : "var(--mac-orange)",
-                    }}
-                  />
+                {isRunning ? (
+                  <>
+                    <Square size={10} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                    <span>停止</span>
+                  </>
                 ) : (
-                  <CheckCircle2
-                    size={13.5}
-                    strokeWidth={1.8}
-                    className="shrink-0"
-                    style={{
-                      color:
-                        banner.tone === "success"
-                          ? "var(--mac-green)"
-                          : "var(--mac-blue)",
-                    }}
-                  />
+                  <>
+                    <Play size={11} fill="currentColor" strokeWidth={0} aria-hidden="true" />
+                    <span>运行</span>
+                  </>
                 )}
-                <span className="leading-snug">{banner.text}</span>
-                <button
-                  type="button"
-                  onClick={() => setBanner(null)}
-                  className="mac-tb-btn ml-1 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center"
-                  title="关闭提示"
-                >
-                  <X size={12} strokeWidth={1.7} />
-                </button>
-              </div>
-            )}
+              </button>
+            </div>
 
-            {/* Bottom-Left Tactile Zoom Controls */}
-            <div
-              className="absolute bottom-3 left-3 z-20 flex h-[34px] items-center gap-1 rounded-[8px] px-1.5 select-none"
-              style={{
-                background: "var(--mac-surface)",
-                border: "1px solid var(--mac-border)",
-                boxShadow: "0 2px 8px rgba(15, 23, 42, 0.08)",
-              }}
-            >
+            <span
+              aria-hidden="true"
+              className="hidden h-4 w-px md:block"
+              style={{ background: "var(--mac-divider)" }}
+            />
+
+            {/* Group 3: Theme, Settings, <md More Overflow & Inspector Toggle */}
+            <div className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => rf.zoomOut({ duration: 150 })}
-                className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
-                title="缩小画布"
-                aria-label="缩小画布"
+                onClick={toggleDarkMode}
+                className="mac-icon-btn hidden h-[30px] w-[30px] cursor-pointer items-center justify-center md:flex"
+                title={darkMode ? "切换为浅色模式" : "切换为深色模式"}
+                aria-label={darkMode ? "切换为浅色模式" : "切换为深色模式"}
               >
-                <Minus size={13} strokeWidth={1.8} />
+                {darkMode ? (
+                  <Sun size={14.5} strokeWidth={1.75} aria-hidden="true" />
+                ) : (
+                  <Moon size={14.5} strokeWidth={1.75} aria-hidden="true" />
+                )}
               </button>
-              <span
-                className="tabular-nums min-w-[40px] text-center text-[11.5px] font-semibold"
-                style={{ color: "var(--mac-ink-1)" }}
-              >
-                {zoomPct}%
-              </span>
               <button
                 type="button"
-                onClick={() => rf.zoomIn({ duration: 150 })}
-                className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
-                title="放大画布"
-                aria-label="放大画布"
+                onClick={() => setActiveZone("settings")}
+                className="mac-icon-btn hidden h-[30px] w-[30px] cursor-pointer items-center justify-center md:flex"
+                title="偏好与引擎设置"
+                aria-label="偏好与引擎设置"
               >
-                <Plus size={13} strokeWidth={1.8} />
+                <SlidersHorizontal size={14.5} strokeWidth={1.75} aria-hidden="true" />
               </button>
+              <button
+                ref={mobileMoreBtnRef}
+                type="button"
+                onClick={() => setMobileMoreOpen((v) => !v)}
+                className={`mac-icon-btn flex h-[30px] w-[30px] cursor-pointer items-center justify-center md:hidden ${
+                  mobileMoreOpen ? "is-active" : ""
+                }`}
+                title="更多操作（保存、搜索、主题、设置）"
+                aria-label="更多操作"
+                aria-expanded={mobileMoreOpen}
+                aria-haspopup="menu"
+              >
+                <MoreHorizontal size={15.5} strokeWidth={1.85} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setRightOpen((v) => !v)}
+                className={`mac-icon-btn flex h-[30px] w-[30px] cursor-pointer items-center justify-center ${
+                  rightOpen ? "is-active" : ""
+                }`}
+                title={rightOpen ? "隐藏右侧检查器 (])" : "显示右侧检查器 (])"}
+                aria-label={rightOpen ? "隐藏右侧检查器" : "显示右侧检查器"}
+              >
+                <PanelRight size={15.5} strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            </div>
+          </div>
+        </header>
 
-              <span
-                className="mx-0.5 h-3.5 w-px"
-                style={{ background: "var(--mac-divider)" }}
+        {/* F2 Guard: Unsaved edits / Active run confirmation bar before switching workflows */}
+        {pendingSwitchAction && (
+          <div
+            role="alertdialog"
+            aria-label="切换工作流确认"
+            className="z-30 flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[12px]"
+            style={{
+              background: "var(--mac-orange-soft)",
+              borderBottom: "1px solid var(--mac-orange-border)",
+              color: "var(--mac-ink-1)",
+            }}
+          >
+            <div className="flex min-w-0 items-center gap-2">
+              <AlertCircle
+                size={14}
+                aria-hidden="true"
+                className="shrink-0"
+                style={{ color: "var(--mac-orange)" }}
               />
-
+              <span className="truncate font-medium">
+                当前工作流「{workflowName}」
+                {pendingSwitchAction.isRunning
+                  ? "正在运行中"
+                  : "有未保存的更改"}
+                ，{pendingSwitchAction.label}前如何处理？
+              </span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => {
-                  rf.setViewport({ x: 80, y: 40, zoom: 1 }, { duration: 180 });
-                  setZoomPct(100);
+                  handleSaveWorkflow();
+                  const fn = pendingSwitchAction.run;
+                  setPendingSwitchAction(null);
+                  fn();
                 }}
-                className="mac-tb-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 text-[11px] font-medium"
-                title="重置缩放为 100%"
+                className="mac-primary-btn h-[26px] cursor-pointer px-2.5 text-[11.5px] font-semibold"
               >
-                <RotateCcw size={11} strokeWidth={1.75} />
-                <span>100%</span>
+                保存并切换
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const fn = pendingSwitchAction.run;
+                  setPendingSwitchAction(null);
+                  fn();
+                }}
+                className="mac-push-btn h-[26px] cursor-pointer px-2.5 text-[11.5px] font-medium hover:!border-[var(--mac-red-border)] hover:!text-[var(--mac-red)]"
+              >
+                {pendingSwitchAction.isRunning ? "中止并切换" : "放弃更改"}
+              </button>
+              <button
+                type="button"
+                onClick={() => setPendingSwitchAction(null)}
+                className="mac-tb-btn h-[26px] cursor-pointer px-2.5 text-[11.5px] font-medium"
+              >
+                取消
               </button>
             </div>
+          </div>
+        )}
 
-            {/* React Flow Calm Vertical-First Visual Canvas */}
-            <NodeActionsContext.Provider value={nodeActions}>
-              <ReactFlow
-                nodes={nodes}
-                edges={displayEdges}
-                nodeTypes={NODE_TYPES}
-                onNodesChange={(changes) => {
-                  const removed = changes.getByType("remove").map((c) => c.id);
-                  if (removed.length > 0) {
-                    invalidateNodesAndDescendants(removed, edgesRef.current);
-                  }
-                  onNodesChange(changes);
-                }}
-                onEdgesChange={(changes) => {
-                  const removedTargets: string[] = [];
-                  for (const c of changes.getByType("remove")) {
-                    const edge = edgesRef.current.find((e) => e.id === c.id);
-                    if (edge) removedTargets.push(edge.target);
-                  }
-                  if (removedTargets.length > 0) {
-                    invalidateNodesAndDescendants(removedTargets, edgesRef.current);
-                  }
-                  onEdgesChange(changes);
-                }}
-                onConnect={onConnect}
-                onReconnect={onReconnect}
-                edgesReconnectable
-                onConnectStart={onConnectStart}
-                onConnectEnd={onConnectEnd}
-                onNodeDragStart={() => pushHistory()}
-                onNodeClick={(_, node) => {
-                  setSelectedNodeId(node.id);
-                  setRightOpen(true);
-                  setQuickAppendTarget(null);
-                }}
-                onPaneClick={() => {
-                  setSelectedNodeId(null);
-                  setWfDropdownOpen(false);
-                  setQuickAppendTarget(null);
-                }}
-                onMove={(_, viewport: Viewport) => {
-                  setZoomPct(Math.round(viewport.zoom * 100));
-                }}
-                minZoom={0.25}
-                maxZoom={2.0}
-                zoomOnScroll
-                panOnScroll={false}
-                panOnDrag
-                selectionOnDrag={false}
-                selectionKeyCode="Shift"
-                deleteKeyCode={null}
-                proOptions={{ hideAttribution: true }}
-                defaultEdgeOptions={{
-                  type: "default",
-                }}
-              >
-                <Background
-                  variant={BackgroundVariant.Dots}
-                  gap={36}
-                  size={1.25}
-                  color={
-                    darkMode
-                      ? "rgba(255, 255, 255, 0.09)"
-                      : "rgba(15, 23, 42, 0.11)"
-                  }
-                />
+        {/* =================================================================
+            Workspace Body: Expansive Canvas + Floating HUD + Console | Inspector
+            ================================================================= */}
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+            <main
+              ref={canvasWrapRef}
+              aria-label="工作流画布"
+              className="wf-canvas-shell relative min-h-0 flex-1 overflow-hidden"
+              onDragOver={onDragOver}
+              onDragLeave={onDragLeave}
+              onDrop={onDrop}
+            >
+              <h1 className="sr-only">工作流工作室</h1>
+              {/* Floating Top-Center macOS Glass Canvas HUD (Replaces 40px Opaque Subbar) */}
+              <div className="pointer-events-none absolute top-3 right-3 left-3 z-20 flex items-center justify-center gap-2 select-none">
+                <div className="mac-vibrant-hud mac-hud-enter no-scrollbar pointer-events-auto flex h-[36px] max-w-full items-center gap-1.5 overflow-x-auto rounded-[11px] px-1.5">
+                  {/* Layout Direction Segmented Control */}
+                  <div
+                    role="group"
+                    aria-label="流程方向切换"
+                    className="mac-segmented flex shrink-0 items-center"
+                  >
+                    <button
+                      type="button"
+                      aria-pressed={layoutDirection === "TB"}
+                      onClick={() => handleAutoLayout("TB")}
+                      className={`mac-segmented-item inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 px-2 text-[11.5px] whitespace-nowrap ${
+                        layoutDirection === "TB"
+                          ? "is-active font-semibold"
+                          : "font-medium"
+                      }`}
+                      title="切换为竖向流程布局（自上而下）"
+                    >
+                      <ArrowDown
+                        size={11.5}
+                        strokeWidth={2}
+                        aria-hidden="true"
+                        style={{
+                          color:
+                            layoutDirection === "TB"
+                              ? "var(--mac-blue)"
+                              : "var(--mac-ink-2)",
+                        }}
+                      />
+                      <span>竖向</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-pressed={layoutDirection === "LR"}
+                      onClick={() => handleAutoLayout("LR")}
+                      className={`mac-segmented-item inline-flex h-[24px] shrink-0 cursor-pointer items-center gap-1 px-2 text-[11.5px] whitespace-nowrap ${
+                        layoutDirection === "LR"
+                          ? "is-active font-semibold"
+                          : "font-medium"
+                      }`}
+                      title="切换为横向流程布局（自左而右）"
+                    >
+                      <ArrowRight
+                        size={11.5}
+                        strokeWidth={2}
+                        aria-hidden="true"
+                        style={{
+                          color:
+                            layoutDirection === "LR"
+                              ? "var(--mac-blue)"
+                              : "var(--mac-ink-2)",
+                        }}
+                      />
+                      <span>横向</span>
+                    </button>
+                  </div>
 
-                {/* Non-invasive Visual Stage Group Frames */}
-                <StageGroupsOverlay
-                  groups={groups}
-                  nodes={nodes}
-                  darkMode={darkMode}
-                  onSelectGroupNodes={handleSelectGroupNodes}
-                  onRenameGroup={handleRenameGroup}
-                  onCycleGroupColor={handleCycleGroupColor}
-                  onRemoveGroup={handleRemoveGroup}
-                />
+                  <span
+                    aria-hidden="true"
+                    className="h-4 w-px shrink-0"
+                    style={{ background: "var(--mac-divider)" }}
+                  />
 
-                {/* P1: Enhanced Collapsible & Hover-Peek Navigable MiniMap */}
+                  <button
+                    type="button"
+                    onClick={() => handleAutoLayout()}
+                    className="mac-tb-btn inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 px-2 text-[11.5px] font-medium whitespace-nowrap"
+                    title="按图谱关系自动整理节点位置"
+                  >
+                    <LayoutGrid size={12.5} strokeWidth={1.8} aria-hidden="true" />
+                    <span>自动排版</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => fitGraphToCanvas(200)}
+                    className="mac-tb-btn inline-flex h-[26px] shrink-0 cursor-pointer items-center gap-1.5 px-2 text-[11.5px] font-medium whitespace-nowrap"
+                    title="适配画布视野"
+                    aria-label="适配画布视野"
+                  >
+                    <Maximize2 size={12} strokeWidth={1.8} aria-hidden="true" />
+                    <span className="hidden sm:inline">适配视野</span>
+                  </button>
+
+                  {/* Contextual Multi-Selection Extension (Progressive Disclosure) */}
+                  {selectedCount >= 2 && (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="h-4 w-px shrink-0"
+                        style={{ background: "var(--mac-divider)" }}
+                      />
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => handleAlignNodes("align-left")}
+                          className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
+                          title="左对齐选中节点"
+                          aria-label="左对齐选中节点"
+                        >
+                          <AlignStartVertical size={13} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAlignNodes("align-center-x")}
+                          className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
+                          title="水平居中对齐"
+                          aria-label="水平居中对齐"
+                        >
+                          <AlignCenterVertical size={13} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleAlignNodes("align-top")}
+                          className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
+                          title="顶端对齐"
+                          aria-label="顶端对齐"
+                        >
+                          <AlignStartHorizontal size={13} strokeWidth={1.75} aria-hidden="true" />
+                        </button>
+                        {selectedCount >= 3 && (
+                          <button
+                            type="button"
+                            onClick={() => handleAlignNodes("distribute-v")}
+                            className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
+                            title="垂直等距分布"
+                            aria-label="垂直等距分布"
+                          >
+                            <AlignVerticalSpaceAround size={13} strokeWidth={1.75} aria-hidden="true" />
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleCreateGroupFromSelection}
+                          className="mac-tb-btn ml-0.5 inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 text-[11.5px] font-semibold whitespace-nowrap"
+                          style={{
+                            color: "var(--mac-blue)",
+                            background: "var(--mac-blue-soft)",
+                          }}
+                          title="将当前选中的节点编入一个阶段视觉分组"
+                        >
+                          <FolderKanban size={12.5} strokeWidth={1.85} aria-hidden="true" />
+                          <span>编为分组</span>
+                        </button>
+                        <span
+                          className="tabular-nums ml-0.5 rounded-full px-1.5 py-0.5 text-[11px] font-medium"
+                          style={{
+                            background: "var(--mac-control-bg)",
+                            color: "var(--mac-ink-2)",
+                          }}
+                        >
+                          {selectedCount}
+                        </span>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* Contextual Status Pills alongside the Floating HUD */}
+                {showValidationOnNodes && errorCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConsoleTab("errors");
+                      setConsoleOpen(true);
+                    }}
+                    className="mac-vibrant-hud tabular-nums pointer-events-auto inline-flex h-[32px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold transition-[transform,filter] hover:brightness-[0.97] dark:hover:brightness-110 active:scale-97"
+                    style={{
+                      color: "var(--mac-red)",
+                      borderColor: "var(--mac-red-border)",
+                    }}
+                    title="在底部控制台中查看并定位问题"
+                  >
+                    <AlertCircle size={13} strokeWidth={2} aria-hidden="true" />
+                    <span className="tabular-nums">{errorCount} 项待修复</span>
+                  </button>
+                )}
+
+                {runSummary.status === "success" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setConsoleTab("outputs");
+                      setConsoleOpen(true);
+                    }}
+                    className="mac-vibrant-hud tabular-nums pointer-events-auto inline-flex h-[32px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-[11.5px] font-semibold transition-[transform,filter] hover:brightness-[0.97] dark:hover:brightness-110 active:scale-97"
+                    style={{
+                      color: "var(--mac-green)",
+                      borderColor: "var(--mac-green-border)",
+                    }}
+                    title="查看本次执行输出文件"
+                  >
+                    <CheckCircle2 size={13} strokeWidth={2} aria-hidden="true" />
+                    <span>
+                      已完成 ({runSummary.completed} 节点
+                      {runSummary.totalElapsedSec !== undefined
+                        ? ` · ${runSummary.totalElapsedSec}s`
+                        : ""}
+                      )
+                    </span>
+                  </button>
+                )}
+              </div>
+
+              {/* Active Drag-Over Drop Zone Highlight + Live Placement Node Silhouette */}
+              {(draggingTool || dragCursorPos) && (
                 <div
-                  data-workflow-minimap="true"
-                  className="pointer-events-auto absolute right-3 bottom-3 z-20 flex flex-col items-end"
-                  onMouseEnter={() => {
-                    if (!minimapOpen) setMinimapPeek(true);
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-2.5 z-20 rounded-[14px] transition-opacity duration-150"
+                  style={{
+                    border: "1.5px dashed var(--mac-blue)",
+                    background: "var(--mac-blue-soft)",
+                    opacity: 0.42,
                   }}
-                  onMouseLeave={() => setMinimapPeek(false)}
                 >
-                  {(minimapOpen || minimapPeek) && (
+                  {dragCursorPos && (
                     <div
-                      className="overflow-hidden rounded-[8px]"
+                      className="mac-vibrant-hud absolute flex h-[82px] w-[224px] -translate-x-1/2 -translate-y-1/2 flex-col justify-between rounded-[13px] p-3"
                       style={{
-                        background: "var(--mac-surface)",
-                        border: "1px solid var(--mac-border)",
-                        boxShadow: "0 4px 14px rgba(15, 23, 42, 0.12)",
-                        marginBottom: minimapOpen ? 0 : 6,
+                        left: dragCursorPos.x - 10,
+                        top: dragCursorPos.y - 10,
+                        border: "1.5px dashed var(--mac-blue)",
+                        opacity: 1,
                       }}
                     >
                       <div
-                        className="flex h-[24px] items-center justify-between px-2 text-[10.5px] select-none"
-                        style={{
-                          background: "var(--mac-subbar-bg)",
-                          borderBottom: "1px solid var(--mac-divider)",
-                          color: "var(--mac-ink-2)",
-                        }}
+                        className="truncate text-[12.5px] font-semibold"
+                        style={{ color: "var(--mac-blue)" }}
                       >
-                        <span className="inline-flex items-center gap-1 font-medium">
-                          <MapIcon size={11} strokeWidth={1.8} />
-                          <span>小地图导航</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMinimapOpen((v) => !v);
-                            setMinimapPeek(false);
-                          }}
-                          className="mac-tb-btn flex h-4 w-4 cursor-pointer items-center justify-center"
-                          title={minimapOpen ? "折叠小地图" : "固定展开小地图"}
-                          aria-label={minimapOpen ? "折叠小地图" : "固定展开小地图"}
-                        >
-                          <ChevronDown
-                            size={12}
-                            strokeWidth={2}
-                            className={minimapOpen ? "" : "rotate-180"}
-                          />
-                        </button>
+                        {draggingTool ? `放置「${draggingTool.title}」` : "松开鼠标放置节点"}
                       </div>
-                      <MiniMap
-                        pannable
-                        zoomable
-                        className="mac-minimap !static !m-0"
-                        style={{
-                          width: 156,
-                          height: 96,
-                        }}
-                        bgColor={
-                          darkMode
-                            ? "rgba(10, 132, 255, 0.16)"
-                            : "rgba(0, 122, 255, 0.11)"
-                        }
-                        maskColor={
-                          darkMode
-                            ? "rgba(22, 23, 27, 0.78)"
-                            : "rgba(241, 243, 247, 0.82)"
-                        }
-                        maskStrokeColor={darkMode ? "#6DB39A" : "#2D6652"}
-                        maskStrokeWidth={2.5}
-                        nodeColor={(n) => {
-                          const def = NODE_DEF_MAP[String(n.data?.kind || "")];
-                          if (!def) return "#C7C7CC";
-                          const style = CATEGORY_STYLES[def.category];
-                          return darkMode
-                            ? style.darkMinimapColor
-                            : style.minimapColor;
-                        }}
-                      />
+                      <div
+                        className="truncate text-[11px]"
+                        style={{ color: "var(--mac-ink-2)" }}
+                      >
+                        {draggingTool?.shortDesc || "将在此位置创建节点"}
+                      </div>
                     </div>
                   )}
-
-                  {!minimapOpen && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMinimapOpen(true);
-                        setMinimapPeek(false);
-                      }}
-                      className="mac-push-btn inline-flex h-[30px] cursor-pointer items-center gap-1.5 px-2.5 text-[11px] font-medium"
-                      title="展开画布小地图（悬停可快速预览）"
-                    >
-                      <MapIcon size={12.5} strokeWidth={1.8} />
-                      <span>小地图</span>
-                    </button>
-                  )}
                 </div>
-              </ReactFlow>
-            </NodeActionsContext.Provider>
-          </section>
+              )}
 
-          {/* Collapsible Bottom Execution Console (Xcode Debug Area / VS Code Panel) */}
-          <ExecutionConsole
-            open={consoleOpen}
-            activeTab={consoleTab}
-            onTabChange={setConsoleTab}
-            onClose={() => setConsoleOpen(false)}
-            onClearLogs={() => setLogs([])}
-            runSummary={runSummary}
-            logs={logs}
-            nodes={nodes}
+              {/* Active OS Local File Drop Overlay on Canvas */}
+              {canvasFileDragActive && !draggingTool && (
+                <div
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-2.5 z-20 flex items-center justify-center rounded-[14px] transition-opacity duration-150"
+                  style={{
+                    border: "2px dashed var(--mac-blue)",
+                    background: "var(--mac-blue-soft)",
+                  }}
+                >
+                  <div
+                    className="mac-vibrant-hud inline-flex items-center gap-2 rounded-full px-4 py-2 text-[12.5px] font-semibold"
+                    style={{
+                      borderColor: "var(--mac-blue)",
+                      color: "var(--mac-blue)",
+                    }}
+                  >
+                    <Upload size={14} strokeWidth={2} aria-hidden="true" />
+                    <span>松手将文件直接导入工作流（自动匹配空输入节点或新建输入节点）</span>
+                  </div>
+                </div>
+              )}
+
+              {/* Empty-Canvas First-Time Onboarding Prompt (only when 0 nodes) */}
+              {nodes.length === 0 && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center p-6">
+                  <div className="mac-vibrant-hud flex max-w-[340px] flex-col items-center gap-2.5 rounded-[16px] px-7 py-6 text-center">
+                    <span
+                      aria-hidden="true"
+                      className="flex h-10 w-10 items-center justify-center rounded-[11px]"
+                      style={{
+                        background: "var(--mac-blue-soft)",
+                        color: "var(--mac-blue)",
+                      }}
+                    >
+                      <Workflow size={20} strokeWidth={1.75} aria-hidden="true" />
+                    </span>
+                    <div
+                      className="text-[13.5px] font-semibold tracking-[-0.01em]"
+                      style={{ color: "var(--mac-ink-1)" }}
+                    >
+                      从左侧工具库拖入动作，开始编排工作流
+                    </div>
+                    <div
+                      className="text-[11.5px] leading-relaxed"
+                      style={{ color: "var(--mac-ink-2)" }}
+                    >
+                      拖拽节点到画布任意位置，或单击节点快速追加；也可直接把本地文件拖入画布。
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quiet Non-Occluding Frosted Action / Validation Banner */}
+              {banner && (
+                <div
+                  role={banner.tone === "error" ? "alert" : "status"}
+                  aria-live={banner.tone === "error" ? "assertive" : "polite"}
+                  className="mac-vibrant-hud mac-hud-enter absolute bottom-14 left-1/2 z-30 flex max-w-[min(520px,calc(100%-32px))] -translate-x-1/2 items-center gap-2 rounded-full px-3.5 py-1.5 text-[12px]"
+                  style={{ color: "var(--mac-ink-1)" }}
+                >
+                  {banner.tone === "error" || banner.tone === "warning" ? (
+                    <AlertCircle
+                      size={13.5}
+                      strokeWidth={1.9}
+                      aria-hidden="true"
+                      className="shrink-0"
+                      style={{
+                        color:
+                          banner.tone === "error"
+                            ? "var(--mac-red)"
+                            : "var(--mac-orange)",
+                      }}
+                    />
+                  ) : (
+                    <CheckCircle2
+                      size={13.5}
+                      strokeWidth={1.9}
+                      aria-hidden="true"
+                      className="shrink-0"
+                      style={{
+                        color:
+                          banner.tone === "success"
+                            ? "var(--mac-green)"
+                            : "var(--mac-blue)",
+                      }}
+                    />
+                  )}
+                  <span className="min-w-0 leading-snug break-words">{banner.text}</span>
+                  <button
+                    type="button"
+                    onClick={() => setBanner(null)}
+                    className="mac-tb-btn ml-1 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full"
+                    title="关闭提示"
+                    aria-label="关闭提示"
+                  >
+                    <X size={12} strokeWidth={1.8} aria-hidden="true" />
+                  </button>
+                </div>
+              )}
+
+              {/* Bottom-Left Translucent macOS Zoom HUD */}
+              <div className="mac-vibrant-hud absolute bottom-3 left-3 z-20 flex h-[34px] items-center gap-0.5 rounded-[10px] px-1.5 select-none">
+                <button
+                  type="button"
+                  onClick={() =>
+                    rf.zoomOut({ duration: prefersReducedMotion() ? 0 : 150 })
+                  }
+                  className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
+                  title="缩小画布"
+                  aria-label="缩小画布"
+                >
+                  <Minus size={13} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+                <span
+                  className="tabular-nums min-w-[40px] text-center text-[11.5px] font-semibold"
+                  style={{ color: "var(--mac-ink-1)" }}
+                >
+                  {zoomPct}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    rf.zoomIn({ duration: prefersReducedMotion() ? 0 : 150 })
+                  }
+                  className="mac-tb-btn flex h-[26px] w-[26px] cursor-pointer items-center justify-center"
+                  title="放大画布"
+                  aria-label="放大画布"
+                >
+                  <Plus size={13} strokeWidth={1.8} aria-hidden="true" />
+                </button>
+
+                <span
+                  aria-hidden="true"
+                  className="mx-0.5 h-3.5 w-px"
+                  style={{ background: "var(--mac-divider)" }}
+                />
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    rf.setViewport(
+                      { x: 80, y: 56, zoom: 1 },
+                      { duration: prefersReducedMotion() ? 0 : 180 },
+                    );
+                    setZoomPct(100);
+                  }}
+                  className="mac-tb-btn inline-flex h-[26px] cursor-pointer items-center gap-1 px-2 text-[11px] font-medium"
+                  title="重置缩放为 100%"
+                  aria-label="重置缩放为 100%"
+                >
+                  <RotateCcw size={11} strokeWidth={1.75} aria-hidden="true" />
+                  <span>100%</span>
+                </button>
+              </div>
+
+              {/* React Flow Calm Vertical-First Visual Canvas */}
+              <NodeActionsContext.Provider value={nodeActions}>
+                <ReactFlow
+                  nodes={nodes}
+                  edges={displayEdges}
+                  nodeTypes={NODE_TYPES}
+                  onNodesChange={handleNodesChange}
+                  onEdgesChange={handleEdgesChange}
+                  onConnect={onConnect}
+                  onReconnect={onReconnect}
+                  edgesReconnectable
+                  onConnectStart={onConnectStart}
+                  onConnectEnd={onConnectEnd}
+                  onNodeDragStart={handleNodeDragStart}
+                  onNodeDragStop={handleNodeDragStop}
+                  onNodeClick={handleNodeClick}
+                  onPaneClick={handlePaneClick}
+                  onMove={handleMove}
+                  minZoom={0.25}
+                  maxZoom={2.0}
+                  zoomOnScroll
+                  panOnScroll={false}
+                  panOnDrag
+                  selectionOnDrag={false}
+                  selectionKeyCode="Shift"
+                  deleteKeyCode={null}
+                  proOptions={PRO_OPTIONS}
+                  defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
+                >
+                  <Background
+                    variant={BackgroundVariant.Dots}
+                    gap={32}
+                    size={1.25}
+                    color="var(--mac-grid-dot)"
+                  />
+
+                  {/* Non-invasive Visual Stage Group Frames */}
+                  <StageGroupsOverlay
+                    groups={groups}
+                    nodes={nodes}
+                    darkMode={darkMode}
+                    onSelectGroupNodes={handleSelectGroupNodes}
+                    onRenameGroup={handleRenameGroup}
+                    onCycleGroupColor={handleCycleGroupColor}
+                    onRemoveGroup={handleRemoveGroup}
+                  />
+
+                  {/* Translucent Collapsible & Hover-Peek Navigable MiniMap */}
+                  <div
+                    data-workflow-minimap="true"
+                    className="pointer-events-auto absolute right-3 bottom-3 z-20 flex flex-col items-end"
+                    onMouseEnter={() => {
+                      if (!minimapOpen) setMinimapPeek(true);
+                    }}
+                    onMouseLeave={() => setMinimapPeek(false)}
+                  >
+                    {(minimapOpen || minimapPeek) && (
+                      <div
+                        className="mac-vibrant-hud overflow-hidden rounded-[11px]"
+                        style={{
+                          marginBottom: minimapOpen ? 0 : 6,
+                        }}
+                      >
+                        <div
+                          className="flex h-[24px] items-center justify-between px-2.5 text-[11px] select-none"
+                          style={{
+                            borderBottom: "1px solid var(--mac-divider)",
+                            color: "var(--mac-ink-2)",
+                          }}
+                        >
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            <MapIcon size={11} strokeWidth={1.8} aria-hidden="true" />
+                            <span>小地图</span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMinimapOpen((v) => !v);
+                              setMinimapPeek(false);
+                            }}
+                            className="mac-tb-btn flex h-4 w-4 cursor-pointer items-center justify-center"
+                            title={minimapOpen ? "折叠小地图" : "固定展开小地图"}
+                            aria-label={minimapOpen ? "折叠小地图" : "固定展开小地图"}
+                          >
+                            <ChevronDown
+                              size={12}
+                              strokeWidth={2}
+                              aria-hidden="true"
+                              className={minimapOpen ? "" : "rotate-180"}
+                            />
+                          </button>
+                        </div>
+                        <MiniMap
+                          pannable
+                          zoomable
+                          className="mac-minimap !static !m-0"
+                          style={{
+                            width: 156,
+                            height: 96,
+                          }}
+                          bgColor="var(--mac-minimap-bg)"
+                          maskColor="var(--mac-minimap-mask)"
+                          maskStrokeColor="var(--mac-blue)"
+                          maskStrokeWidth={2}
+                          nodeColor={minimapNodeColor}
+                        />
+                      </div>
+                    )}
+
+                    {!minimapOpen && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMinimapOpen(true);
+                          setMinimapPeek(false);
+                        }}
+                        className="mac-vibrant-hud inline-flex h-[32px] cursor-pointer items-center gap-1.5 rounded-[10px] px-2.5 text-[11px] font-medium transition-[transform,filter] hover:brightness-[0.97] dark:hover:brightness-110 active:scale-97"
+                        style={{ color: "var(--mac-ink-1)" }}
+                        title="展开画布小地图（悬停可快速预览）"
+                      >
+                        <MapIcon size={12.5} strokeWidth={1.8} aria-hidden="true" />
+                        <span>小地图</span>
+                      </button>
+                    )}
+                  </div>
+                </ReactFlow>
+              </NodeActionsContext.Provider>
+            </main>
+
+            {/* Collapsible Bottom Execution Console */}
+            <ExecutionConsole
+              open={consoleOpen}
+              activeTab={consoleTab}
+              onTabChange={setConsoleTab}
+              onClose={handleCloseConsole}
+              onClearLogs={handleClearLogs}
+              runSummary={runSummary}
+              logs={logs}
+              nodes={semanticNodes}
+              runtimeMap={runtimeMap}
+              validationIssues={validationIssues}
+              artifacts={artifacts}
+              onFocusNode={focusNode}
+              onRetryNode={handleRetryNode}
+              onPreviewFile={handlePreviewFile}
+              onHeightSettled={handleConsoleHeightSettled}
+              healthStatusKind={healthStatusKind}
+              onOpenSettings={() => setActiveZone("settings")}
+            />
+          </div>
+
+          {/* Right: Xcode-Style Translucent Property Inspector */}
+          <WorkflowInspector
+            open={rightOpen}
+            node={selectedNode}
+            allNodes={semanticNodes}
+            edges={edges}
             runtimeMap={runtimeMap}
+            statusMap={statusMap}
             validationIssues={validationIssues}
-            artifacts={artifacts}
-            onFocusNode={focusNode}
-            onRetryNode={(id) => void executePipeline(id)}
-            onPreviewFile={(file) => setQuickLookFile(file)}
-            onHeightSettled={() =>
-              fitGraphToCanvas(180, undefined, { minZoom: 0.65 })
-            }
+            layoutDirection={layoutDirection}
+            onChangeLayoutDirection={handleAutoLayout}
+            workflowName={workflowName}
+            workflowDesc={workflowDesc}
+            onChangeWorkflowName={handleChangeWorkflowName}
+            onChangeWorkflowDesc={handleChangeWorkflowDesc}
+            onSelectNode={focusNode}
+            onUpdateLabel={handleUpdateLabel}
+            onUpdateParam={handleUpdateParam}
+            onUpdateParamsBatch={handleUpdateParamsBatch}
+            onUpdateNotes={handleUpdateNotes}
+            onToggleDisable={handleToggleDisable}
+            onDuplicate={handleDuplicateById}
+            onDelete={handleDeleteNode}
+            onTestSingleNode={handleTestSingleNodeById}
+            onRunUpstream={handleRunUpstreamById}
+            onOpenTrimModal={handleOpenTrimModal}
+            isWorkflowRunning={isRunning}
+            onReorderIncomingEdge={handleReorderIncomingEdge}
+            onQuickLookFile={handlePreviewFile}
+            onExportWorkflow={handleExportWorkflow}
+            onImportWorkflow={handleImportClick}
+            onDuplicateWorkflow={handleDuplicateWorkflow}
+            onConnectNodes={handleConnectNodesById}
+            onDisconnectEdge={handleDisconnectEdgeById}
           />
         </div>
 
-        {/* Right: Xcode-Style Property Inspector + Node Previews */}
-        <WorkflowInspector
-          open={rightOpen}
-          node={selectedNode}
-          allNodes={nodes}
-          edges={edges}
-          runtimeMap={runtimeMap}
-          statusMap={statusMap}
-          validationIssues={validationIssues}
-          layoutDirection={layoutDirection}
-          onChangeLayoutDirection={(dir) => handleAutoLayout(dir)}
-          workflowName={workflowName}
-          workflowDesc={workflowDesc}
-          onChangeWorkflowName={(val) => {
-            setWorkflowName(val);
-            setDirty(true);
+        {/* Minimalist Native macOS Status Bar (28px — accommodates >=24px interactive targets cleanly) */}
+        <footer
+          className="flex h-[28px] shrink-0 items-center justify-between gap-3 px-3 text-[11px] select-none"
+          style={{
+            background: "var(--mac-statusbar-bg)",
+            borderTop: "1px solid var(--mac-divider)",
+            color: "var(--mac-ink-2)",
           }}
-          onChangeWorkflowDesc={(val) => {
-            setWorkflowDesc(val);
-            setDirty(true);
-          }}
-          onSelectNode={focusNode}
-          onUpdateLabel={handleUpdateLabel}
-          onUpdateParam={handleUpdateParam}
-          onUpdateParamsBatch={handleUpdateParamsBatch}
-          onUpdateNotes={handleUpdateNotes}
-          onToggleDisable={handleToggleDisable}
-          onDuplicate={(id) => handleDuplicate(id)}
-          onDelete={handleDeleteNode}
-          onTestSingleNode={(id) => void handleTestSingleNode(id)}
-          onRunUpstream={(id) => void handleRunUpstream(id)}
-          onOpenTrimModal={(nodeId, file, sourceHint) =>
-            setTrimModalTarget({ nodeId, file, sourceHint })
-          }
-          isWorkflowRunning={isRunning}
-          onReorderIncomingEdge={handleReorderIncomingEdge}
-          onQuickLookFile={(file) => setQuickLookFile(file)}
-          onExportWorkflow={handleExportWorkflow}
-          onImportWorkflow={() => jsonImportInputRef.current?.click()}
-          onDuplicateWorkflow={handleDuplicateWorkflow}
-        />
-      </div>
-
-      {/* =================================================================
-          Logically Grouped Native macOS Status Bar (30px)
-          Left: Engine | Console Toggle | Execution State | Save State | Nodes & Edges
-          Right: Layout Direction | Canvas Hint | Zoom %
-          ================================================================= */}
-      <footer
-        className="flex h-[30px] shrink-0 items-center justify-between gap-3 px-3 text-[11.5px] select-none"
-        style={{
-          background: "var(--mac-statusbar-bg)",
-          borderTop: "1px solid var(--mac-divider)",
-          color: "var(--mac-ink-2)",
-        }}
-      >
+        >
         <div className="tabular-nums flex items-center gap-2.5">
-          {/* 1. Local Engine Status */}
-          <span
-            className="inline-flex items-center gap-1.5 font-medium"
-            style={{
-              color: engineOnline
+          {/* 1. Clickable Unified Local Engine Status */}
+          {(() => {
+            const st = getEngineStatusSummary(healthStatusKind, health);
+            const toneColor =
+              st.tone === "ok"
                 ? "var(--mac-green)"
-                : healthStatusKind === "unpaired"
+                : st.tone === "warn"
                   ? "var(--mac-orange)"
-                  : "var(--mac-red)",
-            }}
-            title={
-              healthStatusKind === "unpaired"
-                ? "当前浏览器预览页未配对，请在启动器终端输入 p 并回车"
-                : undefined
-            }
-          >
-            <span
-              className="h-2 w-2 rounded-full"
-              style={{
-                background: engineOnline
-                  ? "var(--mac-green)"
-                  : healthStatusKind === "unpaired"
-                    ? "var(--mac-orange)"
-                    : "var(--mac-red)",
-              }}
-            />
-            <span>
-              {engineOnline
-                ? "引擎已连接"
-                : healthStatusKind === "unpaired"
-                  ? "预览未配对（按 p）"
-                  : "引擎离线"}
-            </span>
-          </span>
+                  : "var(--mac-red)";
+            return (
+              <button
+                type="button"
+                onClick={() => setActiveZone("settings")}
+                className="focus-ring-outline inline-flex h-[24px] cursor-pointer items-center gap-1.5 rounded-[5px] px-1.5 font-medium transition-colors hover:bg-[var(--mac-hover)]"
+                style={{ color: toneColor }}
+                title={`${st.title}：${st.detail}（点击前往偏好与引擎设置）`}
+              >
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 rounded-full"
+                  style={{ background: toneColor }}
+                />
+                <span>{st.shortLabel}</span>
+              </button>
+            );
+          })()}
 
           <span
+            aria-hidden="true"
             className="h-3.5 w-px"
             style={{ background: "var(--mac-divider)" }}
           />
@@ -3659,8 +3945,9 @@ const WorkflowCanvasInner: React.FC = () => {
           {/* 2. Console Toggle */}
           <button
             type="button"
+            aria-expanded={consoleOpen}
             onClick={() => setConsoleOpen((v) => !v)}
-            className="inline-flex h-[22px] cursor-pointer items-center gap-1.5 rounded-[5px] px-2 text-[11.5px] font-medium transition-colors"
+            className="focus-ring-outline inline-flex h-[24px] cursor-pointer items-center gap-1.5 rounded-[5px] px-2 text-[11.5px] font-medium transition-[background-color,border-color,color,filter] hover:brightness-[0.96] dark:hover:brightness-115"
             style={{
               background: consoleOpen
                 ? "var(--mac-surface)"
@@ -3673,13 +3960,13 @@ const WorkflowCanvasInner: React.FC = () => {
                 ? "0 0.5px 1.5px rgba(15, 23, 42, 0.08)"
                 : "none",
             }}
-            title={consoleOpen ? "收起底部执行控制台" : "展开底部执行控制台"}
+            title={consoleOpen ? "收起底部执行控制台 (Ctrl + J)" : "展开底部执行控制台 (Ctrl + J)"}
           >
-            <Terminal size={11.5} strokeWidth={1.85} />
+            <Terminal size={11.5} strokeWidth={1.85} aria-hidden="true" />
             <span>控制台</span>
             {(realErrorCount > 0 || (showValidationOnNodes && errorCount > 0)) && (
               <span
-                className="rounded-full px-1.5 text-[10px] font-semibold"
+                className="rounded-full px-1.5 text-[11px] font-semibold"
                 style={{
                   background: "var(--mac-red-soft)",
                   color: "var(--mac-red)",
@@ -3693,7 +3980,7 @@ const WorkflowCanvasInner: React.FC = () => {
               missingFileIssues.length > 0 &&
               artifacts.length === 0 && (
                 <span
-                  className="rounded-full px-1.5 text-[10px] font-medium"
+                  className="rounded-full px-1.5 text-[11px] font-medium"
                   style={{
                     background: "var(--mac-orange-soft)",
                     color: "var(--mac-orange)",
@@ -3707,7 +3994,7 @@ const WorkflowCanvasInner: React.FC = () => {
               !(showValidationOnNodes && errorCount > 0) &&
               artifacts.length > 0 && (
                 <span
-                  className="rounded-full px-1.5 text-[10px] font-semibold"
+                  className="rounded-full px-1.5 text-[11px] font-semibold"
                   style={{
                     background: "var(--mac-green-soft)",
                     color: "var(--mac-green)",
@@ -3722,10 +4009,13 @@ const WorkflowCanvasInner: React.FC = () => {
           {(engineOnline || runSummary.status !== "idle") && (
             <>
               <span
+                aria-hidden="true"
                 className="hidden h-3.5 w-px md:block"
                 style={{ background: "var(--mac-divider)" }}
               />
               <span
+                role="status"
+                aria-live="polite"
                 className="hidden font-medium md:inline"
                 style={{
                   color:
@@ -3741,7 +4031,7 @@ const WorkflowCanvasInner: React.FC = () => {
                 }}
               >
                 {runSummary.status === "running"
-                  ? "正在执行"
+                  ? "正在执行…"
                   : runSummary.status === "success"
                     ? `已完成 (${runSummary.totalElapsedSec ?? 0}s)`
                     : runSummary.status === "failed"
@@ -3754,6 +4044,7 @@ const WorkflowCanvasInner: React.FC = () => {
           )}
 
           <span
+            aria-hidden="true"
             className="hidden h-3.5 w-px sm:block"
             style={{ background: "var(--mac-divider)" }}
           />
@@ -3767,6 +4058,7 @@ const WorkflowCanvasInner: React.FC = () => {
           >
             {dirty && (
               <span
+                aria-hidden="true"
                 className="h-1.5 w-1.5 rounded-full"
                 style={{ background: "var(--mac-orange)" }}
               />
@@ -3775,6 +4067,7 @@ const WorkflowCanvasInner: React.FC = () => {
           </span>
 
           <span
+            aria-hidden="true"
             className="hidden h-3.5 w-px sm:block"
             style={{ background: "var(--mac-divider)" }}
           />
@@ -3782,31 +4075,42 @@ const WorkflowCanvasInner: React.FC = () => {
           {/* 5. Node & Connection Counts */}
           <div className="hidden items-center gap-1.5 sm:flex">
             <span>{nodes.length} 节点</span>
-            <span style={{ color: "var(--mac-ink-3)" }}>·</span>
+            <span aria-hidden="true" style={{ color: "var(--mac-ink-3)" }}>·</span>
             <span>{edges.length} 连接</span>
           </div>
         </div>
 
-        {/* Right: Layout Direction | Concise Hint | Zoom % */}
-        <div className="tabular-nums flex items-center gap-2.5">
+        {/* Right: Layout Direction | Shortcuts (?) | Zoom % */}
+        <div className="tabular-nums flex items-center gap-2">
           <span
             className="hidden font-medium md:inline"
-            style={{ color: "var(--mac-ink-2)" }}
-          >
-            {layoutDirection === "TB" ? "竖向布局" : "横向布局"}
-          </span>
-          <span
-            className="hidden h-3.5 w-px lg:block"
-            style={{ background: "var(--mac-divider)" }}
-          />
-          <span
-            className="hidden lg:inline"
             style={{ color: "var(--mac-ink-3)" }}
           >
-            拖拽平移 · 滚轮缩放
+            {layoutDirection === "TB" ? "竖向流" : "横向流"}
           </span>
           <span
-            className="hidden h-3.5 w-px md:block"
+            aria-hidden="true"
+            className="hidden h-3 w-px md:block"
+            style={{ background: "var(--mac-divider)" }}
+          />
+          <button
+            ref={shortcutsBtnRef}
+            type="button"
+            onClick={() => setShortcutsOpen((v) => !v)}
+            className={`mac-tb-btn inline-flex h-[24px] cursor-pointer items-center gap-1 px-1.5 text-[11px] font-medium ${
+              shortcutsOpen ? "is-active" : ""
+            }`}
+            title="快捷键速查 (?)"
+            aria-label="快捷键速查"
+            aria-expanded={shortcutsOpen}
+            aria-haspopup="dialog"
+          >
+            <HelpCircle size={12.5} strokeWidth={1.85} aria-hidden="true" />
+            <span className="hidden sm:inline">快捷键</span>
+          </button>
+          <span
+            aria-hidden="true"
+            className="h-3 w-px"
             style={{ background: "var(--mac-divider)" }}
           />
           <span className="font-semibold" style={{ color: "var(--mac-ink-1)" }}>
@@ -3814,6 +4118,295 @@ const WorkflowCanvasInner: React.FC = () => {
           </span>
         </div>
       </footer>
+      </div>
+
+      {/* macOS Portal Document Title Popover (Origin-Aware Frosted Menu) */}
+      {wfDropdownOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div className="wf-mac">
+            <div
+              aria-hidden="true"
+              className="fixed inset-0 z-[180]"
+              onClick={() => setWfDropdownOpen(false)}
+            />
+            <div
+              ref={docMenuRef}
+              role="dialog"
+              aria-label="工作流文档菜单"
+              className="mac-vibrant-popover fixed z-[190] flex max-h-[min(480px,calc(100vh-76px))] w-[min(304px,calc(100vw-24px))] flex-col overflow-hidden rounded-[12px] p-2"
+              style={{
+                left: docPopoverPos.left,
+                top: docPopoverPos.top,
+                transformOrigin: "top left",
+              }}
+            >
+              {/* Compact Studio Switcher inside Document/Nav Popover on <md viewports (F1) */}
+              <div
+                className="mb-2 shrink-0 pb-2 md:hidden"
+                style={{ borderBottom: "1px solid var(--mac-divider)" }}
+              >
+                <div
+                  className="mb-1 px-0.5 text-[11px] font-medium"
+                  style={{ color: "var(--mac-ink-3)" }}
+                >
+                  切换工作室
+                </div>
+                <div className="grid grid-cols-4 gap-1">
+                  {NAV_TABS.map((tab) => {
+                    const active = domain === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setWfDropdownOpen(false);
+                          setDomain(tab.id);
+                        }}
+                        className="flex h-[28px] cursor-pointer items-center justify-center rounded-[7px] text-[11.5px] font-medium transition-colors"
+                        style={{
+                          background: active ? "var(--mac-selection-bg)" : "var(--mac-control-bg)",
+                          color: active ? "var(--mac-blue)" : "var(--mac-ink-1)",
+                          fontWeight: active ? 600 : 500,
+                        }}
+                      >
+                        {tab.shortLabel}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Inline Document Rename (Authentic macOS Document Title Popover) */}
+              <div className="mb-2 shrink-0 px-0.5">
+                <label
+                  htmlFor={`${docMenuIdPrefix}-wf-name`}
+                  className="mb-1 block text-[11px] font-medium"
+                  style={{ color: "var(--mac-ink-3)" }}
+                >
+                  工作流名称
+                </label>
+                <input
+                  ref={docNameInputRef}
+                  id={`${docMenuIdPrefix}-wf-name`}
+                  name="workflow-doc-name"
+                  type="text"
+                  autoComplete="off"
+                  value={workflowName}
+                  onChange={(e) => {
+                    setWorkflowName(e.target.value);
+                    setDirty(true);
+                  }}
+                  className="mac-field h-[30px] w-full px-2.5 text-[12.5px] font-medium"
+                />
+              </div>
+
+              <div className="grid shrink-0 grid-cols-2 gap-1">
+                <button
+                  type="button"
+                  onClick={handleCreateBlank}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-blue-soft)] active:scale-[0.98]"
+                  style={{ color: "var(--mac-blue)" }}
+                >
+                  <Plus size={13} strokeWidth={2} aria-hidden="true" />
+                  新建空白流
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDuplicateWorkflow}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)] active:scale-[0.98]"
+                  style={{ color: "var(--mac-ink-1)" }}
+                >
+                  <CopyPlus size={12.5} strokeWidth={1.85} aria-hidden="true" />
+                  另存为副本
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWfDropdownOpen(false);
+                    jsonImportInputRef.current?.click();
+                  }}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)] active:scale-[0.98]"
+                  style={{ color: "var(--mac-ink-1)" }}
+                >
+                  <FileUp size={12.5} strokeWidth={1.85} aria-hidden="true" />
+                  导入 JSON
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportWorkflow}
+                  className="flex cursor-pointer items-center gap-1.5 rounded-[7px] px-2.5 py-1.5 text-left text-[11.5px] font-medium transition-colors hover:bg-[var(--mac-hover)] active:scale-[0.98]"
+                  style={{ color: "var(--mac-ink-1)" }}
+                >
+                  <FileDown size={12.5} strokeWidth={1.85} aria-hidden="true" />
+                  导出分享
+                </button>
+              </div>
+
+              <div
+                aria-hidden="true"
+                className="my-2 h-px shrink-0"
+                style={{ background: "var(--mac-divider)" }}
+              />
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
+                <div
+                  className="tabular-nums px-2 pb-1 text-[11px] font-semibold tracking-[0.015em]"
+                  style={{ color: "var(--mac-ink-3)" }}
+                >
+                  已保存工作流 ({savedList.length})
+                </div>
+                <div className="space-y-0.5">
+                  {savedList.map((wf) => {
+                    const isCur = wf.id === activeWorkflowId;
+                    const isConfirming = confirmDeleteWfId === wf.id;
+                    return (
+                      <div
+                        key={wf.id}
+                        className="group flex items-center justify-between gap-1 rounded-[7px] px-2 py-1.5 transition-colors hover:bg-[var(--mac-hover)]"
+                        style={{
+                          background: isCur ? "var(--mac-selection-bg)" : undefined,
+                        }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setConfirmDeleteWfId(null);
+                            handleSwitchWorkflow(wf);
+                          }}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 rounded-[4px] text-left"
+                        >
+                          <span className="w-3.5 shrink-0" aria-hidden="true">
+                            {isCur && (
+                              <Check
+                                size={12.5}
+                                strokeWidth={2.2}
+                                aria-hidden="true"
+                                style={{ color: "var(--mac-blue)" }}
+                              />
+                            )}
+                          </span>
+                          <span
+                            className="truncate text-[12px]"
+                            style={{
+                              color: isCur ? "var(--mac-blue)" : "var(--mac-ink-1)",
+                              fontWeight: isCur ? 600 : 450,
+                            }}
+                          >
+                            {wf.name}
+                          </span>
+                          {!isConfirming && (
+                            <span
+                              className="tabular-nums ml-auto shrink-0 text-[11px]"
+                              style={{ color: "var(--mac-ink-3)" }}
+                            >
+                              {wf.nodes.length} 步
+                            </span>
+                          )}
+                        </button>
+                        {savedList.length > 1 &&
+                          (isConfirming ? (
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteWfId(null);
+                                  handleDeleteWorkflow(wf.id);
+                                }}
+                                className="h-6 cursor-pointer rounded-[5px] px-1.5 text-[11px] font-semibold transition-colors"
+                                style={{
+                                  background: "var(--mac-red)",
+                                  color: "#ffffff",
+                                }}
+                                aria-label={`确认删除工作流 ${wf.name}`}
+                              >
+                                确认删除?
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setConfirmDeleteWfId(null);
+                                }}
+                                className="mac-tb-btn flex h-6 w-6 cursor-pointer items-center justify-center rounded-[5px]"
+                                title="取消删除"
+                                aria-label="取消删除"
+                              >
+                                <X size={11} strokeWidth={2} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setConfirmDeleteWfId(wf.id);
+                              }}
+                              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-[5px] opacity-0 transition-opacity hover:bg-[var(--mac-red-soft)] group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100"
+                              style={{ color: "var(--mac-red)" }}
+                              title={`删除工作流 ${wf.name}`}
+                              aria-label={`删除工作流 ${wf.name}`}
+                            >
+                              <Trash2 size={11.5} strokeWidth={1.7} aria-hidden="true" />
+                            </button>
+                          ))}
+                      </div>
+                    );
+                  })}
+                </div>
+
+                <div
+                  className="my-2 h-px"
+                  style={{ background: "var(--mac-divider)" }}
+                />
+                <div
+                  className="px-2 pb-1 text-[11px] font-semibold tracking-[0.015em]"
+                  style={{ color: "var(--mac-ink-3)" }}
+                >
+                  内置模板库
+                </div>
+                <div className="space-y-0.5">
+                  {BUILTIN_WORKFLOWS.map((tpl) => (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => handleUseBuiltinTemplate(tpl)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2 py-1.5 text-left transition-colors hover:bg-[var(--mac-hover)]"
+                      title={tpl.description}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {tpl.starter && (
+                          <span
+                            className="shrink-0 rounded-full px-1.5 py-[0.5px] text-[11px] font-semibold"
+                            style={{
+                              background: "var(--mac-green-soft)",
+                              color: "var(--mac-green)",
+                            }}
+                          >
+                            入门
+                          </span>
+                        )}
+                        <span
+                          className="truncate text-[11.5px] font-medium"
+                          style={{ color: "var(--mac-ink-1)" }}
+                        >
+                          {tpl.name}
+                        </span>
+                      </span>
+                      <span
+                        className="tabular-nums shrink-0 text-[11px]"
+                        style={{ color: "var(--mac-ink-3)" }}
+                      >
+                        {tpl.nodes.length} 节点
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Hidden JSON File Input for Workflow Import */}
       <input
@@ -3827,6 +4420,176 @@ const WorkflowCanvasInner: React.FC = () => {
           e.target.value = "";
         }}
       />
+
+      {/* Hidden Direct-Canvas File Input Picker (Decision 3 + F5) */}
+      <input
+        ref={canvasFilePickerRef}
+        type="file"
+        multiple
+        accept={canvasPickAccept}
+        className="hidden"
+        onChange={(e) => {
+          const targetId = canvasPickNodeIdRef.current;
+          const picked = e.target.files ? Array.from(e.target.files) : [];
+          e.target.value = "";
+          if (targetId && picked.length > 0) {
+            void handleDropFilesToNode(targetId, picked);
+          }
+        }}
+      />
+
+      {/* <md Narrow Viewport Overflow Popover (F1) */}
+      {mobileMoreOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div className="wf-mac">
+            <div
+              aria-hidden="true"
+              className="fixed inset-0 z-[180]"
+              onClick={() => setMobileMoreOpen(false)}
+            />
+            <div
+              role="menu"
+              aria-label="更多工作流操作"
+              className="mac-vibrant-popover fixed top-[60px] right-3 z-[190] w-[196px] rounded-[12px] p-1.5"
+              style={{ transformOrigin: "top right" }}
+            >
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  handleSaveWorkflow();
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-[7px] px-2.5 py-2 text-left text-[12px] font-medium hover:bg-[var(--mac-hover)]"
+                style={{ color: "var(--mac-ink-1)" }}
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Save size={13.5} aria-hidden="true" />
+                  保存工作流
+                </span>
+                {dirty && (
+                  <span className="h-1.5 w-1.5 rounded-full" style={{ background: "var(--mac-orange)" }} />
+                )}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setSpotlightOpen(true);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-2 text-left text-[12px] font-medium hover:bg-[var(--mac-hover)]"
+                style={{ color: "var(--mac-ink-1)" }}
+              >
+                <Search size={13.5} aria-hidden="true" />
+                全局搜索 (Ctrl+K)
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  toggleDarkMode();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-2 text-left text-[12px] font-medium hover:bg-[var(--mac-hover)]"
+                style={{ color: "var(--mac-ink-1)" }}
+              >
+                {darkMode ? <Sun size={13.5} aria-hidden="true" /> : <Moon size={13.5} aria-hidden="true" />}
+                {darkMode ? "切换为浅色模式" : "切换为深色模式"}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setShortcutsOpen(true);
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-2 text-left text-[12px] font-medium hover:bg-[var(--mac-hover)]"
+                style={{ color: "var(--mac-ink-1)" }}
+              >
+                <HelpCircle size={13.5} aria-hidden="true" />
+                快捷键速查 (?)
+              </button>
+              <div className="my-1 h-px" style={{ background: "var(--mac-divider)" }} />
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setMobileMoreOpen(false);
+                  setActiveZone("settings");
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-[7px] px-2.5 py-2 text-left text-[12px] font-medium hover:bg-[var(--mac-hover)]"
+                style={{ color: "var(--mac-ink-1)" }}
+              >
+                <SlidersHorizontal size={13.5} aria-hidden="true" />
+                偏好与引擎设置
+              </button>
+            </div>
+          </div>,
+          document.body,
+        )}
+
+      {/* Always-Accessible Workflow Shortcuts Popover (F17) */}
+      {shortcutsOpen &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div className="wf-mac">
+            <div
+              aria-hidden="true"
+              className="fixed inset-0 z-[180]"
+              onClick={() => setShortcutsOpen(false)}
+            />
+            <div
+              role="dialog"
+              aria-label="工作流快捷键速查"
+              className="mac-vibrant-popover fixed right-3 bottom-[36px] z-[190] w-[264px] rounded-[12px] p-3"
+              style={{ transformOrigin: "bottom right" }}
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-[12.5px] font-semibold" style={{ color: "var(--mac-ink-1)" }}>
+                  工作流快捷键
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShortcutsOpen(false)}
+                  className="mac-tb-btn flex h-6 w-6 cursor-pointer items-center justify-center"
+                  aria-label="关闭快捷键速查"
+                >
+                  <X size={12} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="space-y-1.5 text-[11.5px]">
+                {[
+                  ["运行 / 停止", "Ctrl + Enter"],
+                  ["保存工作流", "Ctrl + S"],
+                  ["适配画布视野", "Shift + 1"],
+                  ["开关控制台", "Ctrl + J"],
+                  ["全局搜索", "Ctrl + K"],
+                  ["撤销 / 重做", "Ctrl + Z / Shift + Z"],
+                  ["复制节点", "Ctrl + D"],
+                  ["删除选中", "Delete"],
+                  ["折叠左右侧栏", "[ / ]"],
+                  ["框选多节点", "Shift + 拖拽"],
+                ].map(([label, keys]) => (
+                  <div key={label} className="flex items-center justify-between gap-2">
+                    <span style={{ color: "var(--mac-ink-2)" }}>{label}</span>
+                    <kbd
+                      className="tabular-nums rounded px-1.5 py-0.5 font-mono text-[11px]"
+                      style={{
+                        background: "var(--mac-control-bg)",
+                        color: "var(--mac-ink-1)",
+                      }}
+                    >
+                      {keys}
+                    </kbd>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
 
       {/* Quick-Append Compatible Downstream Node Menu */}
       {(() => {

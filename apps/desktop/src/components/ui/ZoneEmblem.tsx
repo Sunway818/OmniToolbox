@@ -15,11 +15,11 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
   if (kind === "pdf") {
     // Three ivory editorial sheets: fan out on hover, pull tightly together when dragging files!
     return (
-      <div className="relative flex h-[86px] w-[112px] items-center justify-center">
+      <div aria-hidden="true" className="relative flex h-[86px] w-[112px] items-center justify-center">
         {/* Soft mineral ambient aura */}
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-90"
+          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-280 group-hover:opacity-90"
           style={{
             background: "var(--zone-accent-soft)",
             opacity: dragging ? 1 : 0.55,
@@ -28,7 +28,7 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
 
         {/* Back Left Sheet */}
         <div
-          className="absolute h-[66px] w-[50px] rounded-[10px] transition-transform duration-500 group-hover:-translate-x-5 group-hover:-translate-y-1 group-hover:-rotate-[13deg]"
+          className="absolute h-[66px] w-[50px] rounded-[10px] transition-transform duration-280 group-hover:-translate-x-5 group-hover:-translate-y-1 group-hover:-rotate-[13deg]"
           style={{
             background: "var(--emblem-paper-back)",
             border: "1px solid var(--hairline-strong)",
@@ -36,13 +36,13 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
             transform: dragging
               ? "translateX(-2px) rotate(-2deg) scale(0.96)"
               : "translateX(-11px) rotate(-7deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         />
 
         {/* Back Right Sheet */}
         <div
-          className="absolute h-[66px] w-[50px] rounded-[10px] transition-transform duration-500 group-hover:translate-x-5 group-hover:-translate-y-1 group-hover:rotate-[13deg]"
+          className="absolute h-[66px] w-[50px] rounded-[10px] transition-transform duration-280 group-hover:translate-x-5 group-hover:-translate-y-1 group-hover:rotate-[13deg]"
           style={{
             background: "var(--emblem-paper-back)",
             border: "1px solid var(--hairline-strong)",
@@ -50,20 +50,20 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
             transform: dragging
               ? "translateX(2px) rotate(2deg) scale(0.96)"
               : "translateX(11px) rotate(7deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         />
 
         {/* Center Hero Sheet */}
         <div
-          className="relative z-10 flex h-[72px] w-[56px] flex-col justify-between rounded-[11px] p-2.5 transition-transform duration-500 group-hover:-translate-y-2 group-hover:scale-[1.04]"
+          className="relative z-10 flex h-[72px] w-[56px] flex-col justify-between rounded-[11px] p-2.5 transition-transform duration-280 group-hover:-translate-y-2 group-hover:scale-[1.04]"
           style={{
             background: "var(--emblem-paper)",
             border: "1px solid var(--glass-border)",
             boxShadow:
               "0 14px 28px -10px rgba(42, 32, 22, 0.22), 0 2px 6px rgba(42, 32, 22, 0.06), inset 0 1px 0 rgba(255,255,255,0.85)",
             transform: dragging ? "scale(1.06) translateY(-3px)" : undefined,
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         >
           <div className="flex items-center justify-between">
@@ -95,34 +95,34 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
   if (kind === "word") {
     // Editorial manuscript card with Prussian Ink header block & floating typography lines
     return (
-      <div className="relative flex h-[86px] w-[112px] items-center justify-center">
+      <div aria-hidden="true" className="relative flex h-[86px] w-[112px] items-center justify-center">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-90"
+          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-280 group-hover:opacity-90"
           style={{ background: "var(--zone-accent-soft)", opacity: dragging ? 1 : 0.55 }}
         />
 
         {/* Underlying draft sheet */}
         <div
-          className="absolute h-[68px] w-[54px] rounded-[11px] transition-transform duration-500 group-hover:translate-x-3.5 group-hover:translate-y-1 group-hover:rotate-[8deg]"
+          className="absolute h-[68px] w-[54px] rounded-[11px] transition-transform duration-280 group-hover:translate-x-3.5 group-hover:translate-y-1 group-hover:rotate-[8deg]"
           style={{
             background: "var(--emblem-paper-back)",
             border: "1px solid var(--hairline-strong)",
             transform: dragging ? "rotate(0deg)" : "translateX(8px) translateY(3px) rotate(5deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         />
 
         {/* Main manuscript page */}
         <div
-          className="relative z-10 flex h-[74px] w-[58px] flex-col justify-between rounded-[11px] p-2.5 transition-transform duration-500 group-hover:-translate-x-1 group-hover:-translate-y-2 group-hover:-rotate-[2deg]"
+          className="relative z-10 flex h-[74px] w-[58px] flex-col justify-between rounded-[11px] p-2.5 transition-transform duration-280 group-hover:-translate-x-1 group-hover:-translate-y-2 group-hover:-rotate-[2deg]"
           style={{
             background: "var(--emblem-paper)",
             border: "1px solid var(--glass-border)",
             boxShadow:
               "0 14px 28px -10px rgba(42, 32, 22, 0.22), inset 0 1px 0 rgba(255,255,255,0.85)",
             transform: dragging ? "scale(1.06) translateY(-3px)" : undefined,
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         >
           <div className="flex items-center gap-1.5">
@@ -152,35 +152,35 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
   if (kind === "ppt") {
     // Dual 16:9 presentation slides with opposite parallax on hover + Warm Ochre architectural chart
     return (
-      <div className="relative flex h-[86px] w-[124px] items-center justify-center">
+      <div aria-hidden="true" className="relative flex h-[86px] w-[124px] items-center justify-center">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-90"
+          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-280 group-hover:opacity-90"
           style={{ background: "var(--zone-accent-soft)", opacity: dragging ? 1 : 0.55 }}
         />
 
         {/* Back 16:9 Slide */}
         <div
-          className="absolute h-[52px] w-[82px] rounded-[10px] transition-transform duration-500 group-hover:-translate-x-3.5 group-hover:-translate-y-2.5 group-hover:-rotate-[6deg]"
+          className="absolute h-[52px] w-[82px] rounded-[10px] transition-transform duration-280 group-hover:-translate-x-3.5 group-hover:-translate-y-2.5 group-hover:-rotate-[6deg]"
           style={{
             background: "var(--emblem-paper-back)",
             border: "1px solid var(--hairline-strong)",
             boxShadow: "0 8px 18px -8px rgba(42, 32, 22, 0.16)",
             transform: dragging ? "translate(0, 0) rotate(0deg)" : "translate(-7px, -6px) rotate(-3.5deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         />
 
         {/* Front 16:9 Hero Slide */}
         <div
-          className="relative z-10 flex h-[56px] w-[88px] items-end justify-between gap-2.5 rounded-[11px] p-2.5 transition-transform duration-500 group-hover:translate-x-2 group-hover:translate-y-1 group-hover:rotate-[2deg]"
+          className="relative z-10 flex h-[56px] w-[88px] items-end justify-between gap-2.5 rounded-[11px] p-2.5 transition-transform duration-280 group-hover:translate-x-2 group-hover:translate-y-1 group-hover:rotate-[2deg]"
           style={{
             background: "var(--emblem-paper)",
             border: "1px solid var(--glass-border)",
             boxShadow:
               "0 14px 28px -10px rgba(42, 32, 22, 0.22), inset 0 1px 0 rgba(255,255,255,0.85)",
             transform: dragging ? "scale(1.06)" : "translate(5px, 4px)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         >
           <div className="flex h-full flex-1 flex-col justify-between">
@@ -191,19 +191,19 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
             </div>
           </div>
 
-          {/* Minimal Ochre geometric bars */}
+          {/* Minimal Ochre geometric bars (GPU scaleY from bottom, zero height reflow) */}
           <div className="flex h-8 items-end gap-1">
             <span
-              className="h-3.5 w-[5px] rounded-full transition-all duration-300 group-hover:h-5"
-              style={{ background: "var(--zone-accent)", opacity: 0.45 }}
+              className="h-5 w-[5px] origin-bottom scale-y-[0.7] rounded-full transition-transform duration-240 group-hover:scale-y-100"
+              style={{ background: "var(--zone-accent)", opacity: 0.45, transitionTimingFunction: "var(--ease-out)" }}
             />
             <span
-              className="h-6 w-[5px] rounded-full transition-all duration-300 group-hover:h-7"
-              style={{ background: "var(--zone-accent)", opacity: 0.72 }}
+              className="h-7 w-[5px] origin-bottom scale-y-[0.84] rounded-full transition-transform duration-240 group-hover:scale-y-100"
+              style={{ background: "var(--zone-accent)", opacity: 0.72, transitionTimingFunction: "var(--ease-out)" }}
             />
             <span
-              className="h-4.5 w-[5px] rounded-full transition-all duration-300 group-hover:h-8"
-              style={{ background: "var(--zone-accent)" }}
+              className="h-8 w-[5px] origin-bottom scale-y-[0.58] rounded-full transition-transform duration-240 group-hover:scale-y-100"
+              style={{ background: "var(--zone-accent)", transitionTimingFunction: "var(--ease-out)" }}
             />
           </div>
         </div>
@@ -214,21 +214,21 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
   if (kind === "images") {
     // Fine-art twin photo print frames fanning softly on hover
     return (
-      <div className="relative flex h-[86px] w-[116px] items-center justify-center">
+      <div aria-hidden="true" className="relative flex h-[86px] w-[116px] items-center justify-center">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-90"
+          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-280 group-hover:opacity-90"
           style={{ background: "var(--zone-accent-soft)", opacity: dragging ? 1 : 0.55 }}
         />
 
         {/* Back Print */}
         <div
-          className="absolute h-[62px] w-[58px] rounded-[11px] p-1.5 transition-transform duration-500 group-hover:-translate-x-4 group-hover:-rotate-[12deg]"
+          className="absolute h-[62px] w-[58px] rounded-[11px] p-1.5 transition-transform duration-280 group-hover:-translate-x-4 group-hover:-rotate-[12deg]"
           style={{
             background: "var(--emblem-paper-back)",
             border: "1px solid var(--hairline-strong)",
             transform: dragging ? "rotate(-2deg)" : "translateX(-10px) rotate(-7deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         >
           <div className="h-full w-full rounded-[7px]" style={{ background: "var(--zone-accent-soft)" }} />
@@ -236,14 +236,14 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
 
         {/* Front Fine-Art Print */}
         <div
-          className="relative z-10 flex h-[66px] w-[64px] flex-col rounded-[11px] p-1.5 pb-2.5 transition-transform duration-500 group-hover:translate-x-2 group-hover:-translate-y-1.5 group-hover:rotate-[5deg]"
+          className="relative z-10 flex h-[66px] w-[64px] flex-col rounded-[11px] p-1.5 pb-2.5 transition-transform duration-280 group-hover:translate-x-2 group-hover:-translate-y-1.5 group-hover:rotate-[5deg]"
           style={{
             background: "var(--emblem-paper)",
             border: "1px solid var(--glass-border)",
             boxShadow:
               "0 14px 28px -10px rgba(42, 32, 22, 0.22), inset 0 1px 0 rgba(255,255,255,0.85)",
             transform: dragging ? "scale(1.06)" : "translateX(6px) rotate(3deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         >
           <svg viewBox="0 0 60 44" className="h-full w-full rounded-[6px]" style={{ background: "var(--zone-accent-soft)" }}>
@@ -258,35 +258,35 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
   if (kind === "video") {
     // Architectural cinema film frame with side sprocket notches and crisp play glyph
     return (
-      <div className="relative flex h-[86px] w-[124px] items-center justify-center">
+      <div aria-hidden="true" className="relative flex h-[86px] w-[124px] items-center justify-center">
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-95"
+          className="pointer-events-none absolute inset-2 rounded-full blur-xl transition-opacity duration-280 group-hover:opacity-95"
           style={{ background: "var(--zone-accent-soft)", opacity: dragging ? 1 : 0.6 }}
         />
 
         {/* Back Film Frame */}
         <div
-          className="absolute h-[54px] w-[84px] rounded-[11px] transition-transform duration-500 group-hover:-translate-x-3 group-hover:-translate-y-2 group-hover:-rotate-[6deg]"
+          className="absolute h-[54px] w-[84px] rounded-[11px] transition-transform duration-280 group-hover:-translate-x-3 group-hover:-translate-y-2 group-hover:-rotate-[6deg]"
           style={{
             background: "var(--emblem-paper-back)",
             border: "1px solid var(--hairline-strong)",
             boxShadow: "0 8px 18px -8px rgba(32, 52, 44, 0.16)",
             transform: dragging ? "rotate(0deg)" : "translate(-7px, -5px) rotate(-4deg)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         />
 
         {/* Front Cinema Frame */}
         <div
-          className="relative z-10 flex h-[58px] w-[92px] items-center justify-between rounded-[12px] px-2 py-2 transition-transform duration-500 group-hover:translate-x-1.5 group-hover:-translate-y-1 group-hover:rotate-[2deg]"
+          className="relative z-10 flex h-[58px] w-[92px] items-center justify-between rounded-[12px] px-2 py-2 transition-transform duration-280 group-hover:translate-x-1.5 group-hover:-translate-y-1 group-hover:rotate-[2deg]"
           style={{
             background: "var(--emblem-paper)",
             border: "1px solid var(--glass-border)",
             boxShadow:
               "0 14px 28px -10px rgba(32, 52, 44, 0.22), inset 0 1px 0 rgba(255,255,255,0.88)",
             transform: dragging ? "scale(1.06)" : "translate(4px, 3px)",
-            transitionTimingFunction: "var(--spring-snappy)",
+            transitionTimingFunction: "var(--ease-drawer)",
           }}
         >
           {/* Left Sprocket Holes */}
@@ -337,34 +337,34 @@ export const ZoneEmblem: React.FC<ZoneEmblemProps> = ({ kind, dragging = false }
   ];
 
   return (
-    <div className="relative flex h-[86px] w-[112px] items-center justify-center">
+    <div aria-hidden="true" className="relative flex h-[86px] w-[112px] items-center justify-center">
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute inset-1 rounded-full blur-xl transition-opacity duration-500 group-hover:opacity-95"
+        className="pointer-events-none absolute inset-1 rounded-full blur-xl transition-opacity duration-280 group-hover:opacity-95"
         style={{ background: "var(--zone-accent-soft)", opacity: dragging ? 1 : 0.6 }}
       />
 
       {/* Outer subtle acoustic ring */}
       <div
         aria-hidden="true"
-        className="pointer-events-none absolute h-[76px] w-[76px] rounded-full transition-transform duration-500 group-hover:scale-112"
+        className="pointer-events-none absolute h-[76px] w-[76px] rounded-full transition-transform duration-280 group-hover:scale-110"
         style={{
           border: "1px solid var(--zone-accent-border)",
           opacity: dragging ? 0.9 : 0.55,
-          transitionTimingFunction: "var(--spring-snappy)",
+          transitionTimingFunction: "var(--ease-drawer)",
         }}
       />
 
       {/* Inner frosted acoustic disc */}
       <div
-        className="relative z-10 flex h-[64px] w-[64px] items-center justify-center gap-[3.5px] rounded-full transition-transform duration-400 group-hover:-translate-y-1 group-hover:scale-106"
+        className="relative z-10 flex h-[64px] w-[64px] items-center justify-center gap-[3.5px] rounded-full transition-transform duration-260 group-hover:-translate-y-1 group-hover:scale-[1.04]"
         style={{
           background: "var(--emblem-paper)",
           border: "1px solid var(--glass-border)",
           boxShadow:
             "0 14px 28px -10px rgba(32, 52, 44, 0.22), inset 0 1px 0 rgba(255,255,255,0.88)",
           transform: dragging ? "scale(1.08)" : undefined,
-          transitionTimingFunction: "var(--spring-snappy)",
+          transitionTimingFunction: "var(--ease-drawer)",
         }}
       >
         {bars.map((b, i) => (

@@ -26,49 +26,49 @@ export interface CategoryStyle {
   darkMinimapColor: string;
 }
 
-/** Restrained Atelier mineral category indicators (used sparingly as narrow identifiers). */
+/** Harmonized Apple Shortcuts / Atelier Mineral badge colors (consistent across studios). */
 export const CATEGORY_STYLES: Record<NodeCategory, CategoryStyle> = {
   io: {
     label: "输入 / 输出",
-    accent: "#2D6652",
-    darkAccent: "#6DB39A",
-    minimapColor: "#9AC7B6",
-    darkMinimapColor: "#3E8A6E",
+    accent: "#2E6BB5",
+    darkAccent: "#5B9BF0",
+    minimapColor: "#9EC0E6",
+    darkMinimapColor: "#3D77BE",
   },
   video: {
     label: "视频",
-    accent: "#C45B2A",
-    darkAccent: "#FF9F0A",
-    minimapColor: "#F5B895",
-    darkMinimapColor: "#D97706",
+    accent: "#C86A28",
+    darkAccent: "#E8924A",
+    minimapColor: "#EDBE97",
+    darkMinimapColor: "#C87330",
   },
   doc: {
     label: "文档",
-    accent: "#4A7298",
-    darkAccent: "#72A0CC",
+    accent: "#365B78",
+    darkAccent: "#6E9EC4",
     minimapColor: "#A5BDD6",
-    darkMinimapColor: "#5C85AD",
+    darkMinimapColor: "#4F7A9E",
   },
   audio: {
     label: "音频",
-    accent: "#28965A",
-    darkAccent: "#30D158",
-    minimapColor: "#86D5A8",
-    darkMinimapColor: "#2FB368",
+    accent: "#2D7A5E",
+    darkAccent: "#5DC29C",
+    minimapColor: "#98CEB9",
+    darkMinimapColor: "#3A8F70",
   },
   image: {
     label: "图片",
-    accent: "#8944AB",
-    darkAccent: "#BF5AF2",
-    minimapColor: "#C8A4DC",
-    darkMinimapColor: "#9B59B6",
+    accent: "#8B5A78",
+    darkAccent: "#C58CB0",
+    minimapColor: "#CEB2C3",
+    darkMinimapColor: "#996886",
   },
   plugin: {
     label: "插件扩展",
-    accent: "#7E5A68",
-    darkAccent: "#C099A8",
-    minimapColor: "#C7AEB8",
-    darkMinimapColor: "#9B7484",
+    accent: "#6B6560",
+    darkAccent: "#9E9790",
+    minimapColor: "#C3BFBA",
+    darkMinimapColor: "#7E7872",
   },
 };
 
@@ -117,7 +117,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
     outputType: "any",
     defaultParams: {
       mediaType: "video",
-      sampleFiles: "访谈原片_A.mp4",
+      sampleFiles: "",
     },
     fields: [
       {
@@ -165,7 +165,7 @@ export const NODE_DEFINITIONS: NodeDefinition[] = [
         .filter(Boolean);
       return [
         { label: "类型", value: m },
-        { label: "文件", value: list.length > 0 ? list[0] : "未选择" },
+        { label: "文件", value: list.length > 0 ? list[0] : "待导入" },
       ];
     },
   },
@@ -1708,7 +1708,7 @@ function buildTemplate(
 export const BUILTIN_WORKFLOWS: SavedWorkflow[] = [
   buildTemplate(
     "tpl_starter_image_compress",
-    "快速入门：图片一键瘦身",
+    "图片一键瘦身",
     "最简 3 节点模板：导入图片、均衡压缩去 EXIF 后直接导出预览",
     [
       createWorkflowNode("file_input", { x: 0, y: 0 }, {
@@ -1735,7 +1735,7 @@ export const BUILTIN_WORKFLOWS: SavedWorkflow[] = [
   ),
   buildTemplate(
     "tpl_starter_office_pdf",
-    "快速入门：文档一键转 PDF",
+    "文档一键转 PDF",
     "最简 3 节点模板：批量导入 Word / PPT，双引擎高保真转为 PDF 导出",
     [
       createWorkflowNode("file_input", { x: 0, y: 0 }, {

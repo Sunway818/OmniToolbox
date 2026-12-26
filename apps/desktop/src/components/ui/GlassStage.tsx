@@ -8,6 +8,7 @@ interface GlassStageProps {
 /** Expansive frosted alabaster glass container with rAF-throttled daylight sheen (zero layout thrash). */
 export const GlassStage: React.FC<GlassStageProps> = ({ children, className = "" }) => {
   const ref = useRef<HTMLDivElement>(null);
+  const sheenRef = useRef<HTMLDivElement>(null);
   const rectRef = useRef<DOMRect | null>(null);
   const rafRef = useRef<number | null>(null);
   const pendingRef = useRef<{ x: number; y: number } | null>(null);
@@ -36,7 +37,7 @@ export const GlassStage: React.FC<GlassStageProps> = ({ children, className = ""
 
   const handleMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const el = ref.current;
-    if (!el) return;
+    if (!el || !sheenRef.current) return;
     if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
     const rect = rectRef.current ?? el.getBoundingClientRect();
     rectRef.current = rect;
@@ -45,9 +46,9 @@ export const GlassStage: React.FC<GlassStageProps> = ({ children, className = ""
     rafRef.current = requestAnimationFrame(() => {
       rafRef.current = null;
       const pt = pendingRef.current;
-      if (!pt || !ref.current) return;
-      ref.current.style.setProperty("--mx", `${pt.x}px`);
-      ref.current.style.setProperty("--my", `${pt.y}px`);
+      if (!pt || !sheenRef.current) return;
+      // Direct GPU transform on leaf sheen node avoids parent CSS variable style recalc across children
+      sheenRef.current.style.transform = `translate3d(${pt.x - 160}px, ${pt.y - 160}px, 0)`;
     });
   };
 
@@ -58,7 +59,7 @@ export const GlassStage: React.FC<GlassStageProps> = ({ children, className = ""
       onMouseMove={handleMouseMove}
       className={`glass-stage overflow-hidden rounded-[28px] ${className}`}
     >
-      <div className="glass-sheen" aria-hidden="true" />
+      <div ref={sheenRef} className="glass-sheen" aria-hidden="true" />
       <div className="relative z-10">{children}</div>
     </div>
   );

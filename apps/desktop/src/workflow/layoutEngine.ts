@@ -1,7 +1,7 @@
 import type { LayoutDirection, WorkflowEdge, WorkflowNode } from "./types";
 
-const NODE_W = 212;
-const NODE_H = 104;
+const NODE_W = 224;
+const NODE_H = 82;
 
 /**
  * Dependency-free Layered DAG Auto-Layout Engine (Sugiyama-style).

@@ -28,7 +28,7 @@ def _resolve_bucket_dir(bucket: StorageBucketName) -> Path:
     if bucket == "uploads":
         return (config.workspace_dir / "uploads").resolve()
     if bucket == "outputs":
-        if config.custom_output_dir:
+        if config.custom_output_dir and not config.is_cloud_mode:
             return Path(config.custom_output_dir).expanduser().resolve()
         return (config.workspace_dir / "outputs").resolve()
     raise ValueError(f"Unknown storage bucket: {bucket}")
@@ -113,18 +113,14 @@ def _prune_empty_subdirs(root: Path) -> None:
             continue
 
 
-def _cleanup_single_bucket(
-    bucket: StorageBucketName,
+def _cleanup_directory(
+    root: Path,
     *,
     older_than_seconds: float,
     protected_paths: set[Path],
     now: float,
 ) -> tuple[int, int, int]:
-    """Delete files in a single managed bucket older than threshold.
-
-    Returns (removed_files, freed_bytes, skipped_files).
-    """
-    root = _resolve_bucket_dir(bucket)
+    """Delete files inside a directory root older than threshold without following symlinks."""
     if not root.is_dir():
         return 0, 0, 0
 
@@ -161,6 +157,64 @@ def _cleanup_single_bucket(
 
     _prune_empty_subdirs(root)
     return removed, freed, skipped
+
+
+def _cleanup_single_bucket(
+    bucket: StorageBucketName,
+    *,
+    older_than_seconds: float,
+    protected_paths: set[Path],
+    now: float,
+) -> tuple[int, int, int]:
+    """Delete files in a single managed bucket older than threshold.
+
+    Returns (removed_files, freed_bytes, skipped_files).
+    """
+    return _cleanup_directory(
+        _resolve_bucket_dir(bucket),
+        older_than_seconds=older_than_seconds,
+        protected_paths=protected_paths,
+        now=now,
+    )
+
+
+def cleanup_owner_storage(
+    owner_id: str,
+    *,
+    protected_paths: Iterable[Path] = (),
+) -> dict[str, int]:
+    """Safely purge uploads and outputs belonging strictly to a single owner_id."""
+    protected_set: set[Path] = set()
+    for p in protected_paths:
+        try:
+            protected_set.add(Path(p).resolve())
+        except OSError:
+            continue
+
+    now = time.time()
+    total_removed = 0
+    total_freed = 0
+    total_skipped = 0
+    roots = [
+        config.uploads_dir_for(owner_id).resolve(),
+        config.outputs_dir_for(owner_id).resolve(),
+    ]
+    with _GC_LOCK:
+        for root in roots:
+            rem, freed, skipped = _cleanup_directory(
+                root,
+                older_than_seconds=0.0,
+                protected_paths=protected_set,
+                now=now,
+            )
+            total_removed += rem
+            total_freed += freed
+            total_skipped += skipped
+    return {
+        "removed_files": total_removed,
+        "freed_bytes": total_freed,
+        "skipped_files": total_skipped,
+    }
 
 
 def run_storage_cleanup(
@@ -238,8 +292,8 @@ def run_auto_gc(
     trigger: str = "auto",
     on_cleanup_done: Callable[[list[StorageBucketName]], None] | None = None,
 ) -> dict[str, Any] | None:
-    """Execute policy-driven automatic TTL sweep across temp, uploads, and (if opted in) outputs."""
-    if not config.auto_cleanup_enabled:
+    """Execute policy-driven automatic TTL sweep across temp, uploads, and (if opted in / cloud) outputs."""
+    if not config.is_cloud_mode and not config.auto_cleanup_enabled:
         return None
 
     protected_set: set[Path] = set()
@@ -250,12 +304,20 @@ def run_auto_gc(
             continue
 
     now = time.time()
-    plan: list[tuple[StorageBucketName, float]] = [
-        ("temp", float(config.temp_retention_hours) * 3600.0),
-        ("uploads", float(config.upload_retention_hours) * 3600.0),
-    ]
-    if int(config.output_retention_days) > 0:
-        plan.append(("outputs", float(config.output_retention_days) * 86400.0))
+    if config.is_cloud_mode:
+        cloud_ttl_sec = float(config.cloud_retention_minutes) * 60.0
+        plan: list[tuple[StorageBucketName, float]] = [
+            ("temp", cloud_ttl_sec),
+            ("uploads", cloud_ttl_sec),
+            ("outputs", cloud_ttl_sec),
+        ]
+    else:
+        plan = [
+            ("temp", float(config.temp_retention_hours) * 3600.0),
+            ("uploads", float(config.upload_retention_hours) * 3600.0),
+        ]
+        if int(config.output_retention_days) > 0:
+            plan.append(("outputs", float(config.output_retention_days) * 86400.0))
 
     per_bucket: dict[str, dict[str, int]] = {}
     total_removed = 0

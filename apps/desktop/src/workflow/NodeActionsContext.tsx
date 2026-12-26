@@ -17,6 +17,7 @@ export interface NodeActionHandlers {
   runtimeMap: Record<string, NodeExecutionRuntime>;
   statusMap: Record<string, NodeStatusInfo>;
   validationMap: Record<string, ValidationIssue[]>;
+  outgoingCountMap: Record<string, number>;
   connectingFrom: ConnectingSourceInfo | null;
   onDuplicate: (nodeId: string) => void;
   onToggleDisable: (nodeId: string) => void;
@@ -26,6 +27,7 @@ export interface NodeActionHandlers {
     anchor: { x: number; y: number },
   ) => void;
   onDropFilesToNode: (nodeId: string, files: File[]) => void;
+  onPickFilesForNode: (nodeId: string) => void;
 }
 
 export const NodeActionsContext = React.createContext<NodeActionHandlers>({
@@ -33,10 +35,12 @@ export const NodeActionsContext = React.createContext<NodeActionHandlers>({
   runtimeMap: {},
   statusMap: {},
   validationMap: {},
+  outgoingCountMap: {},
   connectingFrom: null,
   onDuplicate: () => {},
   onToggleDisable: () => {},
   onDelete: () => {},
   onOpenQuickAppend: () => {},
   onDropFilesToNode: () => {},
+  onPickFilesForNode: () => {},
 });
